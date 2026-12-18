@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, DEFAULT_BUDGET_BYTES, DriveInfo, FileEntry, GroupBy, NameFilter, PaneId,
-    QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode,
-    WorkspaceState, attrs, sort_entries,
+    ActivitySection, DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, GroupBy, NameFilter,
+    PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode,
+    WorkspaceState, attrs, build_display_rows, expand_tree_rows, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
@@ -804,12 +804,73 @@ impl ExplorerShell {
         let Some(listing) = self.listings.get(&pane_id) else {
             return Vec::new();
         };
-        listing
+        let filtered: Vec<FileEntry> = listing
             .entries
             .iter()
             .filter(|e| filter.is_empty() || filter.matches(e))
-            .map(|e| e.path().to_path_buf())
-            .collect()
+            .cloned()
+            .collect();
+
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return filtered.into_iter().map(|e| e.path().to_path_buf()).collect();
+        };
+        let tab = pane.active_tab();
+        let view_mode = tab.view_mode();
+        let group_by = tab.group_by();
+        let sort_order = tab.sort_order();
+        let collapsed = tab.collapsed_groups();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        let rows = build_display_rows(&filtered, group_by, sort_order, now_ms, collapsed);
+
+        match view_mode {
+            ViewMode::TreeDetails => {
+                let expanded = expand_tree_rows(rows, tab.expanded_dirs(), &self.subdir_cache);
+                expanded
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        DisplayRow::Entry { entry, .. } => Some(entry.path().to_path_buf()),
+                        DisplayRow::GroupHeader { .. } => None,
+                    })
+                    .collect()
+            }
+            ViewMode::Pictures => {
+                // Match PhotoLayout::build order: within each group section, media first then others.
+                let mut out = Vec::with_capacity(filtered.len());
+                let mut pics: Vec<PathBuf> = Vec::new();
+                let mut others: Vec<PathBuf> = Vec::new();
+                let flush = |out: &mut Vec<PathBuf>,
+                             pics: &mut Vec<PathBuf>,
+                             others: &mut Vec<PathBuf>| {
+                    out.append(pics);
+                    out.append(others);
+                };
+                for row in rows {
+                    match row {
+                        DisplayRow::GroupHeader { .. } => flush(&mut out, &mut pics, &mut others),
+                        DisplayRow::Entry { entry, .. } => {
+                            if !entry.is_dir() && fe_win::is_picture_media(entry.extension()) {
+                                pics.push(entry.path().to_path_buf());
+                            } else {
+                                others.push(entry.path().to_path_buf());
+                            }
+                        }
+                    }
+                }
+                flush(&mut out, &mut pics, &mut others);
+                out
+            }
+            _ => rows
+                .into_iter()
+                .filter_map(|row| match row {
+                    DisplayRow::Entry { entry, .. } => Some(entry.path().to_path_buf()),
+                    DisplayRow::GroupHeader { .. } => None,
+                })
+                .collect(),
+        }
     }
 
     pub(crate) fn grid_columns_for_pane(&self, pane_id: PaneId, mode: ViewMode) -> usize {
