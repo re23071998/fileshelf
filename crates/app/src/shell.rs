@@ -69,6 +69,7 @@ pub struct ExplorerShell {
     wake_tx: channel::Sender<WakeEvent>,
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
+    _drive_poll_task: Task<()>,
     _load_tasks: HashMap<PaneId, Task<()>>,
     _subdir_tasks: HashMap<PathBuf, Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -187,6 +188,29 @@ impl ExplorerShell {
             }
         });
 
+        let drive_poll_task = cx.spawn(async move |this, cx| {
+            let mut last_mask = fe_win::drive_mask();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let mask = fe_win::drive_mask();
+                if mask != last_mask {
+                    last_mask = mask;
+                    let drives = cx
+                        .background_spawn(async move { fe_win::list_drives() })
+                        .await;
+                    let ok = this.update(cx, |shell, cx| {
+                        shell.drives = drives;
+                        cx.notify();
+                    });
+                    if ok.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
         let mut scroll_handles = HashMap::new();
         scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
         let mut miller_scroll_handles = HashMap::new();
@@ -218,6 +242,7 @@ impl ExplorerShell {
             wake_tx,
             watches: HashMap::new(),
             _wake_task: wake_task,
+            _drive_poll_task: drive_poll_task,
             _load_tasks: HashMap::new(),
             _subdir_tasks: HashMap::new(),
             _subscriptions: vec![search_sub],
