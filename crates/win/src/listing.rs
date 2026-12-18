@@ -118,6 +118,7 @@ pub fn list_directory(
     show_hidden: bool,
     show_dotfiles: bool,
 ) -> Result<Vec<FileEntry>> {
+    crate::netprobe::check_reachable(dir)?;
     let mut entries = match list_dir_raw(dir, dir, show_hidden, show_dotfiles) {
         Err(err) if err.downcast_ref::<AccessDeniedMarker>().is_some() => {
             // Denied legacy junction: retry against its target if it's a directory link.

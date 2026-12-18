@@ -4,6 +4,7 @@ pub mod icons;
 pub mod known;
 pub mod listing;
 pub mod localized;
+pub mod netprobe;
 pub mod shell;
 pub mod watch;
 pub mod wide;
