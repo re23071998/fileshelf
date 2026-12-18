@@ -43,7 +43,6 @@ const ACTIVITY_ICON_SIZE: f32 = 20.0;
 
 const TAB_STRIP_HEIGHT: f32 = 32.0;
 const TAB_FONT_SIZE: f32 = 13.0;
-const TAB_ICON_SIZE: f32 = 14.0;
 
 const BREADCRUMBS_HEIGHT: f32 = 22.0;
 const BREADCRUMBS_FONT_SIZE: f32 = 12.0;
@@ -1000,12 +999,11 @@ impl ExplorerShell {
                     }
                 }),
             )
-            // 1. Flat rscode-style Tab Strip (32px height, 13px font, no outline) + Split H / V
+            // 1. Flat rscode-style Tab Strip (32px height, 13px font) + Split H / V
             .child(
                 h_flex()
                     .h(px(TAB_STRIP_HEIGHT))
                     .w_full()
-                    .pl(px(2.0))
                     .bg(cx.theme().tab_bar)
                     .items_center()
                     .justify_between()
@@ -1025,6 +1023,8 @@ impl ExplorerShell {
                                     .px(px(10.0))
                                     .gap(px(6.0))
                                     .items_center()
+                                    .border_r_1()
+                                    .border_color(cx.theme().border)
                                     .when(is_selected, |this| {
                                         this.bg(cx.theme().background).text_color(if is_active_pane {
                                             cx.theme().foreground
@@ -1034,6 +1034,8 @@ impl ExplorerShell {
                                     })
                                     .when(!is_selected, |this| {
                                         this.bg(cx.theme().tab_bar)
+                                            .border_b_1()
+                                            .border_color(cx.theme().border)
                                             .text_color(cx.theme().muted_foreground)
                                             .hover(|style| {
                                                 style
@@ -1044,11 +1046,6 @@ impl ExplorerShell {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.select_tab(pane_id, ix, window, cx);
                                     }))
-                                    .child(
-                                        Icon::new(IconName::Folder)
-                                            .size(px(TAB_ICON_SIZE))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
                                     .child(
                                         div()
                                             .text_size(px(TAB_FONT_SIZE))
@@ -1081,23 +1078,35 @@ impl ExplorerShell {
                                         )
                                     })
                             }))
-                            .child(div().px(px(4.0)).child(Self::render_toolbar_icon_button(
-                                ElementId::Name(format!("new-tab-{pane_key}").into()),
-                                IconName::Plus,
-                                false,
-                                false,
-                                "New Tab (Ctrl+T)",
-                                move |this, _, window, cx| {
-                                    this.open_new_tab_in(pane_id, window, cx);
-                                },
-                                cx,
-                            ))),
+                            .child(
+                                h_flex()
+                                    .h_full()
+                                    .flex_1()
+                                    .items_center()
+                                    .px(px(4.0))
+                                    .border_b_1()
+                                    .border_color(cx.theme().border)
+                                    .child(Self::render_toolbar_icon_button(
+                                        ElementId::Name(format!("new-tab-{pane_key}").into()),
+                                        IconName::Plus,
+                                        false,
+                                        false,
+                                        "New Tab (Ctrl+T)",
+                                        move |this, _, window, cx| {
+                                            this.open_new_tab_in(pane_id, window, cx);
+                                        },
+                                        cx,
+                                    )),
+                            ),
                     )
                     .child(
                         h_flex()
+                            .h_full()
                             .items_center()
                             .gap(px(TOOLBAR_BUTTON_GAP))
                             .px(px(6.0))
+                            .border_b_1()
+                            .border_color(cx.theme().border)
                             .flex_shrink_0()
                             .child(Self::render_toolbar_icon_button(
                                 ElementId::Name(format!("split-h-{pane_key}").into()),
@@ -1141,6 +1150,8 @@ impl ExplorerShell {
                     .gap(px(2.0))
                     .items_center()
                     .bg(cx.theme().background)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .overflow_hidden()
                     .children(breadcrumbs.into_iter().enumerate().flat_map(|(ix, seg)| {
                         let seg_path = seg.path().to_path_buf();
@@ -1183,8 +1194,7 @@ impl ExplorerShell {
                 h_flex()
                     .h(px(24.0))
                     .w_full()
-                    .px(px(12.0))
-                    .gap(px(8.0))
+                    .px(px(10.0))
                     .items_center()
                     .bg(cx.theme().table_head)
                     .text_color(cx.theme().table_head_foreground)
@@ -1199,6 +1209,7 @@ impl ExplorerShell {
                         sort_field,
                         sort_order,
                         None,
+                        true,
                         cx,
                     ))
                     .child(self.render_sort_header(
@@ -1207,7 +1218,8 @@ impl ExplorerShell {
                         SortField::Modified,
                         sort_field,
                         sort_order,
-                        Some(px(136.0)),
+                        Some(px(144.0)),
+                        true,
                         cx,
                     ))
                     .child(self.render_sort_header(
@@ -1216,7 +1228,8 @@ impl ExplorerShell {
                         SortField::Type,
                         sort_field,
                         sort_order,
-                        Some(px(106.0)),
+                        Some(px(114.0)),
+                        true,
                         cx,
                     ))
                     .child(self.render_sort_header(
@@ -1225,7 +1238,8 @@ impl ExplorerShell {
                         SortField::Size,
                         sort_field,
                         sort_order,
-                        Some(px(86.0)),
+                        Some(px(94.0)),
+                        false,
                         cx,
                     )),
             )
@@ -1337,7 +1351,10 @@ impl ExplorerShell {
                                                         .text_color(cx.theme().foreground)
                                                 })
                                                 .when(!is_selected, |this| {
-                                                    this.hover(|style| {
+                                                    this.when(ix % 2 == 1, |row| {
+                                                        row.bg(cx.theme().table_even)
+                                                    })
+                                                    .hover(|style| {
                                                         style.bg(cx.theme().table_hover)
                                                     })
                                                 })
@@ -1454,6 +1471,7 @@ impl ExplorerShell {
         active_field: SortField,
         active_order: SortOrder,
         fixed_width: Option<Pixels>,
+        show_right_border: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pane_key = pane_id.0;
@@ -1465,8 +1483,13 @@ impl ExplorerShell {
 
         h_flex()
             .id(ElementId::Name(format!("sort-{pane_key}-{label}").into()))
+            .h_full()
+            .px(px(8.0))
             .gap(px(4.0))
             .items_center()
+            .when(show_right_border, |this| {
+                this.border_r_1().border_color(cx.theme().table_row_border)
+            })
             .when_some(fixed_width, |this, w| this.w(w).flex_shrink_0())
             .when(fixed_width.is_none(), |this| this.flex_1().min_w_0())
             .when(field == SortField::Size, |this| this.justify_end())
