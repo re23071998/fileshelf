@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local, TimeZone};
@@ -118,8 +119,44 @@ pub fn list_directory(
     show_hidden: bool,
     show_dotfiles: bool,
 ) -> Result<Vec<FileEntry>> {
+    let never = AtomicBool::new(false);
+    let mut entries = Vec::with_capacity(128);
+    list_directory_streamed(
+        dir,
+        show_hidden,
+        show_dotfiles,
+        usize::MAX,
+        &never,
+        |mut batch| entries.append(&mut batch),
+    )?;
+    sort_entries(&mut entries, sort_field, sort_order);
+    Ok(entries)
+}
+
+/// Stream a directory listing in chunks of `batch_size`, polling `cancelled` between items so
+/// stale scans can abort immediately when the user navigates away.
+/// Returns `Ok(true)` if enumeration completed, or `Ok(false)` if cancelled early.
+pub fn list_directory_streamed<F>(
+    dir: &Path,
+    show_hidden: bool,
+    show_dotfiles: bool,
+    batch_size: usize,
+    cancelled: &AtomicBool,
+    mut on_batch: F,
+) -> Result<bool>
+where
+    F: FnMut(Vec<FileEntry>),
+{
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     crate::netprobe::check_reachable(dir)?;
-    let mut entries = match list_dir_raw(dir, dir, show_hidden, show_dotfiles) {
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+
+    let chunk = batch_size.max(1);
+    match list_dir_raw_streamed(dir, dir, show_hidden, show_dotfiles, chunk, cancelled, &mut on_batch) {
         Err(err) if err.downcast_ref::<AccessDeniedMarker>().is_some() => {
             // Denied legacy junction: retry against its target if it's a directory link.
             if let Ok(target) = std::fs::read_link(dir) {
@@ -130,19 +167,24 @@ pub fn list_directory(
                         .map_or(target.clone(), |parent| parent.join(&target))
                 };
                 if resolved != dir && resolved.is_dir() {
-                    list_dir_raw(&resolved, dir, show_hidden, show_dotfiles)?
+                    list_dir_raw_streamed(
+                        &resolved,
+                        dir,
+                        show_hidden,
+                        show_dotfiles,
+                        chunk,
+                        cancelled,
+                        &mut on_batch,
+                    )
                 } else {
-                    return Err(err);
+                    Err(err)
                 }
             } else {
-                return Err(err);
+                Err(err)
             }
         }
-        other => other?,
-    };
-
-    sort_entries(&mut entries, sort_field, sort_order);
-    Ok(entries)
+        other => other,
+    }
 }
 
 #[derive(Debug)]
@@ -156,12 +198,18 @@ impl std::fmt::Display for AccessDeniedMarker {
 
 impl std::error::Error for AccessDeniedMarker {}
 
-fn list_dir_raw(
+fn list_dir_raw_streamed<F>(
     query_dir: &Path,
     display_dir: &Path,
     show_hidden: bool,
     show_dotfiles: bool,
-) -> Result<Vec<FileEntry>> {
+    batch_size: usize,
+    cancelled: &AtomicBool,
+    on_batch: &mut F,
+) -> Result<bool>
+where
+    F: FnMut(Vec<FileEntry>),
+{
     let mut pattern = long_path(query_dir);
     pattern.pop(); // trailing NUL
     if pattern.last() != Some(&(b'\\' as u16)) {
@@ -187,13 +235,13 @@ fn list_dir_raw(
         Err(_) => {
             let err = unsafe { GetLastError() };
             if err == ERROR_FILE_NOT_FOUND {
-                return Ok(Vec::new());
+                return Ok(true);
             }
             if is_drive_root(query_dir)
                 && (err == ERROR_INVALID_FUNCTION || err == ERROR_UNRECOGNIZED_VOLUME)
             {
                 // Blank optical disc / unformatted removable media on a drive root.
-                return Ok(Vec::new());
+                return Ok(true);
             }
             if err == ERROR_ACCESS_DENIED {
                 return Err(anyhow::Error::new(AccessDeniedMarker));
@@ -212,8 +260,15 @@ fn list_dir_raw(
         }
     };
 
-    let mut entries = Vec::with_capacity(128);
+    let mut batch = Vec::with_capacity(batch_size.min(512));
     loop {
+        if cancelled.load(Ordering::Relaxed) {
+            unsafe {
+                let _ = FindClose(handle);
+            }
+            return Ok(false);
+        }
+
         if let Some(entry) = to_entry(display_dir, &data) {
             let skip = if entry.is_dotfile() {
                 !show_dotfiles
@@ -221,7 +276,10 @@ fn list_dir_raw(
                 !show_hidden && (entry.is_hidden() || entry.is_system())
             };
             if !skip {
-                entries.push(entry);
+                batch.push(entry);
+                if batch.len() >= batch_size {
+                    on_batch(std::mem::take(&mut batch));
+                }
             }
         }
         if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
@@ -244,10 +302,50 @@ fn list_dir_raw(
         let _ = FindClose(handle);
     }
 
-    Ok(entries)
+    if !batch.is_empty() && !cancelled.load(Ordering::Relaxed) {
+        on_batch(batch);
+    }
+
+    Ok(!cancelled.load(Ordering::Relaxed))
 }
 
 /// Default starting directory for a new explorer tab.
 pub fn default_start_dir() -> PathBuf {
     crate::known::profile_dir().unwrap_or_else(|| PathBuf::from(r"C:\"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streams_in_batches_and_honors_cancellation() {
+        let dir = std::env::temp_dir().join(format!("fe-stream-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("file_{i}.txt")), b"x").unwrap();
+        }
+
+        let cancel = AtomicBool::new(false);
+        let mut batches = Vec::new();
+        let completed = list_directory_streamed(&dir, true, true, 2, &cancel, |b| {
+            batches.push(b.len());
+        })
+        .unwrap();
+        assert!(completed);
+        assert_eq!(batches, vec![2, 2, 1]);
+
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0usize;
+        let completed = list_directory_streamed(&dir, true, true, 2, &cancel, |b| {
+            seen += b.len();
+            cancel.store(true, Ordering::Relaxed);
+        })
+        .unwrap();
+        assert!(!completed);
+        assert_eq!(seen, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

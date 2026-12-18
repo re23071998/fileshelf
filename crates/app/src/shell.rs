@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel as channel;
@@ -41,6 +42,11 @@ enum WakeEvent {
     DirChanged(PaneId),
 }
 
+enum ListStreamMsg {
+    Batch(Vec<FileEntry>),
+    Done(anyhow::Result<bool>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PaneListing {
     pub(crate) entries: Vec<FileEntry>,
@@ -76,6 +82,7 @@ pub struct ExplorerShell {
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
     _drive_poll_task: Task<()>,
+    load_cancels: HashMap<PaneId, Arc<AtomicBool>>,
     _load_tasks: HashMap<PaneId, Task<()>>,
     _subdir_tasks: HashMap<PathBuf, Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -281,6 +288,7 @@ impl ExplorerShell {
             watches: HashMap::new(),
             _wake_task: wake_task,
             _drive_poll_task: drive_poll_task,
+            load_cancels: HashMap::new(),
             _load_tasks: HashMap::new(),
             _subdir_tasks: HashMap::new(),
             _subscriptions: vec![search_sub],
@@ -339,36 +347,99 @@ impl ExplorerShell {
         let show_hidden = self.show_hidden;
         let show_dotfiles = self.show_dotfiles;
 
+        if let Some(prev_cancel) = self.load_cancels.insert(pane_id, Arc::new(AtomicBool::new(false))) {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        let cancel = self
+            .load_cancels
+            .get(&pane_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+
         let entry = self.listings.entry(pane_id).or_default();
         entry.loading = true;
         entry.error = None;
         cx.notify();
 
-        let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    fe_win::list_directory(&dir, sort_field, sort_order, show_hidden, show_dotfiles)
-                })
-                .await;
+        let (tx, rx) = channel::unbounded::<ListStreamMsg>();
+        let cancel_bg = cancel.clone();
+        std::thread::spawn(move || {
+            let res = fe_win::list_directory_streamed(
+                &dir,
+                show_hidden,
+                show_dotfiles,
+                500,
+                &cancel_bg,
+                |batch| {
+                    let _ = tx.send(ListStreamMsg::Batch(batch));
+                },
+            );
+            let _ = tx.send(ListStreamMsg::Done(res));
+        });
 
-            let _ = this.update(cx, |shell, cx| {
-                if shell.workspace.pane(pane_id).is_none() {
-                    return;
+        let task = cx.spawn(async move |this, cx| {
+            let mut received_any = false;
+            loop {
+                let rx_bg = rx.clone();
+                let msg = cx.background_spawn(async move { rx_bg.recv().ok() }).await;
+                let Some(msg) = msg else {
+                    break;
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    break;
                 }
-                let listing = shell.listings.entry(pane_id).or_default();
-                listing.loading = false;
-                match result {
-                    Ok(entries) => {
-                        listing.entries = entries;
-                        listing.error = None;
+                match msg {
+                    ListStreamMsg::Batch(mut batch) => {
+                        let is_first = !received_any;
+                        received_any = true;
+                        let ok = this.update(cx, |shell, cx| {
+                            if shell.workspace.pane(pane_id).is_none()
+                                || cancel.load(Ordering::Relaxed)
+                            {
+                                return;
+                            }
+                            let listing = shell.listings.entry(pane_id).or_default();
+                            if is_first {
+                                listing.entries = batch;
+                            } else {
+                                listing.entries.append(&mut batch);
+                            }
+                            sort_entries(&mut listing.entries, sort_field, sort_order);
+                            listing.error = None;
+                            cx.notify();
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
                     }
-                    Err(err) => {
-                        listing.entries.clear();
-                        listing.error = Some(err.to_string());
+                    ListStreamMsg::Done(result) => {
+                        let _ = this.update(cx, |shell, cx| {
+                            if shell.workspace.pane(pane_id).is_none()
+                                || cancel.load(Ordering::Relaxed)
+                            {
+                                return;
+                            }
+                            let listing = shell.listings.entry(pane_id).or_default();
+                            listing.loading = false;
+                            match result {
+                                Ok(true) => {
+                                    if !received_any {
+                                        listing.entries.clear();
+                                    }
+                                    listing.error = None;
+                                }
+                                Ok(false) => {}
+                                Err(err) => {
+                                    listing.entries.clear();
+                                    listing.error = Some(err.to_string());
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
                     }
                 }
-                cx.notify();
-            });
+            }
         });
 
         self._load_tasks.insert(pane_id, task);
