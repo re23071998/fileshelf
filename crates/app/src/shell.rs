@@ -57,6 +57,8 @@ pub struct ExplorerShell {
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) icon_lru: ThumbLru,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
+    pub(crate) grid_scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
+    pub(crate) col_scroll_handles: HashMap<(PaneId, usize), UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
     pub(crate) pane_widths: HashMap<PaneId, Rc<Cell<f32>>>,
     pub(crate) show_hidden: bool,
@@ -241,6 +243,8 @@ impl ExplorerShell {
 
         let mut scroll_handles = HashMap::new();
         scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
+        let mut grid_scroll_handles = HashMap::new();
+        grid_scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
         let mut miller_scroll_handles = HashMap::new();
         miller_scroll_handles.insert(initial_pane, ScrollHandle::new());
         let mut pane_widths = HashMap::new();
@@ -257,6 +261,8 @@ impl ExplorerShell {
             icon_cache: HashMap::new(),
             icon_lru: ThumbLru::new(DEFAULT_BUDGET_BYTES),
             scroll_handles,
+            grid_scroll_handles,
+            col_scroll_handles: HashMap::new(),
             miller_scroll_handles,
             pane_widths,
             show_hidden: false,
@@ -590,6 +596,8 @@ impl ExplorerShell {
             self.watches.remove(&pane_id);
             self.listings.remove(&pane_id);
             self.scroll_handles.remove(&pane_id);
+            self.grid_scroll_handles.remove(&pane_id);
+            self.col_scroll_handles.retain(|&(pid, _), _| pid != pane_id);
             self.miller_scroll_handles.remove(&pane_id);
             self.pane_widths.remove(&pane_id);
             self._load_tasks.remove(&pane_id);
@@ -608,6 +616,8 @@ impl ExplorerShell {
     ) {
         if let Some(new_pane) = self.workspace.split_pane(reference, direction) {
             self.scroll_handles
+                .insert(new_pane, UniformListScrollHandle::new());
+            self.grid_scroll_handles
                 .insert(new_pane, UniformListScrollHandle::new());
             self.miller_scroll_handles
                 .insert(new_pane, ScrollHandle::new());

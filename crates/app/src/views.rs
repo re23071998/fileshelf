@@ -1349,6 +1349,7 @@ impl ExplorerShell {
 
         let pane_key = pane_id.0;
         let scroll_handle = self.scroll_handles.get(&pane_id).cloned();
+        let grid_scroll_handle = self.grid_scroll_handles.get(&pane_id).cloned();
         let miller_scroll_handle = self.miller_scroll_handles.get(&pane_id).cloned();
 
         v_flex()
@@ -1686,10 +1687,20 @@ impl ExplorerShell {
                             .inset_0()
                         });
 
-                        // Group display_rows into (Option<header>, Vec<FileEntry>) sections so
-                        // grouping works identically in Icons and Large Icons views.
-                        let mut sections: Vec<(Option<(String, String, usize, bool)>, Vec<FileEntry>)> =
-                            Vec::new();
+                        // Chunk each group's entries into virtualized rows of `cols` tiles so
+                        // Icons and Large Icons stay O(visible rows) even on 10k+ file folders.
+                        enum GridRow {
+                            GroupHeader {
+                                key: String,
+                                label: String,
+                                count: usize,
+                                collapsed: bool,
+                            },
+                            Tiles(Vec<FileEntry>),
+                        }
+
+                        let mut grid_rows: Vec<GridRow> = Vec::new();
+                        let mut current_chunk: Vec<FileEntry> = Vec::with_capacity(cols);
                         for row in display_rows {
                             match row {
                                 DisplayRow::GroupHeader {
@@ -1698,37 +1709,55 @@ impl ExplorerShell {
                                     count,
                                     collapsed,
                                 } => {
-                                    sections.push((Some((key, label, count, collapsed)), Vec::new()));
+                                    if !current_chunk.is_empty() {
+                                        grid_rows.push(GridRow::Tiles(std::mem::take(
+                                            &mut current_chunk,
+                                        )));
+                                    }
+                                    grid_rows.push(GridRow::GroupHeader {
+                                        key,
+                                        label,
+                                        count,
+                                        collapsed,
+                                    });
                                 }
                                 DisplayRow::Entry { entry, .. } => {
-                                    if sections.is_empty() {
-                                        sections.push((None, Vec::new()));
+                                    current_chunk.push(entry);
+                                    if current_chunk.len() == cols {
+                                        grid_rows.push(GridRow::Tiles(std::mem::take(
+                                            &mut current_chunk,
+                                        )));
                                     }
-                                    sections.last_mut().unwrap().1.push(entry);
                                 }
                             }
                         }
+                        if !current_chunk.is_empty() {
+                            grid_rows.push(GridRow::Tiles(current_chunk));
+                        }
 
-                        div()
-                            .relative()
-                            .size_full()
-                            .children(measure_canvas)
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("icon-grid-{pane_key}").into()))
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .p(px(pad_x))
-                                    .child(v_flex().w_full().gap(px(12.0)).children(
-                                sections.into_iter().map(|(header, entries)| {
-                                    v_flex()
-                                        .w_full()
-                                        .gap(px(6.0))
-                                        .when_some(
-                                            header,
-                                            |sec, (key, label, count, collapsed)| {
-                                                let key_owned = key.clone();
-                                                sec.child(
+                        let row_h = px(icon_px as f32 + 40.0);
+                        let row_count = grid_rows.len();
+                        let selected_for_grid = selected_path;
+                        let mut list = uniform_list(
+                            ElementId::Name(format!("icon-grid-{pane_key}").into()),
+                            row_count,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                range
+                                    .map(|ix| match &grid_rows[ix] {
+                                        GridRow::GroupHeader {
+                                            key,
+                                            label,
+                                            count,
+                                            collapsed,
+                                        } => {
+                                            let key_owned = key.clone();
+                                            h_flex()
+                                                .w_full()
+                                                .h(row_h)
+                                                .px(px(pad_x))
+                                                .pb(px(6.0))
+                                                .items_end()
+                                                .child(
                                                     h_flex()
                                                         .id(ElementId::Name(
                                                             format!("ig-grp-{pane_key}-{key}")
@@ -1751,7 +1780,7 @@ impl ExplorerShell {
                                                             },
                                                         ))
                                                         .child(
-                                                            Icon::new(if collapsed {
+                                                            Icon::new(if *collapsed {
                                                                 IconName::ChevronRight
                                                             } else {
                                                                 IconName::ChevronDown
@@ -1766,7 +1795,7 @@ impl ExplorerShell {
                                                                 .text_size(px(12.0))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(cx.theme().foreground)
-                                                                .child(label),
+                                                                .child(label.clone()),
                                                         )
                                                         .child(
                                                             div()
@@ -1784,145 +1813,145 @@ impl ExplorerShell {
                                                                 .bg(cx.theme().table_row_border),
                                                         ),
                                                 )
-                                            },
-                                        )
-                                        .when(!entries.is_empty(), |sec| {
-                                            sec.child(
-                                                div()
-                                                    .w_full()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .flex_wrap()
-                                                    .gap_x(col_gap)
-                                                    .gap_y(px(8.0))
-                                                    .children(entries.into_iter().map(|entry| {
-                                                        let entry_path = entry.path().to_path_buf();
-                                                        let is_dir = entry.is_dir();
-                                                        let is_selected = selected_path
-                                                            .as_deref()
-                                                            .is_some_and(|sel| sel == entry.path());
-                                                        let (cache_key, img_kind) =
-                                                            image_cache_key(&entry, icon_px, true);
-                                                        let shell_icon =
-                                                            match self.icon_cache.get(&cache_key) {
-                                                                Some(cached) => cached.clone(),
-                                                                None => {
-                                                                    self.icon_pool.request(
-                                                                        cache_key,
-                                                                        entry_path.clone(),
-                                                                        icon_px,
-                                                                        img_kind,
-                                                                    );
-                                                                    None
-                                                                }
-                                                            };
-                                                        let icon_el: AnyElement =
-                                                            if let Some(render_img) = shell_icon {
-                                                                img(render_img)
-                                                                    .size(px(icon_px as f32))
-                                                                    .object_fit(ObjectFit::Contain)
-                                                                    .flex_shrink_0()
-                                                                    .into_any_element()
+                                                .into_any_element()
+                                        }
+                                        GridRow::Tiles(entries) => h_flex()
+                                            .w_full()
+                                            .h(row_h)
+                                            .px(px(pad_x))
+                                            .py(px(4.0))
+                                            .gap(col_gap)
+                                            .items_start()
+                                            .children(entries.iter().map(|entry| {
+                                                let entry_path = entry.path().to_path_buf();
+                                                let is_dir = entry.is_dir();
+                                                let is_selected = selected_for_grid
+                                                    .as_deref()
+                                                    .is_some_and(|sel| sel == entry.path());
+                                                let (cache_key, img_kind) =
+                                                    image_cache_key(entry, icon_px, true);
+                                                let shell_icon =
+                                                    match this.icon_cache.get(&cache_key) {
+                                                        Some(cached) => cached.clone(),
+                                                        None => {
+                                                            this.icon_pool.request(
+                                                                cache_key,
+                                                                entry_path.clone(),
+                                                                icon_px,
+                                                                img_kind,
+                                                            );
+                                                            None
+                                                        }
+                                                    };
+                                                let icon_el: AnyElement =
+                                                    if let Some(render_img) = shell_icon {
+                                                        img(render_img)
+                                                            .size(px(icon_px as f32))
+                                                            .object_fit(ObjectFit::Contain)
+                                                            .flex_shrink_0()
+                                                            .into_any_element()
+                                                    } else {
+                                                        let fallback = match entry.kind() {
+                                                            EntryKind::Directory => {
+                                                                IconName::Folder
+                                                            }
+                                                            EntryKind::Symlink => {
+                                                                IconName::ExternalLink
+                                                            }
+                                                            EntryKind::File => IconName::File,
+                                                        };
+                                                        Icon::new(fallback)
+                                                            .size(px(icon_px as f32))
+                                                            .text_color(if is_dir {
+                                                                cx.theme().foreground
                                                             } else {
-                                                                let fallback = match entry.kind() {
-                                                                    EntryKind::Directory => {
-                                                                        IconName::Folder
-                                                                    }
-                                                                    EntryKind::Symlink => {
-                                                                        IconName::ExternalLink
-                                                                    }
-                                                                    EntryKind::File => {
-                                                                        IconName::File
-                                                                    }
-                                                                };
-                                                                Icon::new(fallback)
-                                                                    .size(px(icon_px as f32))
-                                                                    .text_color(if is_dir {
-                                                                        cx.theme().foreground
-                                                                    } else {
-                                                                        cx.theme().muted_foreground
-                                                                    })
-                                                                    .into_any_element()
-                                                            };
+                                                                cx.theme().muted_foreground
+                                                            })
+                                                            .into_any_element()
+                                                    };
 
-                                                        v_flex()
-                                                            .id(ElementId::Name(
-                                                                format!(
-                                                                    "tile-{pane_key}-{}",
-                                                                    entry.path().to_string_lossy()
-                                                                )
-                                                                .into(),
-                                                            ))
-                                                            .w(tile_w)
-                                                            .p(px(6.0))
-                                                            .gap(px(4.0))
-                                                            .items_center()
-                                                            .rounded(px(6.0))
-                                                            .when(is_selected, |tile| {
-                                                                tile.bg(cx.theme().table_active)
+                                                v_flex()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "tile-{pane_key}-{}",
+                                                            entry.path().to_string_lossy()
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .w(tile_w)
+                                                    .flex_shrink_0()
+                                                    .p(px(6.0))
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .rounded(px(6.0))
+                                                    .when(is_selected, |tile| {
+                                                        tile.bg(cx.theme().table_active)
+                                                    })
+                                                    .when(!is_selected, |tile| {
+                                                        tile.hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this,
+                                                              event: &ClickEvent,
+                                                              window,
+                                                              cx| {
+                                                            if event.click_count() >= 2 {
+                                                                if is_dir {
+                                                                    this.navigate_pane(
+                                                                        pane_id,
+                                                                        entry_path.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    fe_win::open_path(&entry_path);
+                                                                }
+                                                            } else {
+                                                                this.select_entry(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(icon_el)
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .text_size(px(12.0))
+                                                            .text_center()
+                                                            .truncate()
+                                                            .text_color(if entry.is_hidden() {
+                                                                cx.theme().muted_foreground
+                                                            } else {
+                                                                cx.theme().foreground
                                                             })
-                                                            .when(!is_selected, |tile| {
-                                                                tile.hover(|style| {
-                                                                    style.bg(cx.theme().table_hover)
-                                                                })
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                move |this,
-                                                                      event: &ClickEvent,
-                                                                      window,
-                                                                      cx| {
-                                                                    if event.click_count() >= 2 {
-                                                                        if is_dir {
-                                                                            this.navigate_pane(
-                                                                                pane_id,
-                                                                                entry_path.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        } else {
-                                                                            fe_win::open_path(
-                                                                                &entry_path,
-                                                                            );
-                                                                        }
-                                                                    } else {
-                                                                        this.select_entry(
-                                                                            pane_id,
-                                                                            entry_path.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    }
-                                                                },
-                                                            ))
-                                                            .child(icon_el)
                                                             .child(
-                                                                div()
-                                                                    .w_full()
-                                                                    .text_size(px(12.0))
-                                                                    .text_center()
-                                                                    .truncate()
-                                                                    .text_color(
-                                                                        if entry.is_hidden() {
-                                                                            cx.theme()
-                                                                                .muted_foreground
-                                                                        } else {
-                                                                            cx.theme().foreground
-                                                                        },
-                                                                    )
-                                                                    .child(
-                                                                        entry
-                                                                            .display_name(
-                                                                                show_extensions,
-                                                                            )
-                                                                            .to_string(),
-                                                                    ),
-                                                            )
-                                                    })),
-                                            )
-                                        })
-                                }),
-                            )),
-                            )
+                                                                entry
+                                                                    .display_name(show_extensions)
+                                                                    .to_string(),
+                                                            ),
+                                                    )
+                                            }))
+                                            .into_any_element(),
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .size_full();
+                        if let Some(handle) = grid_scroll_handle {
+                            list = list.track_scroll(&handle);
+                        }
+
+                        div()
+                            .relative()
+                            .size_full()
+                            .children(measure_canvas)
+                            .child(list)
                             .into_any_element()
                     } else if view_mode == ViewMode::Columns {
                         // Columns start at the current folder (no ancestor columns);
@@ -1959,6 +1988,14 @@ impl ExplorerShell {
 
                         for (col_ix, col_rows, col_loading) in columns {
                             let active_sub = column_chain.get(col_ix).cloned();
+                            let col_handle = self
+                                .col_scroll_handles
+                                .entry((pane_id, col_ix))
+                                .or_insert_with(UniformListScrollHandle::new)
+                                .clone();
+                            let col_count = col_rows.len();
+                            let selected_for_col = selected_path.clone();
+
                             let col_el = div()
                                 .id(ElementId::Name(
                                     format!("col-{pane_key}-{col_ix}").into(),
@@ -1966,7 +2003,6 @@ impl ExplorerShell {
                                 .w(px(230.0))
                                 .h_full()
                                 .flex_shrink_0()
-                                .overflow_y_scroll()
                                 .border_r_1()
                                 .border_color(cx.theme().border)
                                 .py(px(4.0))
@@ -1985,180 +2021,220 @@ impl ExplorerShell {
                                         .child("Empty folder")
                                         .into_any_element()
                                 } else {
-                                    v_flex()
-                                        .w_full()
-                                        .children(col_rows.into_iter().map(|row| match row {
-                                            DisplayRow::GroupHeader {
-                                                key,
-                                                label,
-                                                count,
-                                                collapsed,
-                                            } => {
-                                                let key_owned = key.clone();
-                                                h_flex()
-                                                    .id(ElementId::Name(
-                                                        format!(
-                                                            "col-grp-{pane_key}-{col_ix}-{key}"
-                                                        )
-                                                        .into(),
-                                                    ))
-                                                    .h(px(ROW_HEIGHT))
-                                                    .mx(px(ROW_INSET_X))
-                                                    .px(px(6.0))
-                                                    .gap(px(4.0))
-                                                    .rounded(px(4.0))
-                                                    .items_center()
-                                                    .hover(|style| {
-                                                        style.bg(cx.theme().table_hover)
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.toggle_group_collapsed(
-                                                            pane_id, &key_owned, cx,
-                                                        );
-                                                    }))
-                                                    .child(
-                                                        Icon::new(if collapsed {
-                                                            IconName::ChevronRight
-                                                        } else {
-                                                            IconName::ChevronDown
-                                                        })
-                                                        .size(px(12.0))
-                                                        .text_color(cx.theme().muted_foreground),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .truncate()
-                                                            .child(format!("{label} ({count})")),
-                                                    )
-                                                    .into_any_element()
-                                            }
-                                            DisplayRow::Entry { entry, .. } => {
-                                                let entry_path = entry.path().to_path_buf();
-                                                let is_dir = entry.is_dir();
-                                                let is_in_chain = active_sub
-                                                    .as_deref()
-                                                    .is_some_and(|p| p == entry.path());
-                                                let is_selected = is_in_chain
-                                                    || selected_path
-                                                        .as_deref()
-                                                        .is_some_and(|sel| sel == entry.path());
-                                                let cache_key = icon_cache_key(&entry);
-                                                let shell_icon =
-                                                    match self.icon_cache.get(&cache_key) {
-                                                        Some(c) => c.clone(),
-                                                        None => {
-                                                            self.icon_pool.request(
-                                                                cache_key,
-                                                                entry_path.clone(),
-                                                                24,
-                                                                ImageKind::Icon,
-                                                            );
-                                                            None
-                                                        }
-                                                    };
-                                                let icon_el: AnyElement =
-                                                    if let Some(img_ref) = shell_icon {
-                                                        img(img_ref)
-                                                            .size(px(ROW_ICON_SIZE))
-                                                            .flex_shrink_0()
-                                                            .into_any_element()
-                                                    } else {
-                                                        Icon::new(if is_dir {
-                                                            IconName::Folder
-                                                        } else {
-                                                            IconName::File
-                                                        })
-                                                        .size(px(ROW_ICON_SIZE))
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .into_any_element()
-                                                    };
-
-                                                h_flex()
-                                                    .id(ElementId::Name(
-                                                        format!(
-                                                            "col-row-{pane_key}-{col_ix}-{}",
-                                                            entry.path().to_string_lossy()
-                                                        )
-                                                        .into(),
-                                                    ))
-                                                    .h(px(ROW_HEIGHT))
-                                                    .mx(px(ROW_INSET_X))
-                                                    .px(px(8.0))
-                                                    .gap(px(6.0))
-                                                    .rounded(px(4.0))
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .text_size(px(ROW_FONT_SIZE))
-                                                    .when(is_selected, |row| {
-                                                        row.bg(cx.theme().table_active)
-                                                    })
-                                                    .when(!is_selected, |row| {
-                                                        row.hover(|style| {
-                                                            style.bg(cx.theme().table_hover)
-                                                        })
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this,
-                                                              event: &ClickEvent,
-                                                              window,
-                                                              cx| {
-                                                            if event.click_count() >= 2 {
-                                                                if is_dir {
-                                                                    this.navigate_pane(
-                                                                        pane_id,
-                                                                        entry_path.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    fe_win::open_path(&entry_path);
-                                                                }
-                                                            } else {
-                                                                this.select_column_entry(
-                                                                    pane_id,
-                                                                    col_ix,
-                                                                    entry_path.clone(),
-                                                                    is_dir,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        h_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .gap(px(6.0))
-                                                            .items_center()
-                                                            .child(icon_el)
-                                                            .child(
-                                                                div()
-                                                                    .truncate()
-                                                                    .child(
-                                                                        entry
-                                                                            .display_name(
-                                                                                show_extensions,
-                                                                            )
-                                                                            .to_string(),
+                                    uniform_list(
+                                        ElementId::Name(
+                                            format!("col-list-{pane_key}-{col_ix}").into(),
+                                        ),
+                                        col_count,
+                                        cx.processor(
+                                            move |this,
+                                                  range: std::ops::Range<usize>,
+                                                  _window,
+                                                  cx| {
+                                                range
+                                                    .map(|ix| match &col_rows[ix] {
+                                                        DisplayRow::GroupHeader {
+                                                            key,
+                                                            label,
+                                                            count,
+                                                            collapsed,
+                                                        } => {
+                                                            let key_owned = key.clone();
+                                                            h_flex()
+                                                                .id(ElementId::Name(
+                                                                    format!(
+                                                                        "col-grp-{pane_key}-{col_ix}-{key}"
+                                                                    )
+                                                                    .into(),
+                                                                ))
+                                                                .h(px(ROW_HEIGHT))
+                                                                .mx(px(ROW_INSET_X))
+                                                                .px(px(6.0))
+                                                                .gap(px(4.0))
+                                                                .rounded(px(4.0))
+                                                                .items_center()
+                                                                .hover(|style| {
+                                                                    style.bg(cx.theme().table_hover)
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.toggle_group_collapsed(
+                                                                            pane_id, &key_owned, cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    Icon::new(if *collapsed {
+                                                                        IconName::ChevronRight
+                                                                    } else {
+                                                                        IconName::ChevronDown
+                                                                    })
+                                                                    .size(px(12.0))
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
                                                                     ),
-                                                            ),
-                                                    )
-                                                    .when(is_dir, |row| {
-                                                        row.child(
-                                                            Icon::new(IconName::ChevronRight)
-                                                                .size(px(12.0))
-                                                                .text_color(
-                                                                    cx.theme().muted_foreground,
-                                                                ),
-                                                        )
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(11.0))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .truncate()
+                                                                        .child(format!(
+                                                                            "{label} ({count})"
+                                                                        )),
+                                                                )
+                                                                .into_any_element()
+                                                        }
+                                                        DisplayRow::Entry { entry, .. } => {
+                                                            let entry_path =
+                                                                entry.path().to_path_buf();
+                                                            let is_dir = entry.is_dir();
+                                                            let is_in_chain = active_sub
+                                                                .as_deref()
+                                                                .is_some_and(|p| p == entry.path());
+                                                            let is_selected = is_in_chain
+                                                                || selected_for_col
+                                                                    .as_deref()
+                                                                    .is_some_and(|sel| {
+                                                                        sel == entry.path()
+                                                                    });
+                                                            let cache_key = icon_cache_key(entry);
+                                                            let shell_icon =
+                                                                match this.icon_cache.get(&cache_key)
+                                                                {
+                                                                    Some(c) => c.clone(),
+                                                                    None => {
+                                                                        this.icon_pool.request(
+                                                                            cache_key,
+                                                                            entry_path.clone(),
+                                                                            24,
+                                                                            ImageKind::Icon,
+                                                                        );
+                                                                        None
+                                                                    }
+                                                                };
+                                                            let icon_el: AnyElement =
+                                                                if let Some(img_ref) = shell_icon {
+                                                                    img(img_ref)
+                                                                        .size(px(ROW_ICON_SIZE))
+                                                                        .flex_shrink_0()
+                                                                        .into_any_element()
+                                                                } else {
+                                                                    Icon::new(if is_dir {
+                                                                        IconName::Folder
+                                                                    } else {
+                                                                        IconName::File
+                                                                    })
+                                                                    .size(px(ROW_ICON_SIZE))
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    )
+                                                                    .into_any_element()
+                                                                };
+
+                                                            h_flex()
+                                                                .id(ElementId::Name(
+                                                                    format!(
+                                                                        "col-row-{pane_key}-{col_ix}-{}",
+                                                                        entry
+                                                                            .path()
+                                                                            .to_string_lossy()
+                                                                    )
+                                                                    .into(),
+                                                                ))
+                                                                .h(px(ROW_HEIGHT))
+                                                                .mx(px(ROW_INSET_X))
+                                                                .px(px(8.0))
+                                                                .gap(px(6.0))
+                                                                .rounded(px(4.0))
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .text_size(px(ROW_FONT_SIZE))
+                                                                .when(is_selected, |row| {
+                                                                    row.bg(cx.theme().table_active)
+                                                                })
+                                                                .when(!is_selected, |row| {
+                                                                    row.hover(|style| {
+                                                                        style.bg(
+                                                                            cx.theme().table_hover,
+                                                                        )
+                                                                    })
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this,
+                                                                          event: &ClickEvent,
+                                                                          window,
+                                                                          cx| {
+                                                                        if event.click_count() >= 2
+                                                                        {
+                                                                            if is_dir {
+                                                                                this.navigate_pane(
+                                                                                    pane_id,
+                                                                                    entry_path
+                                                                                        .clone(),
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
+                                                                            } else {
+                                                                                fe_win::open_path(
+                                                                                    &entry_path,
+                                                                                );
+                                                                            }
+                                                                        } else {
+                                                                            this.select_column_entry(
+                                                                                pane_id,
+                                                                                col_ix,
+                                                                                entry_path.clone(),
+                                                                                is_dir,
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    h_flex()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.0))
+                                                                        .items_center()
+                                                                        .child(icon_el)
+                                                                        .child(
+                                                                            div()
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    entry
+                                                                                        .display_name(
+                                                                                            show_extensions,
+                                                                                        )
+                                                                                        .to_string(),
+                                                                                ),
+                                                                        ),
+                                                                )
+                                                                .when(is_dir, |row| {
+                                                                    row.child(
+                                                                        Icon::new(
+                                                                            IconName::ChevronRight,
+                                                                        )
+                                                                        .size(px(12.0))
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .muted_foreground,
+                                                                        ),
+                                                                    )
+                                                                })
+                                                                .into_any_element()
+                                                        }
                                                     })
-                                                    .into_any_element()
-                                            }
-                                        }))
-                                        .into_any_element()
+                                                    .collect()
+                                            },
+                                        ),
+                                    )
+                                    .track_scroll(&col_handle)
+                                    .size_full()
+                                    .into_any_element()
                                 });
                             miller_strip = miller_strip.child(col_el);
                         }
