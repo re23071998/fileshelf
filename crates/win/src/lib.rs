@@ -7,7 +7,7 @@ pub mod watch;
 pub mod wide;
 
 pub use drives::{drive_mask, visible_drives as list_drives};
-pub use icons::{BgraImage, IconPool, IconResult, has_unique_icon};
+pub use icons::{BgraImage, IconPool, IconResult, ImageKind, has_unique_icon, supports_thumbnail};
 pub use known::quick_access_items;
 pub use listing::{default_start_dir, list_directory};
 pub use shell::open_path;

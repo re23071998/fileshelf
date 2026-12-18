@@ -28,7 +28,8 @@ use crate::actions::{
     ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
     ViewAsTreeDetails,
 };
-use crate::shell::{ExplorerShell, icon_cache_key, icon_cache_key_sized};
+use fe_win::ImageKind;
+use crate::shell::{ExplorerShell, icon_cache_key, image_cache_key};
 
 // Compact-density UI metrics matched directly to D:\Code\rscode (compact_density() == true)
 const TITLE_BAR_HEIGHT: f32 = 35.0;
@@ -1184,34 +1185,48 @@ impl ExplorerShell {
                                 .size_bytes_value()
                                 .map(format_bytes)
                                 .unwrap_or_else(|| "Folder".to_string());
+                            let (preview_key, preview_kind) = image_cache_key(entry, 192, true);
+                            let preview_img = match self.icon_cache.get(&preview_key) {
+                                Some(cached) => cached.clone(),
+                                None => {
+                                    self.icon_pool.request(
+                                        preview_key,
+                                        entry.path().to_path_buf(),
+                                        192,
+                                        preview_kind,
+                                    );
+                                    None
+                                }
+                            };
                             v_flex()
                                 .gap(px(12.0))
                                 .child(
                                     v_flex()
-                                        .h(px(120.0))
+                                        .h(px(148.0))
                                         .w_full()
+                                        .p(px(8.0))
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(6.0))
                                         .bg(cx.theme().background)
                                         .border_1()
                                         .border_color(cx.theme().border)
-                                        .gap(px(6.0))
-                                        .child(
+                                        .child(if let Some(render_img) = preview_img {
+                                            img(render_img)
+                                                .max_w_full()
+                                                .max_h(px(132.0))
+                                                .object_fit(ObjectFit::Contain)
+                                                .into_any_element()
+                                        } else {
                                             Icon::new(if entry.is_dir() {
                                                 IconName::Folder
                                             } else {
                                                 IconName::File
                                             })
-                                            .size(px(28.0))
-                                            .text_color(cx.theme().muted_foreground),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Preview area"),
-                                        ),
+                                            .size(px(36.0))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .into_any_element()
+                                        }),
                                 )
                                 .child(
                                     v_flex()
@@ -1786,8 +1801,8 @@ impl ExplorerShell {
                                                         let is_selected = selected_path
                                                             .as_deref()
                                                             .is_some_and(|sel| sel == entry.path());
-                                                        let cache_key =
-                                                            icon_cache_key_sized(&entry, icon_px);
+                                                        let (cache_key, img_kind) =
+                                                            image_cache_key(&entry, icon_px, true);
                                                         let shell_icon =
                                                             match self.icon_cache.get(&cache_key) {
                                                                 Some(cached) => cached.clone(),
@@ -1796,6 +1811,7 @@ impl ExplorerShell {
                                                                         cache_key,
                                                                         entry_path.clone(),
                                                                         icon_px,
+                                                                        img_kind,
                                                                     );
                                                                     None
                                                                 }
@@ -1804,6 +1820,7 @@ impl ExplorerShell {
                                                             if let Some(render_img) = shell_icon {
                                                                 img(render_img)
                                                                     .size(px(icon_px as f32))
+                                                                    .object_fit(ObjectFit::Contain)
                                                                     .flex_shrink_0()
                                                                     .into_any_element()
                                                             } else {
@@ -2036,6 +2053,7 @@ impl ExplorerShell {
                                                                 cache_key,
                                                                 entry_path.clone(),
                                                                 24,
+                                                                ImageKind::Icon,
                                                             );
                                                             None
                                                         }
@@ -2259,6 +2277,7 @@ impl ExplorerShell {
                                                     cache_key,
                                                     entry_path.clone(),
                                                     24,
+                                                    ImageKind::Icon,
                                                 );
                                                 None
                                             }

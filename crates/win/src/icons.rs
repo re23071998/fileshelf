@@ -18,10 +18,19 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_RESIZETOFIT,
 };
 use windows::core::PCWSTR;
 
 use crate::wide::wide;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageKind {
+    /// Fast file/folder shell icon (`SIIGBF_ICONONLY`).
+    Icon,
+    /// Real media/document thumbnail with automatic shell-icon fallback (`SIIGBF_RESIZETOFIT`).
+    Thumbnail,
+}
 
 /// Top-down straight-alpha BGRA image buffer ready for GPUI `RenderImage`.
 #[derive(Clone, Debug)]
@@ -57,14 +66,19 @@ fn ensure_com_sta() {
     });
 }
 
-/// Fetch a Windows shell icon for `path` at `size` px using `IShellItemImageFactory`.
-pub fn fetch_shell_icon(path: &Path, size: u32) -> Option<BgraImage> {
+/// Fetch a Windows shell icon or thumbnail for `path` at `size` px using `IShellItemImageFactory`.
+pub fn fetch_shell_image(path: &Path, size: u32, kind: ImageKind) -> Option<BgraImage> {
     keep_gdiplus_alive();
     ensure_com_sta();
 
     let path_wide = wide(path.as_os_str());
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(path_wide.as_ptr()), None).ok()? };
+
+    let flags = match kind {
+        ImageKind::Icon => SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+        ImageKind::Thumbnail => SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
+    };
 
     let hbmp = unsafe {
         factory
@@ -73,7 +87,7 @@ pub fn fetch_shell_icon(path: &Path, size: u32) -> Option<BgraImage> {
                     cx: size as i32,
                     cy: size as i32,
                 },
-                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+                flags,
             )
             .ok()?
     };
@@ -164,6 +178,41 @@ pub fn has_unique_icon(ext: Option<&str>) -> bool {
     )
 }
 
+/// Whether `ext` typically provides a rich Windows shell thumbnail (photos, videos, PDFs, etc.).
+pub fn supports_thumbnail(ext: Option<&str>) -> bool {
+    matches!(
+        ext,
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "tif"
+                | "tiff"
+                | "avif"
+                | "heic"
+                | "heif"
+                | "jxl"
+                | "svg"
+                | "psd"
+                | "dds"
+                | "tga"
+                | "exr"
+                | "hdr"
+                | "mp4"
+                | "mkv"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "wmv"
+                | "m4v"
+                | "pdf"
+        )
+    )
+}
+
 #[derive(Debug)]
 pub struct IconResult {
     pub key: String,
@@ -174,66 +223,78 @@ struct IconRequest {
     key: String,
     path: PathBuf,
     size: u32,
+    kind: ImageKind,
 }
 
-/// Lightweight background pool for async Windows shell icon fetching.
+/// Two-lane background pool: a dedicated fast lane for shell icons (so slow video/PDF
+/// thumbnail providers never starve folder/file icons) plus worker threads for thumbnails.
 pub struct IconPool {
-    tx: channel::Sender<IconRequest>,
+    icon_tx: channel::Sender<IconRequest>,
+    thumb_tx: channel::Sender<IconRequest>,
     rx: channel::Receiver<IconResult>,
     in_flight: Arc<Mutex<HashSet<String>>>,
 }
 
 impl IconPool {
-    pub fn new(workers: usize, on_ready: impl Fn() + Send + Sync + 'static) -> Self {
-        let (req_tx, req_rx) = channel::bounded::<IconRequest>(512);
+    pub fn new(thumb_workers: usize, on_ready: impl Fn() + Send + Sync + 'static) -> Self {
+        let (icon_tx, icon_rx) = channel::bounded::<IconRequest>(512);
+        let (thumb_tx, thumb_rx) = channel::bounded::<IconRequest>(512);
         let (res_tx, res_rx) = channel::unbounded::<IconResult>();
         let in_flight = Arc::new(Mutex::new(HashSet::new()));
         let on_ready = Arc::new(on_ready);
 
-        for ix in 0..workers.max(1) {
-            let rx = req_rx.clone();
+        let spawn_worker = |name: String, rx: channel::Receiver<IconRequest>| {
             let tx = res_tx.clone();
             let in_flight = Arc::clone(&in_flight);
             let on_ready = Arc::clone(&on_ready);
-            let _ = thread::Builder::new()
-                .name(format!("fe-icon-{ix}"))
-                .spawn(move || {
-                    unsafe {
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                    }
-                    while let Ok(req) = rx.recv() {
-                        let image = fetch_shell_icon(&req.path, req.size);
-                        in_flight.lock().remove(&req.key);
-                        let _ = tx.send(IconResult {
-                            key: req.key,
-                            image,
-                        });
-                        on_ready();
-                    }
-                });
+            let _ = thread::Builder::new().name(name).spawn(move || {
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                while let Ok(req) = rx.recv() {
+                    let image = fetch_shell_image(&req.path, req.size, req.kind);
+                    in_flight.lock().remove(&req.key);
+                    let _ = tx.send(IconResult {
+                        key: req.key,
+                        image,
+                    });
+                    on_ready();
+                }
+            });
+        };
+
+        spawn_worker("fe-icon-quick".to_string(), icon_rx);
+        for ix in 0..thumb_workers.max(1) {
+            spawn_worker(format!("fe-thumb-{ix}"), thumb_rx.clone());
         }
 
         Self {
-            tx: req_tx,
+            icon_tx,
+            thumb_tx,
             rx: res_rx,
             in_flight,
         }
     }
 
-    pub fn request(&self, key: String, path: PathBuf, size: u32) {
+    pub fn request(&self, key: String, path: PathBuf, size: u32, kind: ImageKind) {
         let mut guard = self.in_flight.lock();
         if !guard.insert(key.clone()) {
             return;
         }
         drop(guard);
 
-        if self
-            .tx
+        let tx = match kind {
+            ImageKind::Icon => &self.icon_tx,
+            ImageKind::Thumbnail => &self.thumb_tx,
+        };
+
+        if tx
             .try_send(IconRequest {
                 key: key.clone(),
                 path,
                 size,
+                kind,
             })
             .is_err()
         {

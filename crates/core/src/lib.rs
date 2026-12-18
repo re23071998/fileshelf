@@ -1,6 +1,7 @@
 mod group;
 mod model;
 mod sort;
+mod thumbcache;
 mod workspace;
 
 pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
@@ -9,6 +10,7 @@ pub use model::{
     SortOrder, ViewMode, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
 };
 pub use sort::{natural_cmp, sort_entries};
+pub use thumbcache::{DEFAULT_BUDGET_BYTES, ThumbLru};
 pub use workspace::{
     ActivitySection, BottomTab, PaneId, PaneState, PaneTab, SplitDirection, SplitNode,
     WorkspaceState,

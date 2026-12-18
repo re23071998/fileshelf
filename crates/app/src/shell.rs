@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, DriveInfo, FileEntry, GroupBy, PaneId, QuickAccessItem, SortField, SortOrder,
-    SplitDirection, SplitNode, ViewMode, WorkspaceState, attrs, sort_entries,
+    ActivitySection, DEFAULT_BUDGET_BYTES, DriveInfo, FileEntry, GroupBy, PaneId, QuickAccessItem,
+    SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode, WorkspaceState, attrs,
+    sort_entries,
 };
-use fe_win::{BgraImage, DirWatch, IconPool};
+use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
     ActiveTheme, IconName, WindowExt,
     button::{Button, ButtonVariants as _},
@@ -54,6 +55,7 @@ pub struct ExplorerShell {
     pub(crate) subdir_loading: HashSet<PathBuf>,
     pub(crate) icon_pool: IconPool,
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
+    pub(crate) icon_lru: ThumbLru,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
     pub(crate) pane_widths: HashMap<PaneId, Rc<Cell<f32>>>,
@@ -80,28 +82,45 @@ fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-pub(crate) fn icon_cache_key_sized(entry: &FileEntry, size: u32) -> String {
+pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) -> (String, ImageKind) {
+    if !entry.is_dir()
+        && prefer_thumb
+        && !entry.is_cloud_placeholder()
+        && fe_win::supports_thumbnail(entry.extension())
+    {
+        return (
+            format!("thumb:{}@{size}", entry.path().to_string_lossy()),
+            ImageKind::Thumbnail,
+        );
+    }
     if entry.is_dir() {
         // In Windows, folders with READONLY or SYSTEM attributes can define a custom icon
         // via desktop.ini (Desktop, Downloads, Documents, Contacts, etc.), so cache them
         // per-path rather than sharing the generic plain-folder cache slot.
         if (entry.attrs_value() & (attrs::READONLY | attrs::SYSTEM)) != 0 {
-            return format!("dir:{}@{size}", entry.path().to_string_lossy());
+            return (
+                format!("dir:{}@{size}", entry.path().to_string_lossy()),
+                ImageKind::Icon,
+            );
         }
-        return format!("__folder__@{size}");
+        return (format!("__folder__@{size}"), ImageKind::Icon);
     }
     let ext = entry.extension();
     if fe_win::has_unique_icon(ext) {
-        return format!("path:{}@{size}", entry.path().to_string_lossy());
+        return (
+            format!("path:{}@{size}", entry.path().to_string_lossy()),
+            ImageKind::Icon,
+        );
     }
-    match ext {
+    let key = match ext {
         Some(ext) if !ext.is_empty() => format!("ext:{ext}@{size}"),
         _ => format!("__file__@{size}"),
-    }
+    };
+    (key, ImageKind::Icon)
 }
 
 pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
-    icon_cache_key_sized(entry, 24)
+    image_cache_key(entry, 24, false).0
 }
 
 impl ExplorerShell {
@@ -170,8 +189,17 @@ impl ExplorerShell {
                         let results = shell.icon_pool.drain_results();
                         if !results.is_empty() {
                             for item in results {
+                                let byte_len = item
+                                    .image
+                                    .as_ref()
+                                    .map(|b| b.data.len())
+                                    .unwrap_or(0);
                                 let img = item.image.and_then(bgra_to_render_image);
+                                let evicted = shell.icon_lru.insert(item.key.clone(), byte_len);
                                 shell.icon_cache.insert(item.key, img);
+                                for old_key in evicted {
+                                    shell.icon_cache.remove(&old_key);
+                                }
                             }
                             cx.notify();
                         }
@@ -227,6 +255,7 @@ impl ExplorerShell {
             subdir_loading: HashSet::new(),
             icon_pool,
             icon_cache: HashMap::new(),
+            icon_lru: ThumbLru::new(DEFAULT_BUDGET_BYTES),
             scroll_handles,
             miller_scroll_handles,
             pane_widths,
