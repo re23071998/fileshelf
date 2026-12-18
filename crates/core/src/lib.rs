@@ -1,10 +1,12 @@
+mod group;
 mod model;
 mod sort;
 mod workspace;
 
+pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
 pub use model::{
     BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, QuickAccessItem, SortField,
-    SortOrder, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
+    SortOrder, ViewMode, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
 };
 pub use sort::{natural_cmp, sort_entries};
 pub use workspace::{

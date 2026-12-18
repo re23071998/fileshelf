@@ -163,6 +163,22 @@ impl FileEntry {
         (self.attrs & attrs::SYSTEM) != 0
     }
 
+    pub fn is_dotfile(&self) -> bool {
+        self.name.starts_with('.')
+    }
+
+    /// Display name respecting the "Show File Extensions" setting.
+    /// Folders and dotfiles (e.g. `.gitignore`) always keep their full name.
+    pub fn display_name(&self, show_extensions: bool) -> &str {
+        if show_extensions || self.is_dir() || self.is_dotfile() {
+            return &self.name;
+        }
+        match self.name.rfind('.') {
+            Some(dot) if dot > 0 => &self.name[..dot],
+            _ => &self.name,
+        }
+    }
+
     pub fn is_link(&self) -> bool {
         self.is_link
     }
@@ -316,10 +332,21 @@ impl QuickAccessItem {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ViewMode {
+    LargeIcons,
+    Icons,
+    #[default]
+    Details,
+    TreeDetails,
+    Columns,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SortField {
     #[default]
     Name,
     Modified,
+    Created,
     Type,
     Size,
 }
@@ -441,5 +468,18 @@ mod tests {
         let low = (epoch_ticks & 0xFFFF_FFFF) as u32;
         let high = (epoch_ticks >> 32) as u32;
         assert_eq!(filetime_to_unix_ms(low, high), 0);
+    }
+
+    #[test]
+    fn display_name_hides_only_file_extensions() {
+        let file = FileEntry::new("notes.txt", PathBuf::from(r"C:\notes.txt"), EntryKind::File);
+        assert_eq!(file.display_name(true), "notes.txt");
+        assert_eq!(file.display_name(false), "notes");
+
+        let dotfile = FileEntry::new(".gitignore", PathBuf::from(r"C:\.gitignore"), EntryKind::File);
+        assert_eq!(dotfile.display_name(false), ".gitignore");
+
+        let dir = FileEntry::new("app.v2", PathBuf::from(r"C:\app.v2"), EntryKind::Directory);
+        assert_eq!(dir.display_name(false), "app.v2");
     }
 }

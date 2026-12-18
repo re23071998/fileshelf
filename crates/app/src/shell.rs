@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, DriveInfo, FileEntry, PaneId, QuickAccessItem, SortField, SplitDirection,
-    SplitNode, WorkspaceState, sort_entries,
+    ActivitySection, DriveInfo, FileEntry, GroupBy, PaneId, QuickAccessItem, SortField, SortOrder,
+    SplitDirection, SplitNode, ViewMode, WorkspaceState, attrs, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool};
 use gpui_kit::component::{
@@ -21,9 +21,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{
-    CloseTab, FocusSearch, GoBack, GoForward, GoUp, NewTab, OpenCommandPalette, Refresh,
-    ToggleBottomPanel, ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleHiddenFiles,
-    ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar,
+    CloseTab, CustomizeView, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated, GroupByModified,
+    GroupByName, GroupByNone, GroupBySize, GroupByType, NewTab, OpenCommandPalette, Refresh,
+    SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
+    SortDescending, ToggleBottomPanel, ToggleDotfiles, ToggleExplorerQuickAccess,
+    ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel,
+    ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar, ToggleTabBar,
+    ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons, ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -44,10 +48,15 @@ pub struct ExplorerShell {
     pub(crate) drives: Vec<DriveInfo>,
     pub(crate) quick_access: Vec<QuickAccessItem>,
     pub(crate) listings: HashMap<PaneId, PaneListing>,
+    pub(crate) subdir_cache: HashMap<PathBuf, Vec<FileEntry>>,
+    pub(crate) subdir_loading: HashSet<PathBuf>,
     pub(crate) icon_pool: IconPool,
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
+    pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
     pub(crate) show_hidden: bool,
+    pub(crate) show_dotfiles: bool,
+    pub(crate) show_file_extensions: bool,
     pub(crate) filter_query: String,
     pub(crate) search_editing: bool,
     pub(crate) focus_handle: FocusHandle,
@@ -58,6 +67,7 @@ pub struct ExplorerShell {
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
     _load_tasks: HashMap<PaneId, Task<()>>,
+    _subdir_tasks: HashMap<PathBuf, Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -66,18 +76,28 @@ fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
+pub(crate) fn icon_cache_key_sized(entry: &FileEntry, size: u32) -> String {
     if entry.is_dir() {
-        return "__folder__".to_string();
+        // In Windows, folders with READONLY or SYSTEM attributes can define a custom icon
+        // via desktop.ini (Desktop, Downloads, Documents, Contacts, etc.), so cache them
+        // per-path rather than sharing the generic plain-folder cache slot.
+        if (entry.attrs_value() & (attrs::READONLY | attrs::SYSTEM)) != 0 {
+            return format!("dir:{}@{size}", entry.path().to_string_lossy());
+        }
+        return format!("__folder__@{size}");
     }
     let ext = entry.extension();
     if fe_win::has_unique_icon(ext) {
-        return format!("path:{}", entry.path().to_string_lossy());
+        return format!("path:{}@{size}", entry.path().to_string_lossy());
     }
     match ext {
-        Some(ext) if !ext.is_empty() => format!("ext:{ext}"),
-        _ => "__file__".to_string(),
+        Some(ext) if !ext.is_empty() => format!("ext:{ext}@{size}"),
+        _ => format!("__file__@{size}"),
     }
+}
+
+pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
+    icon_cache_key_sized(entry, 24)
 }
 
 impl ExplorerShell {
@@ -166,16 +186,23 @@ impl ExplorerShell {
 
         let mut scroll_handles = HashMap::new();
         scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
+        let mut miller_scroll_handles = HashMap::new();
+        miller_scroll_handles.insert(initial_pane, ScrollHandle::new());
 
         let mut shell = Self {
             workspace,
             drives,
             quick_access,
             listings: HashMap::new(),
+            subdir_cache: HashMap::new(),
+            subdir_loading: HashSet::new(),
             icon_pool,
             icon_cache: HashMap::new(),
             scroll_handles,
+            miller_scroll_handles,
             show_hidden: false,
+            show_dotfiles: false,
+            show_file_extensions: true,
             filter_query: String::new(),
             search_editing: false,
             focus_handle,
@@ -186,6 +213,7 @@ impl ExplorerShell {
             watches: HashMap::new(),
             _wake_task: wake_task,
             _load_tasks: HashMap::new(),
+            _subdir_tasks: HashMap::new(),
             _subscriptions: vec![search_sub],
         };
 
@@ -240,6 +268,7 @@ impl ExplorerShell {
         let sort_field = tab.sort_field();
         let sort_order = tab.sort_order();
         let show_hidden = self.show_hidden;
+        let show_dotfiles = self.show_dotfiles;
 
         let entry = self.listings.entry(pane_id).or_default();
         entry.loading = true;
@@ -249,7 +278,7 @@ impl ExplorerShell {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    fe_win::list_directory(&dir, sort_field, sort_order, show_hidden)
+                    fe_win::list_directory(&dir, sort_field, sort_order, show_hidden, show_dotfiles)
                 })
                 .await;
 
@@ -277,8 +306,136 @@ impl ExplorerShell {
     }
 
     pub(crate) fn reload_all_panes(&mut self, cx: &mut Context<Self>) {
+        self.subdir_cache.clear();
+        self.subdir_loading.clear();
+        self._subdir_tasks.clear();
         for pane_id in self.workspace.pane_ids() {
             self.reload_pane_and_watch(pane_id, cx);
+        }
+    }
+
+    pub(crate) fn ensure_subdir_loaded(
+        &mut self,
+        pane_id: PaneId,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subdir_cache.contains_key(&dir) || self.subdir_loading.contains(&dir) {
+            return;
+        }
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return;
+        };
+        let sort_field = pane.active_tab().sort_field();
+        let sort_order = pane.active_tab().sort_order();
+        let show_hidden = self.show_hidden;
+        let show_dotfiles = self.show_dotfiles;
+
+        self.subdir_loading.insert(dir.clone());
+        cx.notify();
+
+        let dir_for_task = dir.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let dir_bg = dir_for_task.clone();
+            let result = cx
+                .background_spawn(async move {
+                    fe_win::list_directory(
+                        &dir_bg,
+                        sort_field,
+                        sort_order,
+                        show_hidden,
+                        show_dotfiles,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                shell.subdir_loading.remove(&dir_for_task);
+                match result {
+                    Ok(entries) => {
+                        shell.subdir_cache.insert(dir_for_task, entries);
+                    }
+                    Err(_) => {
+                        shell.subdir_cache.insert(dir_for_task, Vec::new());
+                    }
+                }
+                cx.notify();
+            });
+        });
+
+        self._subdir_tasks.insert(dir, task);
+    }
+
+    pub(crate) fn toggle_tree_dir(
+        &mut self,
+        pane_id: PaneId,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        let expanded = self
+            .workspace
+            .pane_mut(pane_id)
+            .map(|pane| pane.active_tab_mut().toggle_expanded_dir(dir.clone()))
+            .unwrap_or(false);
+        if expanded {
+            self.ensure_subdir_loaded(pane_id, dir, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_column_entry(
+        &mut self,
+        pane_id: PaneId,
+        column_index: usize,
+        path: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_len = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().column_chain().len())
+            .unwrap_or(0);
+
+        self.workspace.set_active_pane(pane_id);
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            let tab = pane.active_tab_mut();
+            tab.set_selected_path(Some(path.clone()));
+            if is_dir {
+                tab.set_column_selection(column_index, Some(path.clone()));
+            } else {
+                tab.set_column_selection(column_index, None);
+            }
+        }
+
+        let new_len = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().column_chain().len())
+            .unwrap_or(0);
+        if is_dir && new_len > prev_len {
+            self.scroll_miller_to_right(pane_id, window);
+        }
+
+        if is_dir {
+            self.ensure_subdir_loaded(pane_id, path, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn scroll_miller_to_right(&self, pane_id: PaneId, window: &mut Window) {
+        if let Some(handle) = self.miller_scroll_handles.get(&pane_id).cloned() {
+            window.on_next_frame(move |window, _cx| {
+                let max_x = handle.max_offset().x;
+                if max_x > px(0.0) {
+                    handle.set_offset(point(-max_x, px(0.0)));
+                    window.refresh();
+                }
+            });
         }
     }
 
@@ -373,6 +530,7 @@ impl ExplorerShell {
             self.watches.remove(&pane_id);
             self.listings.remove(&pane_id);
             self.scroll_handles.remove(&pane_id);
+            self.miller_scroll_handles.remove(&pane_id);
             self._load_tasks.remove(&pane_id);
             self.sync_branch_states(true, cx);
             cx.notify();
@@ -390,6 +548,8 @@ impl ExplorerShell {
         if let Some(new_pane) = self.workspace.split_pane(reference, direction) {
             self.scroll_handles
                 .insert(new_pane, UniformListScrollHandle::new());
+            self.miller_scroll_handles
+                .insert(new_pane, ScrollHandle::new());
             // Reset branch resizable states so new siblings distribute space evenly like VS Code.
             self.sync_branch_states(true, cx);
             self.reload_pane_and_watch(new_pane, cx);
@@ -404,6 +564,76 @@ impl ExplorerShell {
             if let Some(listing) = self.listings.get_mut(&pane_id) {
                 sort_entries(&mut listing.entries, field, order);
             }
+            for entries in self.subdir_cache.values_mut() {
+                sort_entries(entries, field, order);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_sort_field(&mut self, field: SortField, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_sort_field(field);
+            let order = pane.active_tab().sort_order();
+            if let Some(listing) = self.listings.get_mut(&pane_id) {
+                sort_entries(&mut listing.entries, field, order);
+            }
+            for entries in self.subdir_cache.values_mut() {
+                sort_entries(entries, field, order);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_sort_order(&mut self, order: SortOrder, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_sort_order(order);
+            let field = pane.active_tab().sort_field();
+            if let Some(listing) = self.listings.get_mut(&pane_id) {
+                sort_entries(&mut listing.entries, field, order);
+            }
+            for entries in self.subdir_cache.values_mut() {
+                sort_entries(entries, field, order);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_group_by(&mut self, group_by: GroupBy, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_group_by(group_by);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_view_mode(
+        &mut self,
+        mode: ViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_view_mode(mode);
+            if mode == ViewMode::Columns {
+                self.scroll_miller_to_right(pane_id, window);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_group_collapsed(
+        &mut self,
+        pane_id: PaneId,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().toggle_group_collapsed(key);
             cx.notify();
         }
     }
@@ -434,14 +664,37 @@ impl ExplorerShell {
         }
     }
 
+    pub(crate) fn set_show_dotfiles(&mut self, show_dotfiles: bool, cx: &mut Context<Self>) {
+        if self.show_dotfiles != show_dotfiles {
+            self.show_dotfiles = show_dotfiles;
+            self.reload_all_panes(cx);
+        }
+    }
+
+    pub(crate) fn set_show_file_extensions(
+        &mut self,
+        show_file_extensions: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_file_extensions != show_file_extensions {
+            self.show_file_extensions = show_file_extensions;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn selected_entry(&self) -> Option<&FileEntry> {
         let pane_id = self.workspace.active_pane_id();
         let selected = self.workspace.active_pane().active_tab().selected_path()?;
-        self.listings
-            .get(&pane_id)?
-            .entries
-            .iter()
-            .find(|entry| entry.path() == selected)
+        if let Some(found) = self
+            .listings
+            .get(&pane_id)
+            .and_then(|l| l.entries.iter().find(|entry| entry.path() == selected))
+        {
+            return Some(found);
+        }
+        self.subdir_cache
+            .values()
+            .find_map(|entries| entries.iter().find(|entry| entry.path() == selected))
     }
 
     pub(crate) fn drive_for_path(&self, path: &Path) -> Option<&DriveInfo> {
@@ -565,9 +818,14 @@ impl ExplorerShell {
         });
     }
 
-    fn render_split_node(&self, node: &SplitNode, cx: &mut Context<Self>) -> AnyElement {
+    fn render_split_node(
+        &mut self,
+        node: &SplitNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
-            SplitNode::Leaf(pane_id) => self.render_pane(*pane_id, cx).into_any_element(),
+            SplitNode::Leaf(pane_id) => self.render_pane(*pane_id, window, cx).into_any_element(),
             SplitNode::Branch {
                 id,
                 orientation,
@@ -589,7 +847,7 @@ impl ExplorerShell {
                     group = group.child(
                         resizable_panel()
                             .size_range(min_extent..px(6000.0))
-                            .child(self.render_split_node(child, cx)),
+                            .child(self.render_split_node(child, window, cx)),
                     );
                 }
                 group.into_any_element()
@@ -597,9 +855,9 @@ impl ExplorerShell {
         }
     }
 
-    fn render_workspace_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_workspace_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let root_clone = self.workspace.split_root().clone();
-        let panes_area = self.render_split_node(&root_clone, cx);
+        let panes_area = self.render_split_node(&root_clone, window, cx);
 
         let left_visible = self.workspace.sidebar_visible();
         let right_visible = self.workspace.right_panel_visible();
@@ -612,8 +870,8 @@ impl ExplorerShell {
         if left_visible {
             group = group.child(
                 resizable_panel()
-                    .size(px(220.0))
-                    .size_range(px(160.0)..px(420.0))
+                    .size(px(166.0))
+                    .size_range(px(120.0)..px(420.0))
                     .child(self.render_sidebar(cx)),
             );
         }
@@ -641,7 +899,7 @@ impl Focusable for ExplorerShell {
 }
 
 impl Render for ExplorerShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status_bar_visible = self.workspace.status_bar_visible();
         let left_sidebar_visible = self.workspace.left_sidebar_visible();
 
@@ -663,6 +921,45 @@ impl Render for ExplorerShell {
                 this.workspace.toggle_explorer_this_pc();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &SortByName, _, cx| {
+                this.set_sort_field(SortField::Name, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortByModified, _, cx| {
+                this.set_sort_field(SortField::Modified, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortByCreated, _, cx| {
+                this.set_sort_field(SortField::Created, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortByType, _, cx| {
+                this.set_sort_field(SortField::Type, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortBySize, _, cx| {
+                this.set_sort_field(SortField::Size, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortAscending, _, cx| {
+                this.set_sort_order(SortOrder::Asc, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SortDescending, _, cx| {
+                this.set_sort_order(SortOrder::Desc, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupByNone, _, cx| {
+                this.set_group_by(GroupBy::None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupByName, _, cx| {
+                this.set_group_by(GroupBy::Name, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupByModified, _, cx| {
+                this.set_group_by(GroupBy::Modified, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupByCreated, _, cx| {
+                this.set_group_by(GroupBy::Created, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupByType, _, cx| {
+                this.set_group_by(GroupBy::Type, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupBySize, _, cx| {
+                this.set_group_by(GroupBy::Size, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
                 this.workspace.toggle_right_panel();
                 cx.notify();
@@ -670,6 +967,32 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &ToggleStatusBar, _, cx| {
                 this.workspace.toggle_status_bar();
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTabBar, _, cx| {
+                this.workspace.toggle_tab_bar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &TogglePathBar, _, cx| {
+                this.workspace.toggle_path_bar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsLargeIcons, window, cx| {
+                this.set_view_mode(ViewMode::LargeIcons, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsIcons, window, cx| {
+                this.set_view_mode(ViewMode::Icons, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsDetails, window, cx| {
+                this.set_view_mode(ViewMode::Details, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsTreeDetails, window, cx| {
+                this.set_view_mode(ViewMode::TreeDetails, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsColumns, window, cx| {
+                this.set_view_mode(ViewMode::Columns, window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &CustomizeView, window, cx| {
+                window.push_notification("Customize View... is not implemented yet.", cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| {
                 this.workspace.toggle_status_bar();
@@ -714,6 +1037,12 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &ToggleHiddenFiles, _, cx| {
                 this.set_show_hidden(!this.show_hidden, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleDotfiles, _, cx| {
+                this.set_show_dotfiles(!this.show_dotfiles, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFileExtensions, _, cx| {
+                this.set_show_file_extensions(!this.show_file_extensions, cx);
+            }))
             .child(self.render_title_bar(cx))
             .child(
                 div()
@@ -730,7 +1059,7 @@ impl Render for ExplorerShell {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(self.render_workspace_body(cx)),
+                            .child(self.render_workspace_body(window, cx)),
                     ),
             )
             .when(status_bar_visible, |this| {

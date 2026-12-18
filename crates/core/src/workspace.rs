@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::{SortField, SortOrder};
+use crate::{GroupBy, SortField, SortOrder, ViewMode};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ActivitySection {
@@ -201,6 +201,11 @@ pub struct PaneTab {
     selected_path: Option<PathBuf>,
     sort_field: SortField,
     sort_order: SortOrder,
+    group_by: GroupBy,
+    view_mode: ViewMode,
+    collapsed_groups: HashSet<String>,
+    expanded_dirs: HashSet<PathBuf>,
+    column_chain: Vec<PathBuf>,
 }
 
 impl PaneTab {
@@ -213,6 +218,11 @@ impl PaneTab {
             selected_path: None,
             sort_field: SortField::Name,
             sort_order: SortOrder::Asc,
+            group_by: GroupBy::None,
+            view_mode: ViewMode::Details,
+            collapsed_groups: HashSet::new(),
+            expanded_dirs: HashSet::new(),
+            column_chain: Vec::new(),
         }
     }
 
@@ -261,6 +271,67 @@ impl PaneTab {
         self.sort_order
     }
 
+    pub fn group_by(&self) -> GroupBy {
+        self.group_by
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        self.view_mode = mode;
+    }
+
+    pub fn collapsed_groups(&self) -> &HashSet<String> {
+        &self.collapsed_groups
+    }
+
+    pub fn expanded_dirs(&self) -> &HashSet<PathBuf> {
+        &self.expanded_dirs
+    }
+
+    pub fn toggle_expanded_dir(&mut self, dir: PathBuf) -> bool {
+        if self.expanded_dirs.remove(&dir) {
+            false
+        } else {
+            self.expanded_dirs.insert(dir);
+            true
+        }
+    }
+
+    pub fn column_chain(&self) -> &[PathBuf] {
+        &self.column_chain
+    }
+
+    pub fn set_column_selection(&mut self, column_index: usize, dir: Option<PathBuf>) {
+        self.column_chain.truncate(column_index);
+        if let Some(sub) = dir {
+            self.column_chain.push(sub);
+        }
+    }
+
+    pub fn set_sort_field(&mut self, field: SortField) {
+        self.sort_field = field;
+    }
+
+    pub fn set_sort_order(&mut self, order: SortOrder) {
+        self.sort_order = order;
+    }
+
+    pub fn set_group_by(&mut self, group_by: GroupBy) {
+        if self.group_by != group_by {
+            self.group_by = group_by;
+            self.collapsed_groups.clear();
+        }
+    }
+
+    pub fn toggle_group_collapsed(&mut self, key: &str) {
+        if !self.collapsed_groups.remove(key) {
+            self.collapsed_groups.insert(key.to_string());
+        }
+    }
+
     pub fn toggle_sort(&mut self, field: SortField) {
         if self.sort_field == field {
             self.sort_order = self.sort_order.toggled();
@@ -278,6 +349,8 @@ impl PaneTab {
         self.back_stack.push(previous);
         self.forward_stack.clear();
         self.selected_path = None;
+        self.expanded_dirs.clear();
+        self.column_chain.clear();
         true
     }
 
@@ -288,6 +361,8 @@ impl PaneTab {
         let current = std::mem::replace(&mut self.path, previous);
         self.forward_stack.push(current);
         self.selected_path = None;
+        self.expanded_dirs.clear();
+        self.column_chain.clear();
         true
     }
 
@@ -298,6 +373,8 @@ impl PaneTab {
         let current = std::mem::replace(&mut self.path, next);
         self.back_stack.push(current);
         self.selected_path = None;
+        self.expanded_dirs.clear();
+        self.column_chain.clear();
         true
     }
 
@@ -386,6 +463,8 @@ pub struct WorkspaceState {
     /// Toggles only the Sidebar Panel (via Activity Bar icons).
     sidebar_panel_visible: bool,
     right_panel_visible: bool,
+    tab_bar_visible: bool,
+    path_bar_visible: bool,
     status_bar_visible: bool,
     bottom_panel_visible: bool,
     activity: ActivitySection,
@@ -413,6 +492,8 @@ impl WorkspaceState {
             left_sidebar_visible: true,
             sidebar_panel_visible: true,
             right_panel_visible: false,
+            tab_bar_visible: true,
+            path_bar_visible: true,
             status_bar_visible: true,
             bottom_panel_visible: false,
             activity: ActivitySection::Explorer,
@@ -629,6 +710,22 @@ impl WorkspaceState {
 
     pub fn toggle_status_bar(&mut self) {
         self.status_bar_visible = !self.status_bar_visible;
+    }
+
+    pub fn tab_bar_visible(&self) -> bool {
+        self.tab_bar_visible
+    }
+
+    pub fn toggle_tab_bar(&mut self) {
+        self.tab_bar_visible = !self.tab_bar_visible;
+    }
+
+    pub fn path_bar_visible(&self) -> bool {
+        self.path_bar_visible
+    }
+
+    pub fn toggle_path_bar(&mut self) {
+        self.path_bar_visible = !self.path_bar_visible;
     }
 
     pub fn bottom_panel_visible(&self) -> bool {

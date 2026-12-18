@@ -1,5 +1,8 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use fe_core::{
-    ActivitySection, EntryKind, PaneId, SortField, SortOrder, SplitDirection, breadcrumb_segments,
+    ActivitySection, DisplayRow, EntryKind, FileEntry, GroupBy, PaneId, SortField, SortOrder,
+    SplitDirection, ViewMode, breadcrumb_segments, build_display_rows, expand_tree_rows,
     format_bytes,
 };
 use gpui_kit::component::{
@@ -8,6 +11,7 @@ use gpui_kit::component::{
     h_flex,
     input::Input,
     menu::DropdownMenu as _,
+    scroll::Scrollbar,
     status_bar::StatusBar,
     switch::Switch,
     tooltip::Tooltip,
@@ -16,8 +20,15 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::actions::{ToggleExplorerQuickAccess, ToggleExplorerThisPc};
-use crate::shell::{ExplorerShell, icon_cache_key};
+use crate::actions::{
+    CustomizeView, GroupByCreated, GroupByModified, GroupByName, GroupByNone, GroupBySize,
+    GroupByType, SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
+    SortDescending, ToggleDotfiles, ToggleExplorerQuickAccess, ToggleExplorerThisPc,
+    ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar,
+    ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
+    ViewAsTreeDetails,
+};
+use crate::shell::{ExplorerShell, icon_cache_key, icon_cache_key_sized};
 
 // Compact-density UI metrics matched directly to D:\Code\rscode (compact_density() == true)
 const TITLE_BAR_HEIGHT: f32 = 35.0;
@@ -110,9 +121,19 @@ impl ExplorerShell {
         let can_back = active_tab.can_go_back();
         let can_forward = active_tab.can_go_forward();
         let can_up = active_tab.can_go_up();
+        let active_sort_field = active_tab.sort_field();
+        let active_sort_order = active_tab.sort_order();
+        let active_group_by = active_tab.group_by();
+        let active_view_mode = active_tab.view_mode();
+        let focus_for_menus = self.focus_handle.clone();
         let sidebar_open = self.workspace.left_sidebar_visible();
+        let tab_bar_open = self.workspace.tab_bar_visible();
+        let path_bar_open = self.workspace.path_bar_visible();
         let status_bar_open = self.workspace.status_bar_visible();
         let right_panel_open = self.workspace.right_panel_visible();
+        let show_hidden = self.show_hidden;
+        let show_dotfiles = self.show_dotfiles;
+        let show_extensions = self.show_file_extensions;
 
         let menus = ["File", "Edit", "Sort", "View", "Go", "Window", "Help"];
 
@@ -200,6 +221,295 @@ impl ExplorerShell {
                         .items_center()
                         .flex_shrink_0()
                         .children(menus.into_iter().map(|label| {
+                            if label == "Sort" {
+                                let focus = focus_for_menus.clone();
+                                let focus_more = focus_for_menus.clone();
+                                let focus_group = focus_for_menus.clone();
+                                return div()
+                                    .occlude()
+                                    .child(
+                                        Button::new("menu-Sort")
+                                            .ghost()
+                                            .xsmall()
+                                            .compact()
+                                            .min_w_0()
+                                            .px(px(MENU_ITEM_PX))
+                                            .h(px(MENU_ITEM_LINE_HEIGHT))
+                                            .rounded(px(MENU_ITEM_RADIUS))
+                                            .text_size(px(MENU_FONT_SIZE))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .label("Sort")
+                                            .dropdown_menu_with_anchor(
+                                                Anchor::TopLeft,
+                                                move |menu, window, cx| {
+                                                    let f_more = focus_more.clone();
+                                                    let f_group = focus_group.clone();
+                                                    menu.action_context(focus.clone())
+                                                        .menu_with_check(
+                                                            "Name",
+                                                            active_sort_field == SortField::Name,
+                                                            Box::new(SortByName),
+                                                        )
+                                                        .menu_with_check(
+                                                            "Date",
+                                                            active_sort_field
+                                                                == SortField::Modified,
+                                                            Box::new(SortByModified),
+                                                        )
+                                                        .menu_with_check(
+                                                            "Type",
+                                                            active_sort_field == SortField::Type,
+                                                            Box::new(SortByType),
+                                                        )
+                                                        .submenu(
+                                                            "More",
+                                                            window,
+                                                            cx,
+                                                            move |sub, _, _| {
+                                                                sub.action_context(f_more.clone())
+                                                                    .menu_with_check(
+                                                                        "Size",
+                                                                        active_sort_field
+                                                                            == SortField::Size,
+                                                                        Box::new(SortBySize),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Date created",
+                                                                        active_sort_field
+                                                                            == SortField::Created,
+                                                                        Box::new(SortByCreated),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Date modified",
+                                                                        active_sort_field
+                                                                            == SortField::Modified,
+                                                                        Box::new(SortByModified),
+                                                                    )
+                                                            },
+                                                        )
+                                                        .separator()
+                                                        .menu_with_check(
+                                                            "Ascending",
+                                                            active_sort_order == SortOrder::Asc,
+                                                            Box::new(SortAscending),
+                                                        )
+                                                        .menu_with_check(
+                                                            "Descending",
+                                                            active_sort_order == SortOrder::Desc,
+                                                            Box::new(SortDescending),
+                                                        )
+                                                        .separator()
+                                                        .submenu(
+                                                            "Group by",
+                                                            window,
+                                                            cx,
+                                                            move |sub, _, _| {
+                                                                sub.action_context(f_group.clone())
+                                                                    .menu_with_check(
+                                                                        "(None)",
+                                                                        active_group_by
+                                                                            == GroupBy::None,
+                                                                        Box::new(GroupByNone),
+                                                                    )
+                                                                    .separator()
+                                                                    .menu_with_check(
+                                                                        "Name",
+                                                                        active_group_by
+                                                                            == GroupBy::Name,
+                                                                        Box::new(GroupByName),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Date",
+                                                                        active_group_by
+                                                                            == GroupBy::Modified,
+                                                                        Box::new(GroupByModified),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Type",
+                                                                        active_group_by
+                                                                            == GroupBy::Type,
+                                                                        Box::new(GroupByType),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Size",
+                                                                        active_group_by
+                                                                            == GroupBy::Size,
+                                                                        Box::new(GroupBySize),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Date created",
+                                                                        active_group_by
+                                                                            == GroupBy::Created,
+                                                                        Box::new(GroupByCreated),
+                                                                    )
+                                                                    .menu_with_check(
+                                                                        "Date modified",
+                                                                        active_group_by
+                                                                            == GroupBy::Modified,
+                                                                        Box::new(GroupByModified),
+                                                                    )
+                                                            },
+                                                        )
+                                                },
+                                            ),
+                                    )
+                                    .into_any_element();
+                            }
+                            if label == "View" {
+                                let focus = focus_for_menus.clone();
+                                let view_item = |icon: IconName, text: &'static str| {
+                                    move |_: &mut Window, cx: &mut App| {
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(
+                                                Icon::new(icon.clone())
+                                                    .size(px(14.0))
+                                                    .text_color(cx.theme().muted_foreground),
+                                            )
+                                            .child(text)
+                                    }
+                                };
+                                return div()
+                                    .occlude()
+                                    .child(
+                                        Button::new("menu-View")
+                                            .ghost()
+                                            .xsmall()
+                                            .compact()
+                                            .min_w_0()
+                                            .px(px(MENU_ITEM_PX))
+                                            .h(px(MENU_ITEM_LINE_HEIGHT))
+                                            .rounded(px(MENU_ITEM_RADIUS))
+                                            .text_size(px(MENU_FONT_SIZE))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .label("View")
+                                            .dropdown_menu_with_anchor(
+                                                Anchor::TopLeft,
+                                                move |menu, _, _| {
+                                                    menu.action_context(focus.clone())
+                                                        .menu_element_with_check(
+                                                            active_view_mode
+                                                                == ViewMode::LargeIcons,
+                                                            Box::new(ViewAsLargeIcons),
+                                                            view_item(
+                                                                IconName::LayoutDashboard,
+                                                                "as Large Icons",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            active_view_mode == ViewMode::Icons,
+                                                            Box::new(ViewAsIcons),
+                                                            view_item(
+                                                                IconName::Square,
+                                                                "as Icons",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            active_view_mode == ViewMode::Details,
+                                                            Box::new(ViewAsDetails),
+                                                            view_item(
+                                                                IconName::Menu,
+                                                                "as Details",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            active_view_mode
+                                                                == ViewMode::TreeDetails,
+                                                            Box::new(ViewAsTreeDetails),
+                                                            view_item(
+                                                                IconName::GalleryVerticalEnd,
+                                                                "as Tree Details",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            active_view_mode == ViewMode::Columns,
+                                                            Box::new(ViewAsColumns),
+                                                            view_item(
+                                                                IconName::PanelLeft,
+                                                                "as Columns",
+                                                            ),
+                                                        )
+                                                        .separator()
+                                                        .menu_element_with_check(
+                                                            sidebar_open,
+                                                            Box::new(ToggleSidebar),
+                                                            view_item(
+                                                                IconName::PanelLeft,
+                                                                "Show Left Sidebar",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            right_panel_open,
+                                                            Box::new(ToggleRightPanel),
+                                                            view_item(
+                                                                IconName::PanelRight,
+                                                                "Show Right Panel",
+                                                            ),
+                                                        )
+                                                        .separator()
+                                                        .menu_element_with_check(
+                                                            tab_bar_open,
+                                                            Box::new(ToggleTabBar),
+                                                            view_item(
+                                                                IconName::Frame,
+                                                                "Show Tab Bar",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            path_bar_open,
+                                                            Box::new(TogglePathBar),
+                                                            view_item(
+                                                                IconName::ChevronRight,
+                                                                "Show Path Bar",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            status_bar_open,
+                                                            Box::new(ToggleStatusBar),
+                                                            view_item(
+                                                                IconName::PanelBottom,
+                                                                "Show Status Bar",
+                                                            ),
+                                                        )
+                                                        .separator()
+                                                        .menu_element_with_check(
+                                                            show_hidden,
+                                                            Box::new(ToggleHiddenFiles),
+                                                            view_item(
+                                                                IconName::Eye,
+                                                                "Show Hidden Files",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            show_dotfiles,
+                                                            Box::new(ToggleDotfiles),
+                                                            view_item(
+                                                                IconName::Asterisk,
+                                                                "Show Dotfiles",
+                                                            ),
+                                                        )
+                                                        .menu_element_with_check(
+                                                            show_extensions,
+                                                            Box::new(ToggleFileExtensions),
+                                                            view_item(
+                                                                IconName::FileText,
+                                                                "Show File Extensions",
+                                                            ),
+                                                        )
+                                                        .separator()
+                                                        .menu_element(
+                                                            Box::new(CustomizeView),
+                                                            view_item(
+                                                                IconName::Settings2,
+                                                                "Customize View...",
+                                                            ),
+                                                        )
+                                                },
+                                            ),
+                                    )
+                                    .into_any_element();
+                            }
                             div()
                                 .id(ElementId::Name(format!("menu-{label}").into()))
                                 .occlude()
@@ -219,6 +529,7 @@ impl ExplorerShell {
                                         .text_color(cx.theme().foreground)
                                 })
                                 .child(label)
+                                .into_any_element()
                         })),
                 )
                 // Center: Navigation buttons (left of search) + flexible awacode-style search bar
@@ -505,6 +816,8 @@ impl ExplorerShell {
                     .border_color(cx.theme().sidebar_border)
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
@@ -575,6 +888,8 @@ impl ExplorerShell {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().foreground)
@@ -648,7 +963,7 @@ impl ExplorerShell {
                                             .size(px(ROW_ICON_SIZE))
                                             .text_color(cx.theme().muted_foreground),
                                     )
-                                    .child(div().truncate().child(item.name().to_string()))
+                                    .child(div().min_w_0().truncate().child(item.name().to_string()))
                             }))
                         }),
                 )
@@ -705,6 +1020,7 @@ impl ExplorerShell {
                                     }))
                                     .child(
                                         h_flex()
+                                            .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
                                             .text_size(px(ROW_FONT_SIZE))
@@ -713,13 +1029,20 @@ impl ExplorerShell {
                                                     .size(px(ROW_ICON_SIZE))
                                                     .text_color(cx.theme().muted_foreground),
                                             )
-                                            .child(div().truncate().child(drive.display_name())),
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(drive.display_name()),
+                                            ),
                                     )
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .pl(px(22.0))
                                             .text_size(px(11.0))
                                             .text_color(cx.theme().muted_foreground)
+                                            .truncate()
                                             .child(subtitle),
                                     )
                             }))
@@ -951,7 +1274,12 @@ impl ExplorerShell {
             )
     }
 
-    pub(crate) fn render_pane(&self, pane_id: PaneId, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_pane(
+        &mut self,
+        pane_id: PaneId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let Some(pane) = self.workspace.pane(pane_id) else {
             return v_flex().size_full().into_any_element();
         };
@@ -960,11 +1288,20 @@ impl ExplorerShell {
         let tab_count = pane.tabs().len();
         let sort_field = active_tab.sort_field();
         let sort_order = active_tab.sort_order();
+        let group_by = active_tab.group_by();
+        let view_mode = active_tab.view_mode();
+        let collapsed_groups = active_tab.collapsed_groups().clone();
+        let expanded_dirs = active_tab.expanded_dirs().clone();
+        let column_chain = active_tab.column_chain().to_vec();
         let selected_path = active_tab.selected_path().map(ToOwned::to_owned);
-        let breadcrumbs = breadcrumb_segments(active_tab.path());
+        let current_path = active_tab.path().to_path_buf();
+        let breadcrumbs = breadcrumb_segments(&current_path);
 
         let is_active_pane = self.workspace.active_pane_id() == pane_id;
         let is_split = self.workspace.is_split();
+        let tab_bar_visible = self.workspace.tab_bar_visible();
+        let path_bar_visible = self.workspace.path_bar_visible();
+        let show_extensions = self.show_file_extensions;
         let can_close_tab = tab_count > 1 || is_split;
 
         let listing = self.listings.get(&pane_id);
@@ -983,8 +1320,21 @@ impl ExplorerShell {
             })
             .unwrap_or_default();
 
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let display_rows = build_display_rows(
+            &filtered_entries,
+            group_by,
+            sort_order,
+            now_ms,
+            &collapsed_groups,
+        );
+
         let pane_key = pane_id.0;
         let scroll_handle = self.scroll_handles.get(&pane_id).cloned();
+        let miller_scroll_handle = self.miller_scroll_handles.get(&pane_id).cloned();
 
         v_flex()
             .id(ElementId::Name(format!("pane-{pane_key}").into()))
@@ -1000,7 +1350,8 @@ impl ExplorerShell {
                 }),
             )
             // 1. Flat rscode-style Tab Strip (32px height, 13px font) + Split H / V
-            .child(
+            .when(tab_bar_visible, |this| {
+                this.child(
                 h_flex()
                     .h(px(TAB_STRIP_HEIGHT))
                     .w_full()
@@ -1141,8 +1492,10 @@ impl ExplorerShell {
                             )),
                     ),
             )
+            })
             // 2. Breadcrumb Strip (22px height, matching rscode BREADCRUMBS_HEIGHT)
-            .child(
+            .when(path_bar_visible, |this| {
+                this.child(
                 h_flex()
                     .h(px(BREADCRUMBS_HEIGHT))
                     .w_full()
@@ -1189,8 +1542,12 @@ impl ExplorerShell {
                         parts
                     })),
             )
-            // 3. Column Header Bar
-            .child(
+            })
+            // 3. Column Header Bar (shown in Details and Tree Details views)
+            .when(
+                matches!(view_mode, ViewMode::Details | ViewMode::TreeDetails),
+                |this| {
+                    this.child(
                 h_flex()
                     .h(px(24.0))
                     .w_full()
@@ -1243,12 +1600,15 @@ impl ExplorerShell {
                         cx,
                     )),
             )
-            // 4. Virtualized File Rows (22px height, 13px font, 16px icons, 4px inset like rscode)
+            })
+            // 4. Active View Body (Details / Tree Details / Icons / Large Icons / Columns)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .w_full()
+                    .overflow_hidden()
                     .bg(cx.theme().table)
                     .child(if listing.is_some_and(|l| l.loading) && filtered_entries.is_empty() {
                         div()
@@ -1271,19 +1631,579 @@ impl ExplorerShell {
                             .text_color(cx.theme().muted_foreground)
                             .child("This folder is empty.")
                             .into_any_element()
+                    } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
+                        let is_large = view_mode == ViewMode::LargeIcons;
+                        let tile_w = if is_large { px(136.0) } else { px(96.0) };
+                        let icon_px = if is_large { 96u32 } else { 48u32 };
+
+                        // Group display_rows into (Option<header>, Vec<FileEntry>) sections so
+                        // grouping works identically in Icons and Large Icons views.
+                        let mut sections: Vec<(Option<(String, String, usize, bool)>, Vec<FileEntry>)> =
+                            Vec::new();
+                        for row in display_rows {
+                            match row {
+                                DisplayRow::GroupHeader {
+                                    key,
+                                    label,
+                                    count,
+                                    collapsed,
+                                } => {
+                                    sections.push((Some((key, label, count, collapsed)), Vec::new()));
+                                }
+                                DisplayRow::Entry { entry, .. } => {
+                                    if sections.is_empty() {
+                                        sections.push((None, Vec::new()));
+                                    }
+                                    sections.last_mut().unwrap().1.push(entry);
+                                }
+                            }
+                        }
+
+                        div()
+                            .id(ElementId::Name(format!("icon-grid-{pane_key}").into()))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .p(px(12.0))
+                            .child(v_flex().w_full().gap(px(12.0)).children(
+                                sections.into_iter().map(|(header, entries)| {
+                                    v_flex()
+                                        .w_full()
+                                        .gap(px(6.0))
+                                        .when_some(
+                                            header,
+                                            |sec, (key, label, count, collapsed)| {
+                                                let key_owned = key.clone();
+                                                sec.child(
+                                                    h_flex()
+                                                        .id(ElementId::Name(
+                                                            format!("ig-grp-{pane_key}-{key}")
+                                                                .into(),
+                                                        ))
+                                                        .h(px(ROW_HEIGHT))
+                                                        .w_full()
+                                                        .px(px(4.0))
+                                                        .gap(px(6.0))
+                                                        .rounded(px(4.0))
+                                                        .items_center()
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_group_collapsed(
+                                                                    pane_id, &key_owned, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Icon::new(if collapsed {
+                                                                IconName::ChevronRight
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(px(14.0))
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(cx.theme().foreground)
+                                                                .child(label),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(format!("({count})")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .h(px(1.0))
+                                                                .ml(px(4.0))
+                                                                .bg(cx.theme().table_row_border),
+                                                        ),
+                                                )
+                                            },
+                                        )
+                                        .when(!entries.is_empty(), |sec| {
+                                            sec.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .flex_wrap()
+                                                    .gap(px(8.0))
+                                                    .children(entries.into_iter().map(|entry| {
+                                                        let entry_path = entry.path().to_path_buf();
+                                                        let is_dir = entry.is_dir();
+                                                        let is_selected = selected_path
+                                                            .as_deref()
+                                                            .is_some_and(|sel| sel == entry.path());
+                                                        let cache_key =
+                                                            icon_cache_key_sized(&entry, icon_px);
+                                                        let shell_icon =
+                                                            match self.icon_cache.get(&cache_key) {
+                                                                Some(cached) => cached.clone(),
+                                                                None => {
+                                                                    self.icon_pool.request(
+                                                                        cache_key,
+                                                                        entry_path.clone(),
+                                                                        icon_px,
+                                                                    );
+                                                                    None
+                                                                }
+                                                            };
+                                                        let icon_el: AnyElement =
+                                                            if let Some(render_img) = shell_icon {
+                                                                img(render_img)
+                                                                    .size(px(icon_px as f32))
+                                                                    .flex_shrink_0()
+                                                                    .into_any_element()
+                                                            } else {
+                                                                let fallback = match entry.kind() {
+                                                                    EntryKind::Directory => {
+                                                                        IconName::Folder
+                                                                    }
+                                                                    EntryKind::Symlink => {
+                                                                        IconName::ExternalLink
+                                                                    }
+                                                                    EntryKind::File => {
+                                                                        IconName::File
+                                                                    }
+                                                                };
+                                                                Icon::new(fallback)
+                                                                    .size(px(icon_px as f32))
+                                                                    .text_color(if is_dir {
+                                                                        cx.theme().foreground
+                                                                    } else {
+                                                                        cx.theme().muted_foreground
+                                                                    })
+                                                                    .into_any_element()
+                                                            };
+
+                                                        v_flex()
+                                                            .id(ElementId::Name(
+                                                                format!(
+                                                                    "tile-{pane_key}-{}",
+                                                                    entry.path().to_string_lossy()
+                                                                )
+                                                                .into(),
+                                                            ))
+                                                            .w(tile_w)
+                                                            .p(px(6.0))
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .rounded(px(6.0))
+                                                            .when(is_selected, |tile| {
+                                                                tile.bg(cx.theme().table_active)
+                                                            })
+                                                            .when(!is_selected, |tile| {
+                                                                tile.hover(|style| {
+                                                                    style.bg(cx.theme().table_hover)
+                                                                })
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this,
+                                                                      event: &ClickEvent,
+                                                                      window,
+                                                                      cx| {
+                                                                    if event.click_count() >= 2 {
+                                                                        if is_dir {
+                                                                            this.navigate_pane(
+                                                                                pane_id,
+                                                                                entry_path.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        } else {
+                                                                            fe_win::open_path(
+                                                                                &entry_path,
+                                                                            );
+                                                                        }
+                                                                    } else {
+                                                                        this.select_entry(
+                                                                            pane_id,
+                                                                            entry_path.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ))
+                                                            .child(icon_el)
+                                                            .child(
+                                                                div()
+                                                                    .w_full()
+                                                                    .text_size(px(12.0))
+                                                                    .text_center()
+                                                                    .truncate()
+                                                                    .text_color(
+                                                                        if entry.is_hidden() {
+                                                                            cx.theme()
+                                                                                .muted_foreground
+                                                                        } else {
+                                                                            cx.theme().foreground
+                                                                        },
+                                                                    )
+                                                                    .child(
+                                                                        entry
+                                                                            .display_name(
+                                                                                show_extensions,
+                                                                            )
+                                                                            .to_string(),
+                                                                    ),
+                                                            )
+                                                    })),
+                                            )
+                                        })
+                                }),
+                            ))
+                            .into_any_element()
+                    } else if view_mode == ViewMode::Columns {
+                        // Columns start at the current folder (no ancestor columns);
+                        // clicking a subfolder opens it as the next column on the right.
+                        // Selecting a file highlights it without opening a preview column.
+                        let mut columns: Vec<(usize, Vec<DisplayRow>, bool)> = Vec::new();
+                        columns.push((0, display_rows, false));
+                        for (idx, sub_dir) in column_chain.iter().enumerate() {
+                            let is_loading = self.subdir_loading.contains(sub_dir);
+                            let sub_entries = self
+                                .subdir_cache
+                                .get(sub_dir)
+                                .cloned()
+                                .unwrap_or_default();
+                            let sub_rows = build_display_rows(
+                                &sub_entries,
+                                group_by,
+                                sort_order,
+                                now_ms,
+                                &collapsed_groups,
+                            );
+                            columns.push((idx + 1, sub_rows, is_loading));
+                        }
+
+                        let mut miller_strip = h_flex()
+                            .id(ElementId::Name(format!("miller-scroll-{pane_key}").into()))
+                            .size_full()
+                            .items_stretch()
+                            .overflow_x_scroll();
+                        miller_strip.style().restrict_scroll_to_axis = Some(true);
+                        if let Some(handle) = miller_scroll_handle.as_ref() {
+                            miller_strip = miller_strip.track_scroll(handle);
+                        }
+
+                        for (col_ix, col_rows, col_loading) in columns {
+                            let active_sub = column_chain.get(col_ix).cloned();
+                            let col_el = div()
+                                .id(ElementId::Name(
+                                    format!("col-{pane_key}-{col_ix}").into(),
+                                ))
+                                .w(px(230.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .overflow_y_scroll()
+                                .border_r_1()
+                                .border_color(cx.theme().border)
+                                .py(px(4.0))
+                                .child(if col_loading && col_rows.is_empty() {
+                                    div()
+                                        .p(px(12.0))
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Loading...")
+                                        .into_any_element()
+                                } else if col_rows.is_empty() {
+                                    div()
+                                        .p(px(12.0))
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Empty folder")
+                                        .into_any_element()
+                                } else {
+                                    v_flex()
+                                        .w_full()
+                                        .children(col_rows.into_iter().map(|row| match row {
+                                            DisplayRow::GroupHeader {
+                                                key,
+                                                label,
+                                                count,
+                                                collapsed,
+                                            } => {
+                                                let key_owned = key.clone();
+                                                h_flex()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "col-grp-{pane_key}-{col_ix}-{key}"
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .h(px(ROW_HEIGHT))
+                                                    .mx(px(ROW_INSET_X))
+                                                    .px(px(6.0))
+                                                    .gap(px(4.0))
+                                                    .rounded(px(4.0))
+                                                    .items_center()
+                                                    .hover(|style| {
+                                                        style.bg(cx.theme().table_hover)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_group_collapsed(
+                                                            pane_id, &key_owned, cx,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        Icon::new(if collapsed {
+                                                            IconName::ChevronRight
+                                                        } else {
+                                                            IconName::ChevronDown
+                                                        })
+                                                        .size(px(12.0))
+                                                        .text_color(cx.theme().muted_foreground),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .truncate()
+                                                            .child(format!("{label} ({count})")),
+                                                    )
+                                                    .into_any_element()
+                                            }
+                                            DisplayRow::Entry { entry, .. } => {
+                                                let entry_path = entry.path().to_path_buf();
+                                                let is_dir = entry.is_dir();
+                                                let is_in_chain = active_sub
+                                                    .as_deref()
+                                                    .is_some_and(|p| p == entry.path());
+                                                let is_selected = is_in_chain
+                                                    || selected_path
+                                                        .as_deref()
+                                                        .is_some_and(|sel| sel == entry.path());
+                                                let cache_key = icon_cache_key(&entry);
+                                                let shell_icon =
+                                                    match self.icon_cache.get(&cache_key) {
+                                                        Some(c) => c.clone(),
+                                                        None => {
+                                                            self.icon_pool.request(
+                                                                cache_key,
+                                                                entry_path.clone(),
+                                                                24,
+                                                            );
+                                                            None
+                                                        }
+                                                    };
+                                                let icon_el: AnyElement =
+                                                    if let Some(img_ref) = shell_icon {
+                                                        img(img_ref)
+                                                            .size(px(ROW_ICON_SIZE))
+                                                            .flex_shrink_0()
+                                                            .into_any_element()
+                                                    } else {
+                                                        Icon::new(if is_dir {
+                                                            IconName::Folder
+                                                        } else {
+                                                            IconName::File
+                                                        })
+                                                        .size(px(ROW_ICON_SIZE))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .into_any_element()
+                                                    };
+
+                                                h_flex()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "col-row-{pane_key}-{col_ix}-{}",
+                                                            entry.path().to_string_lossy()
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .h(px(ROW_HEIGHT))
+                                                    .mx(px(ROW_INSET_X))
+                                                    .px(px(8.0))
+                                                    .gap(px(6.0))
+                                                    .rounded(px(4.0))
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_size(px(ROW_FONT_SIZE))
+                                                    .when(is_selected, |row| {
+                                                        row.bg(cx.theme().table_active)
+                                                    })
+                                                    .when(!is_selected, |row| {
+                                                        row.hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this,
+                                                              event: &ClickEvent,
+                                                              window,
+                                                              cx| {
+                                                            if event.click_count() >= 2 {
+                                                                if is_dir {
+                                                                    this.navigate_pane(
+                                                                        pane_id,
+                                                                        entry_path.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    fe_win::open_path(&entry_path);
+                                                                }
+                                                            } else {
+                                                                this.select_column_entry(
+                                                                    pane_id,
+                                                                    col_ix,
+                                                                    entry_path.clone(),
+                                                                    is_dir,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        h_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .gap(px(6.0))
+                                                            .items_center()
+                                                            .child(icon_el)
+                                                            .child(
+                                                                div()
+                                                                    .truncate()
+                                                                    .child(
+                                                                        entry
+                                                                            .display_name(
+                                                                                show_extensions,
+                                                                            )
+                                                                            .to_string(),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .when(is_dir, |row| {
+                                                        row.child(
+                                                            Icon::new(IconName::ChevronRight)
+                                                                .size(px(12.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                ),
+                                                        )
+                                                    })
+                                                    .into_any_element()
+                                            }
+                                        }))
+                                        .into_any_element()
+                                });
+                            miller_strip = miller_strip.child(col_el);
+                        }
+
+                        div()
+                            .relative()
+                            .size_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(miller_strip)
+                            .when_some(miller_scroll_handle, |container, handle| {
+                                container.child(
+                                    Scrollbar::horizontal(&handle).id(ElementId::Name(
+                                        format!("columns-hscrollbar-{pane_key}").into(),
+                                    )),
+                                )
+                            })
+                            .into_any_element()
                     } else {
-                        let count = filtered_entries.len();
-                        let entries_for_list = filtered_entries;
+                        let is_tree_details = view_mode == ViewMode::TreeDetails;
+                        let rows_for_list = if is_tree_details {
+                            expand_tree_rows(display_rows, &expanded_dirs, &self.subdir_cache)
+                        } else {
+                            display_rows
+                        };
+                        let count = rows_for_list.len();
+                        let expanded_for_list = expanded_dirs;
                         let selected_for_list = selected_path;
                         let mut list = uniform_list(
                             ElementId::Name(format!("file-list-{pane_key}").into()),
                             count,
                             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                                 range
-                                    .map(|ix| {
-                                        let entry = &entries_for_list[ix];
+                                    .map(|ix| match &rows_for_list[ix] {
+                                        DisplayRow::GroupHeader {
+                                            key,
+                                            label,
+                                            count,
+                                            collapsed,
+                                        } => {
+                                            let key_owned = key.clone();
+                                            let header_id = ElementId::Name(
+                                                format!("grp-{pane_key}-{key}").into(),
+                                            );
+                                            div()
+                                                .w_full()
+                                                .px(px(ROW_INSET_X))
+                                                .child(
+                                                    h_flex()
+                                                        .id(header_id)
+                                                        .h(px(ROW_HEIGHT))
+                                                        .w_full()
+                                                        .px(px(8.0))
+                                                        .gap(px(6.0))
+                                                        .rounded(px(4.0))
+                                                        .items_center()
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_group_collapsed(
+                                                                    pane_id, &key_owned, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Icon::new(if *collapsed {
+                                                                IconName::ChevronRight
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(px(14.0))
+                                                            .text_color(cx.theme().muted_foreground),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(cx.theme().foreground)
+                                                                .child(label.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(format!("({count})")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .h(px(1.0))
+                                                                .ml(px(4.0))
+                                                                .bg(cx.theme().table_row_border),
+                                                        ),
+                                                )
+                                                .into_any_element()
+                                        }
+                                        DisplayRow::Entry { entry, depth } => {
                                         let entry_path = entry.path().to_path_buf();
+                                        let click_path = entry_path.clone();
                                         let is_dir = entry.is_dir();
+                                        let is_expanded = is_dir && expanded_for_list.contains(&entry_path);
+                                        let indent_px = (*depth as f32) * 16.0;
                                         let is_selected = selected_for_list
                                             .as_deref()
                                             .is_some_and(|sel| sel == entry.path());
@@ -1367,17 +2287,17 @@ impl ExplorerShell {
                                                             if is_dir {
                                                                 this.navigate_pane(
                                                                     pane_id,
-                                                                    entry_path.clone(),
+                                                                    click_path.clone(),
                                                                     window,
                                                                     cx,
                                                                 );
                                                             } else {
-                                                                fe_win::open_path(&entry_path);
+                                                                fe_win::open_path(&click_path);
                                                             }
                                                         } else {
                                                             this.select_entry(
                                                                 pane_id,
-                                                                entry_path.clone(),
+                                                                click_path.clone(),
                                                                 window,
                                                                 cx,
                                                             );
@@ -1388,8 +2308,66 @@ impl ExplorerShell {
                                                     h_flex()
                                                         .flex_1()
                                                         .min_w_0()
+                                                        .pl(px(indent_px))
                                                         .gap(px(6.0))
                                                         .items_center()
+                                                        .when(is_tree_details, |row| {
+                                                            let chev_path = entry_path.clone();
+                                                            row.child(
+                                                                div()
+                                                                    .id(ElementId::Name(
+                                                                        format!(
+                                                                            "tree-chev-{pane_key}-{}",
+                                                                            entry_path.to_string_lossy()
+                                                                        )
+                                                                        .into(),
+                                                                    ))
+                                                                    .size(px(16.0))
+                                                                    .flex_shrink_0()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .rounded(px(3.0))
+                                                                    .when(is_dir, |chev| {
+                                                                        chev.hover(|style| {
+                                                                            style.bg(
+                                                                                cx.theme()
+                                                                                    .secondary_hover,
+                                                                            )
+                                                                        })
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            |_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                            },
+                                                                        )
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.toggle_tree_dir(
+                                                                                    pane_id,
+                                                                                    chev_path.clone(),
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            Icon::new(
+                                                                                if is_expanded {
+                                                                                    IconName::ChevronDown
+                                                                                } else {
+                                                                                    IconName::ChevronRight
+                                                                                },
+                                                                            )
+                                                                            .size(px(12.0))
+                                                                            .text_color(
+                                                                                cx.theme()
+                                                                                    .muted_foreground,
+                                                                            ),
+                                                                        )
+                                                                    }),
+                                                            )
+                                                        })
                                                         .child(icon_el)
                                                         .child(
                                                             div()
@@ -1400,7 +2378,13 @@ impl ExplorerShell {
                                                                             .muted_foreground,
                                                                     )
                                                                 })
-                                                                .child(entry.name().to_string()),
+                                                                .child(
+                                                                    entry
+                                                                        .display_name(
+                                                                            show_extensions,
+                                                                        )
+                                                                        .to_string(),
+                                                                ),
                                                         )
                                                         .when(
                                                             entry.is_cloud_placeholder(),
@@ -1449,6 +2433,8 @@ impl ExplorerShell {
                                                         .child(size_text),
                                                 ),
                                         )
+                                        .into_any_element()
+                                        }
                                     })
                                     .collect()
                             }),

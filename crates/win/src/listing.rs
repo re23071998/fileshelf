@@ -110,8 +110,9 @@ pub fn list_directory(
     sort_field: SortField,
     sort_order: SortOrder,
     show_hidden: bool,
+    show_dotfiles: bool,
 ) -> Result<Vec<FileEntry>> {
-    let mut entries = match list_dir_raw(dir, dir, show_hidden) {
+    let mut entries = match list_dir_raw(dir, dir, show_hidden, show_dotfiles) {
         Err(err) if err.downcast_ref::<AccessDeniedMarker>().is_some() => {
             // Denied legacy junction: retry against its target if it's a directory link.
             if let Ok(target) = std::fs::read_link(dir) {
@@ -122,7 +123,7 @@ pub fn list_directory(
                         .map_or(target.clone(), |parent| parent.join(&target))
                 };
                 if resolved != dir && resolved.is_dir() {
-                    list_dir_raw(&resolved, dir, show_hidden)?
+                    list_dir_raw(&resolved, dir, show_hidden, show_dotfiles)?
                 } else {
                     return Err(err);
                 }
@@ -152,6 +153,7 @@ fn list_dir_raw(
     query_dir: &Path,
     display_dir: &Path,
     show_hidden: bool,
+    show_dotfiles: bool,
 ) -> Result<Vec<FileEntry>> {
     let mut pattern = long_path(query_dir);
     pattern.pop(); // trailing NUL
@@ -206,7 +208,11 @@ fn list_dir_raw(
     let mut entries = Vec::with_capacity(128);
     loop {
         if let Some(entry) = to_entry(display_dir, &data) {
-            let skip = !show_hidden && (entry.is_hidden() || entry.is_system());
+            let skip = if entry.is_dotfile() {
+                !show_dotfiles
+            } else {
+                !show_hidden && (entry.is_hidden() || entry.is_system())
+            };
             if !skip {
                 entries.push(entry);
             }

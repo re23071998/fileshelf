@@ -127,6 +127,7 @@ pub fn sort_entries(entries: &mut [FileEntry], field: SortField, order: SortOrde
         let primary = match field {
             SortField::Name => natural_cmp(a.name(), b.name()),
             SortField::Modified => a.modified_ms().cmp(&b.modified_ms()),
+            SortField::Created => a.created_ms().cmp(&b.created_ms()),
             SortField::Type => a
                 .extension()
                 .unwrap_or("")

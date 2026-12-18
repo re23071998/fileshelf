@@ -24,7 +24,8 @@ fn main() {
                 cx.quit();
             });
 
-            let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+            // 40px activity bar + 166px left panel + 1024px (7x136px tiles + 6x8px gaps + 24px padding) + 12px margin
+            let bounds = Bounds::centered(None, size(px(1242.0), px(760.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.0), px(540.0))),
