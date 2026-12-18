@@ -1,9 +1,11 @@
+mod filter;
 mod group;
 mod model;
 mod sort;
 mod thumbcache;
 mod workspace;
 
+pub use filter::NameFilter;
 pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
 pub use model::{
     BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, QuickAccessItem, SortField,

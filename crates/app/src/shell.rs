@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, DEFAULT_BUDGET_BYTES, DriveInfo, FileEntry, GroupBy, PaneId, QuickAccessItem,
-    SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode, WorkspaceState, attrs,
-    sort_entries,
+    ActivitySection, DEFAULT_BUDGET_BYTES, DriveInfo, FileEntry, GroupBy, NameFilter, PaneId,
+    QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode,
+    WorkspaceState, attrs, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
@@ -142,8 +142,9 @@ impl ExplorerShell {
             let _ = icon_wake_tx.try_send(WakeEvent::IconsReady);
         });
 
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search files or path..."));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter (*, ext:png, -ext:lnk, re:...)")
+        });
 
         let shell_split = cx.new(|_| ResizableState::default());
 
@@ -714,16 +715,14 @@ impl ExplorerShell {
     }
 
     pub(crate) fn visible_entry_paths(&self, pane_id: PaneId) -> Vec<PathBuf> {
-        let filter_lower = self.filter_query.trim().to_ascii_lowercase();
+        let filter = NameFilter::parse(&self.filter_query);
         let Some(listing) = self.listings.get(&pane_id) else {
             return Vec::new();
         };
         listing
             .entries
             .iter()
-            .filter(|e| {
-                filter_lower.is_empty() || e.name().to_ascii_lowercase().contains(&filter_lower)
-            })
+            .filter(|e| filter.is_empty() || filter.matches(e))
             .map(|e| e.path().to_path_buf())
             .collect()
     }

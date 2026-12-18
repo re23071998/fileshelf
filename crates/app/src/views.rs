@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fe_core::{
-    ActivitySection, DisplayRow, EntryKind, FileEntry, GroupBy, PaneId, SortField, SortOrder,
-    SplitDirection, ViewMode, breadcrumb_segments, build_display_rows, expand_tree_rows,
+    ActivitySection, DisplayRow, EntryKind, FileEntry, GroupBy, NameFilter, PaneId, SortField,
+    SortOrder, SplitDirection, ViewMode, breadcrumb_segments, build_display_rows, expand_tree_rows,
     format_bytes,
 };
 use gpui_kit::component::{
@@ -1339,16 +1339,13 @@ impl ExplorerShell {
         let can_close_tab = tab_count > 1 || is_split;
 
         let listing = self.listings.get(&pane_id);
-        let filter_lower = self.filter_query.trim().to_ascii_lowercase();
+        let name_filter = NameFilter::parse(&self.filter_query);
 
         let filtered_entries: Vec<_> = listing
             .map(|list| {
                 list.entries
                     .iter()
-                    .filter(|entry| {
-                        filter_lower.is_empty()
-                            || entry.name().to_ascii_lowercase().contains(&filter_lower)
-                    })
+                    .filter(|entry| name_filter.is_empty() || name_filter.matches(entry))
                     .cloned()
                     .collect()
             })
