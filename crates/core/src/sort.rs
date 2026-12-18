@@ -146,7 +146,7 @@ pub fn sort_entries(entries: &mut [FileEntry], field: SortField, order: SortOrde
             return dir_ord;
         }
         let primary = match field {
-            SortField::Name => natural_cmp(a.name(), b.name()),
+            SortField::Name => natural_cmp(a.shown_name(), b.shown_name()),
             SortField::Modified => a.modified_ms().cmp(&b.modified_ms()),
             SortField::Created => a.created_ms().cmp(&b.created_ms()),
             SortField::Type => a
@@ -162,7 +162,7 @@ pub fn sort_entries(entries: &mut [FileEntry], field: SortField, order: SortOrde
             SortOrder::Asc => primary,
             SortOrder::Desc => primary.reverse(),
         };
-        directed.then_with(|| natural_cmp(a.name(), b.name()))
+        directed.then_with(|| natural_cmp(a.shown_name(), b.shown_name()))
     });
 }
 

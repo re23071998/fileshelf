@@ -39,6 +39,7 @@ pub enum EntryKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FileEntry {
     name: Arc<str>,
+    label: Option<Arc<str>>,
     path: PathBuf,
     kind: EntryKind,
     size_bytes: Option<u64>,
@@ -63,6 +64,7 @@ impl FileEntry {
         };
         Self {
             name,
+            label: None,
             path,
             kind,
             size_bytes: None,
@@ -115,8 +117,22 @@ impl FileEntry {
         self
     }
 
+    pub fn label_set(mut self, label: Option<Arc<str>>) -> Self {
+        self.label = label;
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Localized display name when present (e.g. from `desktop.ini`), otherwise `name()`.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     pub fn path(&self) -> &Path {
@@ -167,9 +183,12 @@ impl FileEntry {
         self.name.starts_with('.')
     }
 
-    /// Display name respecting the "Show File Extensions" setting.
+    /// Display name respecting localized folder labels and the "Show File Extensions" setting.
     /// Folders and dotfiles (e.g. `.gitignore`) always keep their full name.
     pub fn display_name(&self, show_extensions: bool) -> &str {
+        if let Some(label) = self.label.as_deref() {
+            return label;
+        }
         if show_extensions || self.is_dir() || self.is_dotfile() {
             return &self.name;
         }

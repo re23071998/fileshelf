@@ -90,10 +90,20 @@ impl NameFilter {
 
         let name = entry.name();
         let name_lower = name.to_lowercase();
+        let label = entry.label();
+        let label_lower = label.map(str::to_lowercase);
         self.clauses.iter().any(|clause| match clause {
-            Clause::Substring(needle) => name_lower.contains(needle),
-            Clause::Glob(pat) => glob_match(pat, &name_lower),
-            Clause::Regex(re) => re.is_match(name),
+            Clause::Substring(needle) => {
+                name_lower.contains(needle)
+                    || label_lower.as_deref().is_some_and(|l| l.contains(needle))
+            }
+            Clause::Glob(pat) => {
+                glob_match(pat, &name_lower)
+                    || label_lower.as_deref().is_some_and(|l| glob_match(pat, l))
+            }
+            Clause::Regex(re) => {
+                re.is_match(name) || label.is_some_and(|l| re.is_match(l))
+            }
         })
     }
 }

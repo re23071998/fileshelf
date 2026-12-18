@@ -88,6 +88,11 @@ fn to_entry(dir: &Path, data: &WIN32_FIND_DATAW) -> Option<FileEntry> {
     let modified_label = format_unix_ms(modified_ms);
 
     let full_path = dir.join(&name);
+    let label = if is_dir && (attr_bits & (attrs::READONLY | attrs::SYSTEM)) != 0 {
+        crate::localized::folder_label(&full_path, Some(attr_bits))
+    } else {
+        None
+    };
 
     Some(
         FileEntry::new(name, full_path, kind)
@@ -97,7 +102,8 @@ fn to_entry(dir: &Path, data: &WIN32_FIND_DATAW) -> Option<FileEntry> {
             .modified_label(modified_label)
             .attrs_set(attr_bits)
             .is_link_set(is_link)
-            .is_cloud_set(is_cloud),
+            .is_cloud_set(is_cloud)
+            .label_set(label),
     )
 }
 
