@@ -1633,8 +1633,43 @@ impl ExplorerShell {
                             .into_any_element()
                     } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
                         let is_large = view_mode == ViewMode::LargeIcons;
-                        let tile_w = if is_large { px(136.0) } else { px(96.0) };
+                        let tile_w_f32: f32 = if is_large { 136.0 } else { 96.0 };
+                        let tile_w = px(tile_w_f32);
                         let icon_px = if is_large { 96u32 } else { 48u32 };
+                        let min_gap: f32 = 8.0;
+                        let pad_x: f32 = 12.0;
+
+                        let width_cell = self.pane_widths.get(&pane_id).cloned();
+                        let pane_w = width_cell
+                            .as_ref()
+                            .map(|c| c.get())
+                            .unwrap_or(1024.0);
+                        let inner_w = (pane_w - pad_x * 2.0).max(tile_w_f32);
+                        let cols =
+                            (((inner_w + min_gap) / (tile_w_f32 + min_gap)).floor() as usize)
+                                .max(1);
+                        let col_gap_f32 = if cols > 1 {
+                            ((inner_w - (cols as f32) * tile_w_f32) / ((cols - 1) as f32))
+                                .max(min_gap)
+                        } else {
+                            min_gap
+                        };
+                        let col_gap = px(col_gap_f32.floor());
+
+                        let measure_canvas = width_cell.map(|cell| {
+                            canvas(
+                                move |bounds, window, _| {
+                                    let measured: f32 = bounds.size.width.into();
+                                    if measured > 0.0 && (measured - cell.get()).abs() > 1.0 {
+                                        cell.set(measured);
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                        });
 
                         // Group display_rows into (Option<header>, Vec<FileEntry>) sections so
                         // grouping works identically in Icons and Large Icons views.
@@ -1660,11 +1695,16 @@ impl ExplorerShell {
                         }
 
                         div()
-                            .id(ElementId::Name(format!("icon-grid-{pane_key}").into()))
+                            .relative()
                             .size_full()
-                            .overflow_y_scroll()
-                            .p(px(12.0))
-                            .child(v_flex().w_full().gap(px(12.0)).children(
+                            .children(measure_canvas)
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("icon-grid-{pane_key}").into()))
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .p(px(pad_x))
+                                    .child(v_flex().w_full().gap(px(12.0)).children(
                                 sections.into_iter().map(|(header, entries)| {
                                     v_flex()
                                         .w_full()
@@ -1734,10 +1774,12 @@ impl ExplorerShell {
                                         .when(!entries.is_empty(), |sec| {
                                             sec.child(
                                                 div()
+                                                    .w_full()
                                                     .flex()
                                                     .flex_row()
                                                     .flex_wrap()
-                                                    .gap(px(8.0))
+                                                    .gap_x(col_gap)
+                                                    .gap_y(px(8.0))
                                                     .children(entries.into_iter().map(|entry| {
                                                         let entry_path = entry.path().to_path_buf();
                                                         let is_dir = entry.is_dir();
@@ -1862,7 +1904,8 @@ impl ExplorerShell {
                                             )
                                         })
                                 }),
-                            ))
+                            )),
+                            )
                             .into_any_element()
                     } else if view_mode == ViewMode::Columns {
                         // Columns start at the current folder (no ancestor columns);
@@ -2272,7 +2315,7 @@ impl ExplorerShell {
                                                 })
                                                 .when(!is_selected, |this| {
                                                     this.when(ix % 2 == 1, |row| {
-                                                        row.bg(cx.theme().table_even)
+                                                        row.bg(cx.theme().secondary.opacity(0.28))
                                                     })
                                                     .hover(|style| {
                                                         style.bg(cx.theme().table_hover)

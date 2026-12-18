@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +56,7 @@ pub struct ExplorerShell {
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
+    pub(crate) pane_widths: HashMap<PaneId, Rc<Cell<f32>>>,
     pub(crate) show_hidden: bool,
     pub(crate) show_dotfiles: bool,
     pub(crate) show_file_extensions: bool,
@@ -188,6 +191,8 @@ impl ExplorerShell {
         scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
         let mut miller_scroll_handles = HashMap::new();
         miller_scroll_handles.insert(initial_pane, ScrollHandle::new());
+        let mut pane_widths = HashMap::new();
+        pane_widths.insert(initial_pane, Rc::new(Cell::new(1024.0)));
 
         let mut shell = Self {
             workspace,
@@ -200,6 +205,7 @@ impl ExplorerShell {
             icon_cache: HashMap::new(),
             scroll_handles,
             miller_scroll_handles,
+            pane_widths,
             show_hidden: false,
             show_dotfiles: false,
             show_file_extensions: true,
@@ -531,6 +537,7 @@ impl ExplorerShell {
             self.listings.remove(&pane_id);
             self.scroll_handles.remove(&pane_id);
             self.miller_scroll_handles.remove(&pane_id);
+            self.pane_widths.remove(&pane_id);
             self._load_tasks.remove(&pane_id);
             self.sync_branch_states(true, cx);
             cx.notify();
@@ -550,6 +557,8 @@ impl ExplorerShell {
                 .insert(new_pane, UniformListScrollHandle::new());
             self.miller_scroll_handles
                 .insert(new_pane, ScrollHandle::new());
+            self.pane_widths
+                .insert(new_pane, Rc::new(Cell::new(500.0)));
             // Reset branch resizable states so new siblings distribute space evenly like VS Code.
             self.sync_branch_states(true, cx);
             self.reload_pane_and_watch(new_pane, cx);
