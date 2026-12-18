@@ -43,6 +43,15 @@ gpui_kit::actions!(
         ToggleHiddenFiles,
         ToggleDotfiles,
         ToggleFileExtensions,
+        SelectNext,
+        SelectPrev,
+        SelectLeft,
+        SelectRight,
+        SelectFirst,
+        SelectLast,
+        OpenSelected,
+        SelectAll,
+        ClearSelection,
         Quit,
     ]
 );
@@ -65,5 +74,15 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("f1", OpenCommandPalette, None),
         KeyBinding::new("ctrl-h", ToggleHiddenFiles, None),
         KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("down", SelectNext, Some("ExplorerList")),
+        KeyBinding::new("up", SelectPrev, Some("ExplorerList")),
+        KeyBinding::new("left", SelectLeft, Some("ExplorerList")),
+        KeyBinding::new("right", SelectRight, Some("ExplorerList")),
+        KeyBinding::new("home", SelectFirst, Some("ExplorerList")),
+        KeyBinding::new("end", SelectLast, Some("ExplorerList")),
+        KeyBinding::new("enter", OpenSelected, Some("ExplorerList")),
+        KeyBinding::new("backspace", GoUp, Some("ExplorerList")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("ExplorerList")),
+        KeyBinding::new("escape", ClearSelection, Some("ExplorerList")),
     ]);
 }

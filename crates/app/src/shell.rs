@@ -24,13 +24,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{
-    CloseTab, CustomizeView, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated, GroupByModified,
-    GroupByName, GroupByNone, GroupBySize, GroupByType, NewTab, OpenCommandPalette, Refresh,
-    SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
-    SortDescending, ToggleBottomPanel, ToggleDotfiles, ToggleExplorerQuickAccess,
-    ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel,
-    ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar, ToggleTabBar,
-    ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons, ViewAsTreeDetails,
+    ClearSelection, CloseTab, CustomizeView, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated,
+    GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, NewTab,
+    OpenCommandPalette, OpenSelected, Refresh, SelectAll, SelectFirst, SelectLast, SelectLeft,
+    SelectNext, SelectPrev, SelectRight, SortAscending, SortByCreated, SortByModified, SortByName,
+    SortBySize, SortByType, SortDescending, ToggleBottomPanel, ToggleDotfiles,
+    ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles,
+    TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical,
+    ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
+    ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -711,18 +713,156 @@ impl ExplorerShell {
         }
     }
 
-    pub(crate) fn select_entry(
+    pub(crate) fn visible_entry_paths(&self, pane_id: PaneId) -> Vec<PathBuf> {
+        let filter_lower = self.filter_query.trim().to_ascii_lowercase();
+        let Some(listing) = self.listings.get(&pane_id) else {
+            return Vec::new();
+        };
+        listing
+            .entries
+            .iter()
+            .filter(|e| {
+                filter_lower.is_empty() || e.name().to_ascii_lowercase().contains(&filter_lower)
+            })
+            .map(|e| e.path().to_path_buf())
+            .collect()
+    }
+
+    pub(crate) fn grid_columns_for_pane(&self, pane_id: PaneId, mode: ViewMode) -> usize {
+        let tile_w: f32 = match mode {
+            ViewMode::LargeIcons => 136.0,
+            ViewMode::Icons => 96.0,
+            _ => return 1,
+        };
+        let pane_w = self
+            .pane_widths
+            .get(&pane_id)
+            .map(|c| c.get())
+            .unwrap_or(1024.0);
+        let inner_w = (pane_w - 24.0).max(tile_w);
+        (((inner_w + 8.0) / (tile_w + 8.0)).floor() as usize).max(1)
+    }
+
+    pub(crate) fn select_entry_with_modifiers(
         &mut self,
         pane_id: PaneId,
         path: PathBuf,
-        _window: &mut Window,
+        modifiers: Modifiers,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.workspace.set_active_pane(pane_id);
+        let ordered = if modifiers.shift {
+            self.visible_entry_paths(pane_id)
+        } else {
+            Vec::new()
+        };
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().set_selected_path(Some(path));
+            let tab = pane.active_tab_mut();
+            if modifiers.control || modifiers.platform {
+                tab.toggle_select(path);
+            } else if modifiers.shift {
+                tab.select_range(&ordered, &path);
+            } else {
+                tab.set_selected_path(Some(path));
+            }
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        let paths = self.visible_entry_paths(pane_id);
+        if paths.is_empty() {
+            return;
+        }
+        let current_ix = self
+            .workspace
+            .active_pane()
+            .active_tab()
+            .selected_path()
+            .and_then(|sel| paths.iter().position(|p| p.as_path() == sel));
+
+        let next_ix = match current_ix {
+            Some(ix) => (ix as isize + delta).clamp(0, (paths.len() - 1) as isize) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    paths.len() - 1
+                }
+            }
+        };
+
+        let target = paths[next_ix].clone();
+        let mode = self.workspace.active_pane().active_tab().view_mode();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_selected_path(Some(target));
+        }
+
+        if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+            let cols = self.grid_columns_for_pane(pane_id, mode);
+            if let Some(handle) = self.grid_scroll_handles.get(&pane_id) {
+                handle.scroll_to_item(next_ix / cols, ScrollStrategy::Nearest);
+            }
+        } else if let Some(handle) = self.scroll_handles.get(&pane_id) {
+            handle.scroll_to_item(next_ix, ScrollStrategy::Nearest);
         }
         cx.notify();
+    }
+
+    pub(crate) fn jump_selection(&mut self, to_end: bool, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        let paths = self.visible_entry_paths(pane_id);
+        let Some(target) = (if to_end { paths.last() } else { paths.first() }).cloned() else {
+            return;
+        };
+        let target_ix = if to_end { paths.len() - 1 } else { 0 };
+        let mode = self.workspace.active_pane().active_tab().view_mode();
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_selected_path(Some(target));
+        }
+        if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+            let cols = self.grid_columns_for_pane(pane_id, mode);
+            if let Some(handle) = self.grid_scroll_handles.get(&pane_id) {
+                handle.scroll_to_item(target_ix / cols, ScrollStrategy::Nearest);
+            }
+        } else if let Some(handle) = self.scroll_handles.get(&pane_id) {
+            handle.scroll_to_item(target_ix, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry().cloned() else {
+            return;
+        };
+        let path = entry.path().to_path_buf();
+        if entry.is_dir() {
+            let pane_id = self.workspace.active_pane_id();
+            self.navigate_pane(pane_id, path, window, cx);
+        } else {
+            fe_win::open_path(&path);
+        }
+    }
+
+    pub(crate) fn selected_summary(&self) -> (usize, u64) {
+        let pane_id = self.workspace.active_pane_id();
+        let selected = self.workspace.active_pane().active_tab().selected_paths();
+        let count = selected.len();
+        if count == 0 {
+            return (0, 0);
+        }
+        let mut total_bytes = 0u64;
+        if let Some(listing) = self.listings.get(&pane_id) {
+            for entry in &listing.entries {
+                if selected.contains(entry.path()) {
+                    total_bytes += entry.size_bytes_value().unwrap_or(0);
+                }
+            }
+        }
+        (count, total_bytes)
     }
 
     pub(crate) fn select_activity(&mut self, section: ActivitySection, cx: &mut Context<Self>) {
@@ -978,6 +1118,7 @@ impl Render for ExplorerShell {
 
         v_flex()
             .id("explorer-shell")
+            .key_context("ExplorerList")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
@@ -1115,6 +1256,56 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleFileExtensions, _, cx| {
                 this.set_show_file_extensions(!this.show_file_extensions, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                let pane_id = this.workspace.active_pane_id();
+                let mode = this.workspace.active_pane().active_tab().view_mode();
+                let step = if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+                    this.grid_columns_for_pane(pane_id, mode) as isize
+                } else {
+                    1
+                };
+                this.move_selection(step, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
+                let pane_id = this.workspace.active_pane_id();
+                let mode = this.workspace.active_pane().active_tab().view_mode();
+                let step = if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+                    -(this.grid_columns_for_pane(pane_id, mode) as isize)
+                } else {
+                    -1
+                };
+                this.move_selection(step, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                this.move_selection(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                this.move_selection(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
+                this.jump_selection(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                this.jump_selection(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+                this.open_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                let pane_id = this.workspace.active_pane_id();
+                let paths = this.visible_entry_paths(pane_id);
+                if let Some(pane) = this.workspace.pane_mut(pane_id) {
+                    pane.active_tab_mut().select_all(&paths);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                let pane_id = this.workspace.active_pane_id();
+                if let Some(pane) = this.workspace.pane_mut(pane_id) {
+                    pane.active_tab_mut().clear_selection();
+                }
+                cx.notify();
             }))
             .child(self.render_title_bar(cx))
             .child(

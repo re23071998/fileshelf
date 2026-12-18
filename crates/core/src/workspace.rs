@@ -199,6 +199,8 @@ pub struct PaneTab {
     back_stack: Vec<PathBuf>,
     forward_stack: Vec<PathBuf>,
     selected_path: Option<PathBuf>,
+    selected_paths: HashSet<PathBuf>,
+    anchor_path: Option<PathBuf>,
     sort_field: SortField,
     sort_order: SortOrder,
     group_by: GroupBy,
@@ -216,6 +218,8 @@ impl PaneTab {
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             selected_path: None,
+            selected_paths: HashSet::new(),
+            anchor_path: None,
             sort_field: SortField::Name,
             sort_order: SortOrder::Asc,
             group_by: GroupBy::None,
@@ -259,8 +263,75 @@ impl PaneTab {
         self.selected_path.as_deref()
     }
 
+    pub fn selected_paths(&self) -> &HashSet<PathBuf> {
+        &self.selected_paths
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected_paths.len()
+    }
+
     pub fn set_selected_path(&mut self, path: Option<PathBuf>) {
+        self.selected_paths.clear();
+        if let Some(p) = &path {
+            self.selected_paths.insert(p.clone());
+        }
+        self.anchor_path = path.clone();
         self.selected_path = path;
+    }
+
+    pub fn toggle_select(&mut self, path: PathBuf) {
+        if self.selected_paths.remove(&path) {
+            if self.selected_path.as_deref() == Some(path.as_path()) {
+                self.selected_path = self.selected_paths.iter().next().cloned();
+            }
+        } else {
+            self.selected_paths.insert(path.clone());
+            self.selected_path = Some(path.clone());
+            self.anchor_path = Some(path);
+        }
+    }
+
+    pub fn select_range(&mut self, ordered: &[PathBuf], target: &Path) {
+        let Some(target_ix) = ordered.iter().position(|p| p.as_path() == target) else {
+            self.set_selected_path(Some(target.to_path_buf()));
+            return;
+        };
+        let anchor_ix = self
+            .anchor_path
+            .as_deref()
+            .and_then(|a| ordered.iter().position(|p| p.as_path() == a))
+            .unwrap_or(target_ix);
+        let (start, end) = if anchor_ix <= target_ix {
+            (anchor_ix, target_ix)
+        } else {
+            (target_ix, anchor_ix)
+        };
+        self.selected_paths.clear();
+        for path in &ordered[start..=end] {
+            self.selected_paths.insert(path.clone());
+        }
+        self.selected_path = Some(target.to_path_buf());
+        if self.anchor_path.is_none() {
+            self.anchor_path = Some(ordered[anchor_ix].clone());
+        }
+    }
+
+    pub fn select_all(&mut self, ordered: &[PathBuf]) {
+        self.selected_paths.clear();
+        for path in ordered {
+            self.selected_paths.insert(path.clone());
+        }
+        if self.selected_path.is_none() {
+            self.selected_path = ordered.first().cloned();
+            self.anchor_path = self.selected_path.clone();
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_paths.clear();
+        self.selected_path = None;
+        self.anchor_path = None;
     }
 
     pub fn sort_field(&self) -> SortField {
@@ -348,7 +419,7 @@ impl PaneTab {
         let previous = std::mem::replace(&mut self.path, target);
         self.back_stack.push(previous);
         self.forward_stack.clear();
-        self.selected_path = None;
+        self.clear_selection();
         self.expanded_dirs.clear();
         self.column_chain.clear();
         true
@@ -360,7 +431,7 @@ impl PaneTab {
         };
         let current = std::mem::replace(&mut self.path, previous);
         self.forward_stack.push(current);
-        self.selected_path = None;
+        self.clear_selection();
         self.expanded_dirs.clear();
         self.column_chain.clear();
         true
@@ -372,7 +443,7 @@ impl PaneTab {
         };
         let current = std::mem::replace(&mut self.path, next);
         self.back_stack.push(current);
-        self.selected_path = None;
+        self.clear_selection();
         self.expanded_dirs.clear();
         self.column_chain.clear();
         true
@@ -859,5 +930,31 @@ mod tests {
         ws.toggle_left_sidebar();
         assert!(ws.left_sidebar_visible());
         assert!(ws.sidebar_visible());
+    }
+
+    #[test]
+    fn multi_select_toggle_range_and_select_all() {
+        let mut tab = PaneTab::new(1, PathBuf::from(r"C:\"));
+        let items: Vec<PathBuf> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|n| PathBuf::from(format!(r"C:\{n}")))
+            .collect();
+
+        tab.set_selected_path(Some(items[0].clone()));
+        assert_eq!(tab.selected_count(), 1);
+
+        tab.select_range(&items, &items[2]);
+        assert_eq!(tab.selected_count(), 3);
+        assert!(tab.selected_paths().contains(&items[1]));
+
+        tab.toggle_select(items[1].clone());
+        assert_eq!(tab.selected_count(), 2);
+        assert!(!tab.selected_paths().contains(&items[1]));
+
+        tab.select_all(&items);
+        assert_eq!(tab.selected_count(), 4);
+
+        tab.clear_selection();
+        assert_eq!(tab.selected_count(), 0);
     }
 }

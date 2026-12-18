@@ -1139,6 +1139,7 @@ impl ExplorerShell {
     }
 
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (sel_count, sel_bytes) = self.selected_summary();
         let selected = self.selected_entry();
 
         v_flex()
@@ -1179,7 +1180,24 @@ impl ExplorerShell {
                     .min_h_0()
                     .p(px(12.0))
                     .gap(px(12.0))
-                    .child(match selected {
+                    .child(if sel_count > 1 {
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(ROW_FONT_SIZE))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().foreground)
+                                    .child(format!("{sel_count} items selected")),
+                            )
+                            .child(Self::render_prop_row(
+                                "Total Size",
+                                format_bytes(sel_bytes),
+                                cx,
+                            ))
+                            .into_any_element()
+                    } else {
+                        match selected {
                         Some(entry) => {
                             let size_text = entry
                                 .size_bytes_value()
@@ -1267,6 +1285,7 @@ impl ExplorerShell {
                             .text_color(cx.theme().muted_foreground)
                             .child("Select a file or folder to view its preview and properties.")
                             .into_any_element(),
+                    }
                     }),
             )
     }
@@ -1308,7 +1327,7 @@ impl ExplorerShell {
         let collapsed_groups = active_tab.collapsed_groups().clone();
         let expanded_dirs = active_tab.expanded_dirs().clone();
         let column_chain = active_tab.column_chain().to_vec();
-        let selected_path = active_tab.selected_path().map(ToOwned::to_owned);
+        let selected_paths = active_tab.selected_paths().clone();
         let current_path = active_tab.path().to_path_buf();
         let breadcrumbs = breadcrumb_segments(&current_path);
 
@@ -1737,7 +1756,7 @@ impl ExplorerShell {
 
                         let row_h = px(icon_px as f32 + 40.0);
                         let row_count = grid_rows.len();
-                        let selected_for_grid = selected_path;
+                        let selected_for_grid = selected_paths.clone();
                         let mut list = uniform_list(
                             ElementId::Name(format!("icon-grid-{pane_key}").into()),
                             row_count,
@@ -1825,9 +1844,8 @@ impl ExplorerShell {
                                             .children(entries.iter().map(|entry| {
                                                 let entry_path = entry.path().to_path_buf();
                                                 let is_dir = entry.is_dir();
-                                                let is_selected = selected_for_grid
-                                                    .as_deref()
-                                                    .is_some_and(|sel| sel == entry.path());
+                                                let is_selected =
+                                                    selected_for_grid.contains(entry.path());
                                                 let (cache_key, img_kind) =
                                                     image_cache_key(entry, icon_px, true);
                                                 let shell_icon =
@@ -1909,9 +1927,10 @@ impl ExplorerShell {
                                                                     fe_win::open_path(&entry_path);
                                                                 }
                                                             } else {
-                                                                this.select_entry(
+                                                                this.select_entry_with_modifiers(
                                                                     pane_id,
                                                                     entry_path.clone(),
+                                                                    event.modifiers(),
                                                                     window,
                                                                     cx,
                                                                 );
@@ -1994,7 +2013,7 @@ impl ExplorerShell {
                                 .or_insert_with(UniformListScrollHandle::new)
                                 .clone();
                             let col_count = col_rows.len();
-                            let selected_for_col = selected_path.clone();
+                            let selected_for_col = selected_paths.clone();
 
                             let col_el = div()
                                 .id(ElementId::Name(
@@ -2096,10 +2115,7 @@ impl ExplorerShell {
                                                                 .is_some_and(|p| p == entry.path());
                                                             let is_selected = is_in_chain
                                                                 || selected_for_col
-                                                                    .as_deref()
-                                                                    .is_some_and(|sel| {
-                                                                        sel == entry.path()
-                                                                    });
+                                                                    .contains(entry.path());
                                                             let cache_key = icon_cache_key(entry);
                                                             let shell_icon =
                                                                 match this.icon_cache.get(&cache_key)
@@ -2262,7 +2278,7 @@ impl ExplorerShell {
                         };
                         let count = rows_for_list.len();
                         let expanded_for_list = expanded_dirs;
-                        let selected_for_list = selected_path;
+                        let selected_for_list = selected_paths;
                         let mut list = uniform_list(
                             ElementId::Name(format!("file-list-{pane_key}").into()),
                             count,
@@ -2341,9 +2357,7 @@ impl ExplorerShell {
                                         let is_dir = entry.is_dir();
                                         let is_expanded = is_dir && expanded_for_list.contains(&entry_path);
                                         let indent_px = (*depth as f32) * 16.0;
-                                        let is_selected = selected_for_list
-                                            .as_deref()
-                                            .is_some_and(|sel| sel == entry.path());
+                                        let is_selected = selected_for_list.contains(entry.path());
 
                                         let cache_key = icon_cache_key(entry);
                                         let shell_icon = match this.icon_cache.get(&cache_key) {
@@ -2433,9 +2447,10 @@ impl ExplorerShell {
                                                                 fe_win::open_path(&click_path);
                                                             }
                                                         } else {
-                                                            this.select_entry(
+                                                            this.select_entry_with_modifiers(
                                                                 pane_id,
                                                                 click_path.clone(),
+                                                                event.modifiers(),
                                                                 window,
                                                                 cx,
                                                             );
@@ -2636,16 +2651,24 @@ impl ExplorerShell {
             .map(|l| l.entries.len())
             .unwrap_or(0);
 
-        let selection_summary = self
-            .selected_entry()
-            .map(|entry| {
-                if let Some(size) = entry.size_bytes_value() {
-                    format!("1 selected ({})", format_bytes(size))
-                } else {
-                    "1 folder selected".to_string()
-                }
-            })
-            .unwrap_or_else(|| "No selection".to_string());
+        let (sel_count, sel_bytes) = self.selected_summary();
+        let selection_summary = if sel_count == 0 {
+            "No selection".to_string()
+        } else if sel_count == 1 {
+            self.selected_entry()
+                .map(|entry| {
+                    if let Some(size) = entry.size_bytes_value() {
+                        format!("1 selected ({})", format_bytes(size))
+                    } else {
+                        "1 folder selected".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "1 selected".to_string())
+        } else if sel_bytes > 0 {
+            format!("{sel_count} selected ({})", format_bytes(sel_bytes))
+        } else {
+            format!("{sel_count} selected")
+        };
 
         let free_space = self
             .drive_for_path(active_path)
