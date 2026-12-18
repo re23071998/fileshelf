@@ -1,6 +1,15 @@
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 use crate::{FileEntry, SortField, SortOrder};
+
+static CHAR_COLLATOR: OnceLock<fn(char, char) -> Ordering> = OnceLock::new();
+
+/// Install a platform character collator (e.g. Windows NLS `LCMapStringEx`) for
+/// ordering non-ASCII characters among themselves.
+pub fn set_char_collator(collate: fn(char, char) -> Ordering) {
+    let _ = CHAR_COLLATOR.set(collate);
+}
 
 /// Windows Explorer–style logical comparison: case-insensitive, digit runs compared
 /// numerically ("file2" < "file10"), allocation-free on the ASCII fast path.
@@ -100,6 +109,18 @@ fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
 }
 
 fn cmp_chars_ci(a: char, b: char) -> Ordering {
+    // Total-order guard: ASCII always orders before non-ASCII; platform collator is
+    // invoked only when both characters are non-ASCII so sort_unstable_by never sees cycles.
+    match (a.is_ascii(), b.is_ascii()) {
+        (true, true) => return a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        (false, false) => {
+            if let Some(collate) = CHAR_COLLATOR.get() {
+                return collate(a, b);
+            }
+        }
+    }
     let mut la = a.to_lowercase();
     let mut lb = b.to_lowercase();
     loop {

@@ -1,3 +1,4 @@
+pub mod collate;
 pub mod drives;
 pub mod icons;
 pub mod known;

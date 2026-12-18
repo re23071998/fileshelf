@@ -12,6 +12,7 @@ use crate::shell::ExplorerShell;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    fe_core::set_char_collator(fe_win::collate::compare_chars);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

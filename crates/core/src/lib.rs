@@ -11,7 +11,7 @@ pub use model::{
     BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, QuickAccessItem, SortField,
     SortOrder, ViewMode, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
 };
-pub use sort::{natural_cmp, sort_entries};
+pub use sort::{natural_cmp, set_char_collator, sort_entries};
 pub use thumbcache::{DEFAULT_BUDGET_BYTES, ThumbLru};
 pub use workspace::{
     ActivitySection, BottomTab, PaneId, PaneState, PaneTab, SplitDirection, SplitNode,
