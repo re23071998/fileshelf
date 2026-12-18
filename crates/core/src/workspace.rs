@@ -381,12 +381,19 @@ pub struct WorkspaceState {
     root: SplitNode,
     panes: HashMap<PaneId, PaneState>,
     active_pane: PaneId,
-    sidebar_visible: bool,
+    /// Toggles the entire left sidebar (Activity Bar + Sidebar Panel together).
+    left_sidebar_visible: bool,
+    /// Toggles only the Sidebar Panel (via Activity Bar icons).
+    sidebar_panel_visible: bool,
     right_panel_visible: bool,
     status_bar_visible: bool,
     bottom_panel_visible: bool,
     activity: ActivitySection,
     bottom_tab: BottomTab,
+    explorer_show_quick_access: bool,
+    explorer_show_this_pc: bool,
+    explorer_quick_access_expanded: bool,
+    explorer_this_pc_expanded: bool,
 }
 
 impl WorkspaceState {
@@ -403,12 +410,17 @@ impl WorkspaceState {
             root: SplitNode::Leaf(initial_pane_id),
             panes,
             active_pane: initial_pane_id,
-            sidebar_visible: true,
+            left_sidebar_visible: true,
+            sidebar_panel_visible: true,
             right_panel_visible: false,
             status_bar_visible: true,
             bottom_panel_visible: false,
             activity: ActivitySection::Explorer,
             bottom_tab: BottomTab::Operations,
+            explorer_show_quick_access: true,
+            explorer_show_this_pc: true,
+            explorer_quick_access_expanded: true,
+            explorer_this_pc_expanded: true,
         }
     }
 
@@ -553,12 +565,54 @@ impl WorkspaceState {
         }
     }
 
+    /// Whether the entire left sidebar (Activity Bar + Sidebar Panel) is visible.
+    pub fn left_sidebar_visible(&self) -> bool {
+        self.left_sidebar_visible
+    }
+
+    pub fn toggle_left_sidebar(&mut self) {
+        self.left_sidebar_visible = !self.left_sidebar_visible;
+    }
+
+    /// Whether the Sidebar Panel itself is currently rendered (requires the left sidebar to be visible).
     pub fn sidebar_visible(&self) -> bool {
-        self.sidebar_visible
+        self.left_sidebar_visible && self.sidebar_panel_visible
     }
 
     pub fn toggle_sidebar(&mut self) {
-        self.sidebar_visible = !self.sidebar_visible;
+        self.toggle_left_sidebar();
+    }
+
+    pub fn explorer_show_quick_access(&self) -> bool {
+        self.explorer_show_quick_access
+    }
+
+    pub fn toggle_explorer_quick_access(&mut self) {
+        self.explorer_show_quick_access = !self.explorer_show_quick_access;
+    }
+
+    pub fn explorer_show_this_pc(&self) -> bool {
+        self.explorer_show_this_pc
+    }
+
+    pub fn toggle_explorer_this_pc(&mut self) {
+        self.explorer_show_this_pc = !self.explorer_show_this_pc;
+    }
+
+    pub fn explorer_quick_access_expanded(&self) -> bool {
+        self.explorer_quick_access_expanded
+    }
+
+    pub fn toggle_explorer_quick_access_expanded(&mut self) {
+        self.explorer_quick_access_expanded = !self.explorer_quick_access_expanded;
+    }
+
+    pub fn explorer_this_pc_expanded(&self) -> bool {
+        self.explorer_this_pc_expanded
+    }
+
+    pub fn toggle_explorer_this_pc_expanded(&mut self) {
+        self.explorer_this_pc_expanded = !self.explorer_this_pc_expanded;
     }
 
     pub fn right_panel_visible(&self) -> bool {
@@ -590,11 +644,12 @@ impl WorkspaceState {
     }
 
     pub fn select_activity(&mut self, section: ActivitySection) {
-        if self.activity == section && self.sidebar_visible {
-            self.sidebar_visible = false;
+        self.left_sidebar_visible = true;
+        if self.activity == section && self.sidebar_panel_visible {
+            self.sidebar_panel_visible = false;
         } else {
             self.activity = section;
-            self.sidebar_visible = true;
+            self.sidebar_panel_visible = true;
         }
     }
 
@@ -682,5 +737,30 @@ mod tests {
         assert!(pane_closed);
         assert_eq!(ws.pane_count(), 1);
         assert_eq!(ws.active_pane_id(), p1);
+    }
+
+    #[test]
+    fn left_sidebar_toggle_hides_rail_and_panel_while_activity_toggles_panel() {
+        let mut ws = WorkspaceState::new(PathBuf::from(r"C:\"));
+        assert!(ws.left_sidebar_visible());
+        assert!(ws.sidebar_visible());
+
+        // Clicking active activity icon collapses just the panel; rail stays visible
+        ws.select_activity(ActivitySection::Explorer);
+        assert!(ws.left_sidebar_visible());
+        assert!(!ws.sidebar_visible());
+
+        // Clicking again restores the panel
+        ws.select_activity(ActivitySection::Explorer);
+        assert!(ws.left_sidebar_visible());
+        assert!(ws.sidebar_visible());
+
+        // Toggling left sidebar hides both rail and panel, then restores both
+        ws.toggle_left_sidebar();
+        assert!(!ws.left_sidebar_visible());
+        assert!(!ws.sidebar_visible());
+        ws.toggle_left_sidebar();
+        assert!(ws.left_sidebar_visible());
+        assert!(ws.sidebar_visible());
     }
 }

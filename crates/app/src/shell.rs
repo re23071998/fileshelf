@@ -22,8 +22,8 @@ use gpui_kit::*;
 
 use crate::actions::{
     CloseTab, FocusSearch, GoBack, GoForward, GoUp, NewTab, OpenCommandPalette, Refresh,
-    ToggleBottomPanel, ToggleHiddenFiles, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal,
-    ToggleSplitVertical, ToggleStatusBar,
+    ToggleBottomPanel, ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleHiddenFiles,
+    ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +42,6 @@ pub(crate) struct PaneListing {
 pub struct ExplorerShell {
     pub(crate) workspace: WorkspaceState,
     pub(crate) drives: Vec<DriveInfo>,
-    #[allow(dead_code)]
     pub(crate) quick_access: Vec<QuickAccessItem>,
     pub(crate) listings: HashMap<PaneId, PaneListing>,
     pub(crate) icon_pool: IconPool,
@@ -644,6 +643,7 @@ impl Focusable for ExplorerShell {
 impl Render for ExplorerShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status_bar_visible = self.workspace.status_bar_visible();
+        let left_sidebar_visible = self.workspace.left_sidebar_visible();
 
         v_flex()
             .id("explorer-shell")
@@ -652,7 +652,15 @@ impl Render for ExplorerShell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.workspace.toggle_sidebar();
+                this.workspace.toggle_left_sidebar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerQuickAccess, _, cx| {
+                this.workspace.toggle_explorer_quick_access();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerThisPc, _, cx| {
+                this.workspace.toggle_explorer_this_pc();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
@@ -714,7 +722,9 @@ impl Render for ExplorerShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_activity_bar(cx))
+                    .when(left_sidebar_visible, |this| {
+                        this.child(self.render_activity_bar(cx))
+                    })
                     .child(
                         div()
                             .flex_1()

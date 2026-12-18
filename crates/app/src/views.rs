@@ -3,12 +3,20 @@ use fe_core::{
     format_bytes,
 };
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable as _, TitleBar, h_flex, input::Input,
-    status_bar::StatusBar, tooltip::Tooltip, v_flex,
+    ActiveTheme, Icon, IconName, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::Input,
+    menu::DropdownMenu as _,
+    status_bar::StatusBar,
+    switch::Switch,
+    tooltip::Tooltip,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::actions::{ToggleExplorerQuickAccess, ToggleExplorerThisPc};
 use crate::shell::{ExplorerShell, icon_cache_key};
 
 // Compact-density UI metrics matched directly to D:\Code\rscode (compact_density() == true)
@@ -49,6 +57,8 @@ const STATUS_BAR_HEIGHT: f32 = 26.0;
 const STATUS_BAR_PX: f32 = 8.0;
 const STATUS_BAR_FONT_SIZE: f32 = 12.0;
 
+const SECTION_HEADER_HEIGHT: f32 = 28.0;
+
 impl ExplorerShell {
     /// Crisp icon button matching rscode's `icon(name, box_size, icon_size, color)` geometry.
     #[allow(clippy::too_many_arguments)]
@@ -79,12 +89,17 @@ impl ExplorerShell {
             .rounded(px(4.0))
             .when(selected, |this| this.bg(cx.theme().secondary_hover))
             .when(!disabled, |this| {
-                this.hover(|style| {
-                    style
-                        .bg(cx.theme().secondary_hover)
-                        .text_color(cx.theme().foreground)
-                })
-                .on_click(cx.listener(on_click))
+                this.occlude()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .hover(|style| {
+                        style
+                            .bg(cx.theme().secondary_hover)
+                            .text_color(cx.theme().foreground)
+                    })
+                    .on_click(cx.listener(on_click))
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
             .child(Icon::new(icon).size(px(TOOLBAR_ICON_SIZE)).text_color(fg))
@@ -96,7 +111,7 @@ impl ExplorerShell {
         let can_back = active_tab.can_go_back();
         let can_forward = active_tab.can_go_forward();
         let can_up = active_tab.can_go_up();
-        let sidebar_open = self.workspace.sidebar_visible();
+        let sidebar_open = self.workspace.left_sidebar_visible();
         let status_bar_open = self.workspace.status_bar_visible();
         let right_panel_open = self.workspace.right_panel_visible();
 
@@ -122,6 +137,11 @@ impl ExplorerShell {
             };
             h_flex()
                 .id("title-search-trigger")
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
                 .flex_1()
                 .min_w(px(180.0))
                 .max_w(px(380.0))
@@ -183,6 +203,11 @@ impl ExplorerShell {
                         .children(menus.into_iter().map(|label| {
                             div()
                                 .id(ElementId::Name(format!("menu-{label}").into()))
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
                                 .px(px(MENU_ITEM_PX))
                                 .h(px(MENU_ITEM_LINE_HEIGHT))
                                 .line_height(px(MENU_ITEM_LINE_HEIGHT))
@@ -270,7 +295,7 @@ impl ExplorerShell {
                             false,
                             "Toggle Left Sidebar (Ctrl+B)",
                             |this, _, _, cx| {
-                                this.workspace.toggle_sidebar();
+                                this.workspace.toggle_left_sidebar();
                                 cx.notify();
                             },
                             cx,
@@ -415,12 +440,55 @@ impl ExplorerShell {
     }
 
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let heading = match self.workspace.activity() {
-            ActivitySection::Explorer => "Explorer",
-            ActivitySection::Search => "Search",
-            ActivitySection::Bookmarks => "Bookmarks",
-            ActivitySection::Operations => "Operations",
-            ActivitySection::Settings => "Settings",
+        let activity = self.workspace.activity();
+        let heading = match activity {
+            ActivitySection::Explorer => "EXPLORER",
+            ActivitySection::Search => "SEARCH",
+            ActivitySection::Bookmarks => "BOOKMARKS",
+            ActivitySection::Operations => "OPERATIONS",
+            ActivitySection::Settings => "SETTINGS",
+        };
+
+        let more_button: AnyElement = if activity == ActivitySection::Explorer {
+            let show_qa = self.workspace.explorer_show_quick_access();
+            let show_pc = self.workspace.explorer_show_this_pc();
+            let focus = self.focus_handle.clone();
+            Button::new("sidebar-more")
+                .ghost()
+                .xsmall()
+                .compact()
+                .min_w(px(TOOLBAR_BUTTON_BOX))
+                .size(px(TOOLBAR_BUTTON_BOX))
+                .p_0()
+                .px_0()
+                .rounded(px(4.0))
+                .child(
+                    Icon::new(IconName::Ellipsis)
+                        .size(px(TOOLBAR_ICON_SIZE))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .tooltip("Views and More Actions...")
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu_with_check(
+                            "Quick Access",
+                            show_qa,
+                            Box::new(ToggleExplorerQuickAccess),
+                        )
+                        .menu_with_check("This PC", show_pc, Box::new(ToggleExplorerThisPc))
+                })
+                .into_any_element()
+        } else {
+            Self::render_toolbar_icon_button(
+                "sidebar-more",
+                IconName::Ellipsis,
+                false,
+                false,
+                "More Actions",
+                |_, _, _, _| {},
+                cx,
+            )
+            .into_any_element()
         };
 
         v_flex()
@@ -430,45 +498,319 @@ impl ExplorerShell {
             .child(
                 h_flex()
                     .h(px(TAB_STRIP_HEIGHT))
-                    .px(px(12.0))
+                    .pl(px(12.0))
+                    .pr(px(6.0))
                     .items_center()
                     .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().sidebar_border)
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
                             .child(heading),
                     )
-                    .child(Self::render_toolbar_icon_button(
-                        "sidebar-more",
-                        IconName::Ellipsis,
-                        false,
-                        false,
-                        "More Actions",
-                        |_, _, _, _| {},
-                        cx,
-                    )),
+                    .child(more_button),
             )
             .child(
-                v_flex()
+                div()
+                    .id("sidebar-scroll")
                     .flex_1()
                     .min_h_0()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .gap(px(6.0))
+                    .overflow_y_scroll()
+                    .pb(px(8.0))
+                    .child(match activity {
+                        ActivitySection::Explorer => {
+                            self.render_sidebar_explorer(cx).into_any_element()
+                        }
+                        ActivitySection::Search => {
+                            self.render_sidebar_search(cx).into_any_element()
+                        }
+                        ActivitySection::Bookmarks => {
+                            self.render_sidebar_bookmarks(cx).into_any_element()
+                        }
+                        ActivitySection::Operations => {
+                            self.render_sidebar_operations(cx).into_any_element()
+                        }
+                        ActivitySection::Settings => {
+                            self.render_sidebar_settings(cx).into_any_element()
+                        }
+                    }),
+            )
+    }
+
+    fn render_sidebar_section_header(
+        id: &'static str,
+        title: &'static str,
+        expanded: bool,
+        on_toggle: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id(id)
+            .h(px(SECTION_HEADER_HEIGHT))
+            .mx(px(ROW_INSET_X))
+            .pl(px(4.0))
+            .pr(px(8.0))
+            .rounded(px(4.0))
+            .items_center()
+            .hover(|style| style.bg(cx.theme().list_hover))
+            .on_click(cx.listener(on_toggle))
+            .child(
+                div()
+                    .size(px(16.0))
+                    .mx(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
-                        div()
-                            .text_size(px(ROW_FONT_SIZE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Sidebar placeholder"),
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(14.0))
+                        .text_color(cx.theme().foreground),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
+                    .child(title),
+            )
+    }
+
+    fn render_sidebar_explorer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_path = self.workspace.active_pane().active_tab().path().to_path_buf();
+        let show_qa = self.workspace.explorer_show_quick_access();
+        let show_pc = self.workspace.explorer_show_this_pc();
+        let qa_expanded = self.workspace.explorer_quick_access_expanded();
+        let pc_expanded = self.workspace.explorer_this_pc_expanded();
+
+        if !show_qa && !show_pc {
+            return div()
+                .px(px(12.0))
+                .py(px(8.0))
+                .text_size(px(12.0))
+                .text_color(cx.theme().muted_foreground)
+                .child("No sections visible. Use the ... menu to show Quick Access or This PC.")
+                .into_any_element();
+        }
+
+        v_flex()
+            .w_full()
+            .pt(px(4.0))
+            .gap(px(12.0))
+            .when(show_qa, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .child(Self::render_sidebar_section_header(
+                            "section-quick-access",
+                            "Quick Access",
+                            qa_expanded,
+                            |this, _, _, cx| {
+                                this.workspace.toggle_explorer_quick_access_expanded();
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .when(qa_expanded, |section| {
+                            section.children(self.quick_access.iter().map(|item| {
+                                let path = item.path().to_path_buf();
+                                let is_active = active_path == path;
+                                let id = ElementId::Name(format!("qa-{}", item.name()).into());
+                                h_flex()
+                                    .id(id)
+                                    .h(px(ROW_HEIGHT))
+                                    .mx(px(ROW_INSET_X))
+                                    .pl(px(20.0))
+                                    .pr(px(8.0))
+                                    .gap(px(6.0))
+                                    .rounded(px(4.0))
+                                    .items_center()
+                                    .text_size(px(ROW_FONT_SIZE))
+                                    .when(is_active, |row| {
+                                        row.bg(cx.theme().sidebar_accent)
+                                            .text_color(cx.theme().sidebar_accent_foreground)
+                                    })
+                                    .when(!is_active, |row| {
+                                        row.hover(|style| style.bg(cx.theme().list_hover))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let pane = this.workspace.active_pane_id();
+                                        this.navigate_pane(pane, path.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::Folder)
+                                            .size(px(ROW_ICON_SIZE))
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .child(div().truncate().child(item.name().to_string()))
+                            }))
+                        }),
+                )
+            })
+            .when(show_pc, |this| {
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .child(Self::render_sidebar_section_header(
+                            "section-this-pc",
+                            "This PC",
+                            pc_expanded,
+                            |this, _, _, cx| {
+                                this.workspace.toggle_explorer_this_pc_expanded();
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .when(pc_expanded, |section| {
+                            section.children(self.drives.iter().map(|drive| {
+                                let root = drive.root().to_path_buf();
+                                let is_active = active_path == root;
+                                let id = ElementId::Name(
+                                    format!("drive-{}", root.to_string_lossy()).into(),
+                                );
+                                let subtitle = if drive.total_bytes() > 0 {
+                                    format!(
+                                        "{} free of {}",
+                                        format_bytes(drive.free_bytes()),
+                                        format_bytes(drive.total_bytes())
+                                    )
+                                } else {
+                                    "Removable / Unready".to_string()
+                                };
+
+                                v_flex()
+                                    .id(id)
+                                    .mx(px(ROW_INSET_X))
+                                    .pl(px(20.0))
+                                    .pr(px(8.0))
+                                    .py(px(3.0))
+                                    .gap(px(1.0))
+                                    .rounded(px(4.0))
+                                    .when(is_active, |row| {
+                                        row.bg(cx.theme().sidebar_accent)
+                                            .text_color(cx.theme().sidebar_accent_foreground)
+                                    })
+                                    .when(!is_active, |row| {
+                                        row.hover(|style| style.bg(cx.theme().list_hover))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let pane = this.workspace.active_pane_id();
+                                        this.navigate_pane(pane, root.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .text_size(px(ROW_FONT_SIZE))
+                                            .child(
+                                                Icon::new(IconName::HardDrive)
+                                                    .size(px(ROW_ICON_SIZE))
+                                                    .text_color(cx.theme().muted_foreground),
+                                            )
+                                            .child(div().truncate().child(drive.display_name())),
+                                    )
+                                    .child(
+                                        div()
+                                            .pl(px(22.0))
+                                            .text_size(px(11.0))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(subtitle),
+                                    )
+                            }))
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(Input::new(&self.search_input).xsmall().cleanable(true))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.filter_query.is_empty() {
+                        "Type to filter items in the active pane.".to_string()
+                    } else {
+                        format!("Filtering active pane by \"{}\"", self.filter_query)
+                    }),
+            )
+    }
+
+    fn render_sidebar_bookmarks(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(
+                div()
+                    .text_size(px(ROW_FONT_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Pinned Folders"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Custom pinned workspaces will appear here."),
+            )
+    }
+
+    fn render_sidebar_operations(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(
+                div()
+                    .text_size(px(ROW_FONT_SIZE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("No active transfers"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Copy, move, and delete jobs will appear here in Phase 2."),
+            )
+    }
+
+    fn render_sidebar_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .child(div().text_size(px(ROW_FONT_SIZE)).child("Show hidden files"))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Shortcut: Ctrl+H"),
+                            ),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Left sidebar layout and sections will be designed next."),
+                        Switch::new("setting-show-hidden")
+                            .checked(self.show_hidden)
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                this.set_show_hidden(*checked, cx);
+                            })),
                     ),
             )
     }
@@ -490,10 +832,10 @@ impl ExplorerShell {
                     .border_color(cx.theme().sidebar_border)
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child("Preview & Properties"),
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child("PREVIEW & PROPERTIES"),
                     )
                     .child(Self::render_toolbar_icon_button(
                         "right-panel-close",

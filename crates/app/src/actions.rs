@@ -9,6 +9,8 @@ gpui_kit::actions!(
         ToggleBottomPanel,
         ToggleSplitHorizontal,
         ToggleSplitVertical,
+        ToggleExplorerQuickAccess,
+        ToggleExplorerThisPc,
         NewTab,
         CloseTab,
         GoBack,
