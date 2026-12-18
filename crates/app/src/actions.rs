@@ -9,6 +9,7 @@ gpui_kit::actions!(
         TogglePathBar,
         ToggleStatusBar,
         ToggleBottomPanel,
+        ViewAsPictures,
         ViewAsLargeIcons,
         ViewAsIcons,
         ViewAsDetails,

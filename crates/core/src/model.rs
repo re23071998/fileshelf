@@ -352,6 +352,7 @@ impl QuickAccessItem {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ViewMode {
+    Pictures,
     LargeIcons,
     Icons,
     #[default]

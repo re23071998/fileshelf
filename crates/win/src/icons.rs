@@ -178,8 +178,8 @@ pub fn has_unique_icon(ext: Option<&str>) -> bool {
     )
 }
 
-/// Whether `ext` typically provides a rich Windows shell thumbnail (photos, videos, PDFs, etc.).
-pub fn supports_thumbnail(ext: Option<&str>) -> bool {
+/// Whether `ext` is an image format shown in Pictures view.
+pub fn is_image_ext(ext: Option<&str>) -> bool {
     matches!(
         ext,
         Some(
@@ -201,16 +201,45 @@ pub fn supports_thumbnail(ext: Option<&str>) -> bool {
                 | "tga"
                 | "exr"
                 | "hdr"
-                | "mp4"
+        )
+    )
+}
+
+/// Whether `ext` is a video format (gets a play icon overlay on thumbnails and appears in Pictures view).
+pub fn is_video_ext(ext: Option<&str>) -> bool {
+    matches!(
+        ext,
+        Some(
+            "mp4"
                 | "mkv"
                 | "webm"
                 | "mov"
                 | "avi"
                 | "wmv"
                 | "m4v"
-                | "pdf"
+                | "flv"
+                | "ts"
+                | "m2ts"
+                | "mpg"
+                | "mpeg"
+                | "3gp"
+                | "ogv"
         )
     )
+}
+
+/// Whether `ext` is displayed as a full-bleed tile in Pictures view (images and videos).
+pub fn is_picture_media(ext: Option<&str>) -> bool {
+    is_image_ext(ext) || is_video_ext(ext)
+}
+
+/// Whether `ext` typically provides a rich Windows shell thumbnail (photos, videos, PDFs, etc.).
+pub fn supports_thumbnail(ext: Option<&str>) -> bool {
+    is_picture_media(ext)
+        || matches!(
+            ext,
+            Some("pdf" | "docx" | "xlsx" | "pptx" | "ttf" | "otf")
+        )
 }
 
 #[derive(Debug)]

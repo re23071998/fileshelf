@@ -26,9 +26,13 @@ use crate::actions::{
     SortDescending, ToggleDotfiles, ToggleExplorerQuickAccess, ToggleExplorerThisPc,
     ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar,
     ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsTreeDetails,
+    ViewAsPictures, ViewAsTreeDetails,
 };
 use fe_win::ImageKind;
+use crate::photos::{
+    GAP as PHOTO_GAP, OTHER_W as PHOTO_OTHER_W, PhotoLayout, PhotoLineKind, PhotoSection,
+    TARGET_ROW_H as PHOTO_TARGET_H, UNIT as PHOTO_UNIT,
+};
 use crate::shell::{ExplorerShell, icon_cache_key, image_cache_key};
 
 // Compact-density UI metrics matched directly to D:\Code\rscode (compact_density() == true)
@@ -389,6 +393,14 @@ impl ExplorerShell {
                                                 Anchor::TopLeft,
                                                 move |menu, _, _| {
                                                     menu.action_context(focus.clone())
+                                                        .menu_element_with_check(
+                                                            active_view_mode == ViewMode::Pictures,
+                                                            Box::new(ViewAsPictures),
+                                                            view_item(
+                                                                IconName::LayoutDashboard,
+                                                                "as Pictures",
+                                                            ),
+                                                        )
                                                         .menu_element_with_check(
                                                             active_view_mode
                                                                 == ViewMode::LargeIcons,
@@ -1663,6 +1675,451 @@ impl ExplorerShell {
                             .text_color(cx.theme().muted_foreground)
                             .child("This folder is empty.")
                             .into_any_element()
+                    } else if view_mode == ViewMode::Pictures {
+                        let pad_x: f32 = 12.0;
+                        let width_cell = self.pane_widths.get(&pane_id).cloned();
+                        let pane_w = width_cell
+                            .as_ref()
+                            .map(|c| c.get())
+                            .unwrap_or(1024.0);
+                        let inner_w = (pane_w - pad_x * 2.0).max(200.0);
+
+                        let measure_canvas = width_cell.map(|cell| {
+                            canvas(
+                                move |bounds, window, _| {
+                                    let measured: f32 = bounds.size.width.into();
+                                    if measured > 0.0 && (measured - cell.get()).abs() > 1.0 {
+                                        cell.set(measured);
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                        });
+
+                        // Group display_rows into PhotoSections so GroupBy works in Pictures mode too.
+                        let mut sections: Vec<PhotoSection> = Vec::new();
+                        for row in display_rows {
+                            match row {
+                                DisplayRow::GroupHeader {
+                                    key,
+                                    label,
+                                    count,
+                                    collapsed,
+                                } => {
+                                    sections.push(PhotoSection {
+                                        header: Some((key, label, count, collapsed)),
+                                        items: Vec::new(),
+                                    });
+                                }
+                                DisplayRow::Entry { entry, .. } => {
+                                    if let Some(sec) = sections.last_mut() {
+                                        sec.items.push(entry);
+                                    } else {
+                                        sections.push(PhotoSection {
+                                            header: None,
+                                            items: vec![entry],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
+                        let aspects_ref = &self.photo_aspects;
+                        let layout = PhotoLayout::build(
+                            sections,
+                            inner_w,
+                            PHOTO_TARGET_H,
+                            |entry| aspects_ref.get(entry.path()).copied().unwrap_or(1.0),
+                        );
+
+                        let unit = px(PHOTO_UNIT);
+                        let total_units = layout.total_units;
+                        let selected_for_pics = selected_paths.clone();
+                        let mut list = uniform_list(
+                            ElementId::Name(format!("pictures-grid-{pane_key}").into()),
+                            total_units,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                let mut out = Vec::with_capacity(range.len());
+                                let mut drawn: Option<usize> = None;
+                                for u in range {
+                                    if u >= layout.total_units {
+                                        break;
+                                    }
+                                    let li = layout.line_at(u);
+                                    let line = &layout.lines[li];
+                                    if drawn == Some(li) {
+                                        out.push(div().w_full().h(unit).into_any_element());
+                                        continue;
+                                    }
+                                    drawn = Some(li);
+                                    let above = unit * (u - line.first) as f32;
+                                    let line_h = unit * line.units as f32;
+
+                                    let whole: AnyElement = match &line.kind {
+                                        PhotoLineKind::Header {
+                                            key,
+                                            label,
+                                            count,
+                                            collapsed,
+                                        } => {
+                                            let key_owned = key.clone();
+                                            h_flex()
+                                                .w_full()
+                                                .h(line_h)
+                                                .px(px(pad_x))
+                                                .pb(px(4.0))
+                                                .items_end()
+                                                .child(
+                                                    h_flex()
+                                                        .id(ElementId::Name(
+                                                            format!("pic-grp-{pane_key}-{key}")
+                                                                .into(),
+                                                        ))
+                                                        .h(px(ROW_HEIGHT))
+                                                        .w_full()
+                                                        .px(px(4.0))
+                                                        .gap(px(6.0))
+                                                        .rounded(px(4.0))
+                                                        .items_center()
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.toggle_group_collapsed(
+                                                                    pane_id, &key_owned, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Icon::new(if *collapsed {
+                                                                IconName::ChevronRight
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(px(14.0))
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(cx.theme().foreground)
+                                                                .child(label.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(format!("({count})")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .h(px(1.0))
+                                                                .ml(px(4.0))
+                                                                .bg(cx.theme().table_row_border),
+                                                        ),
+                                                )
+                                                .into_any_element()
+                                        }
+                                        PhotoLineKind::Pics { items, height } => {
+                                            let h = *height;
+                                            let mut row_el = div()
+                                                .relative()
+                                                .w_full()
+                                                .h(line_h)
+                                                .px(px(pad_x));
+                                            for (entry, x, w) in items {
+                                                let entry_path = entry.path().to_path_buf();
+                                                let is_video =
+                                                    fe_win::is_video_ext(entry.extension());
+                                                let is_selected =
+                                                    selected_for_pics.contains(entry.path());
+                                                let long = ((w.max(h) / 64.0).ceil().max(1.0)
+                                                    * 64.0)
+                                                    .clamp(128.0, 384.0)
+                                                    as u32;
+                                                let (cache_key, img_kind) =
+                                                    image_cache_key(entry, long, true);
+                                                let shell_icon =
+                                                    match this.icon_cache.get(&cache_key) {
+                                                        Some(cached) => cached.clone(),
+                                                        None => {
+                                                            this.icon_pool.request(
+                                                                cache_key,
+                                                                entry_path.clone(),
+                                                                long,
+                                                                img_kind,
+                                                            );
+                                                            None
+                                                        }
+                                                    };
+
+                                                let visual: AnyElement =
+                                                    if let Some(render_img) = shell_icon {
+                                                        img(render_img)
+                                                            .size_full()
+                                                            .object_fit(ObjectFit::Cover)
+                                                            .rounded(px(4.0))
+                                                            .into_any_element()
+                                                    } else {
+                                                        div()
+                                                            .size_full()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded(px(4.0))
+                                                            .bg(cx.theme().secondary.opacity(0.35))
+                                                            .child(
+                                                                Icon::new(IconName::File)
+                                                                    .size(px(32.0))
+                                                                    .text_color(
+                                                                        cx.theme()
+                                                                            .muted_foreground,
+                                                                    ),
+                                                            )
+                                                            .into_any_element()
+                                                    };
+
+                                                let tile = div()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "pic-{pane_key}-{}",
+                                                            entry.path().to_string_lossy()
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .absolute()
+                                                    .left(px(pad_x + *x))
+                                                    .top(px(PHOTO_GAP * 0.5))
+                                                    .w(px(*w))
+                                                    .h(px(h))
+                                                    .overflow_hidden()
+                                                    .rounded(px(4.0))
+                                                    .cursor_pointer()
+                                                    .child(visual)
+                                                    .when(is_video, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .absolute()
+                                                                .right(px(6.0))
+                                                                .bottom(px(6.0))
+                                                                .size(px(22.0))
+                                                                .rounded_full()
+                                                                .bg(gpui_kit::black().opacity(0.55))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(
+                                                                    Icon::new(IconName::Play)
+                                                                        .size(px(12.0))
+                                                                        .text_color(
+                                                                            gpui_kit::white(),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(is_selected, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .absolute()
+                                                                .inset_0()
+                                                                .rounded(px(4.0))
+                                                                .border_2()
+                                                                .border_color(cx.theme().primary)
+                                                                .bg(cx
+                                                                    .theme()
+                                                                    .table_active
+                                                                    .opacity(0.35)),
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this,
+                                                              event: &ClickEvent,
+                                                              window,
+                                                              cx| {
+                                                            if event.click_count() >= 2 {
+                                                                fe_win::open_path(&entry_path);
+                                                            } else {
+                                                                this.select_entry_with_modifiers(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    event.modifiers(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ));
+                                                row_el = row_el.child(tile);
+                                            }
+                                            row_el.into_any_element()
+                                        }
+                                        PhotoLineKind::Others { items } => {
+                                            let icon_px = 48u32;
+                                            let mut row_el = div()
+                                                .relative()
+                                                .w_full()
+                                                .h(line_h)
+                                                .px(px(pad_x));
+                                            for (entry, x) in items {
+                                                let entry_path = entry.path().to_path_buf();
+                                                let is_dir = entry.is_dir();
+                                                let is_selected =
+                                                    selected_for_pics.contains(entry.path());
+                                                let (cache_key, img_kind) =
+                                                    image_cache_key(entry, icon_px, true);
+                                                let shell_icon =
+                                                    match this.icon_cache.get(&cache_key) {
+                                                        Some(cached) => cached.clone(),
+                                                        None => {
+                                                            this.icon_pool.request(
+                                                                cache_key,
+                                                                entry_path.clone(),
+                                                                icon_px,
+                                                                img_kind,
+                                                            );
+                                                            None
+                                                        }
+                                                    };
+                                                let icon_el: AnyElement =
+                                                    if let Some(render_img) = shell_icon {
+                                                        img(render_img)
+                                                            .size(px(icon_px as f32))
+                                                            .object_fit(ObjectFit::Contain)
+                                                            .flex_shrink_0()
+                                                            .into_any_element()
+                                                    } else {
+                                                        let fallback = match entry.kind() {
+                                                            EntryKind::Directory => {
+                                                                IconName::Folder
+                                                            }
+                                                            EntryKind::Symlink => {
+                                                                IconName::ExternalLink
+                                                            }
+                                                            EntryKind::File => IconName::File,
+                                                        };
+                                                        Icon::new(fallback)
+                                                            .size(px(icon_px as f32))
+                                                            .text_color(if is_dir {
+                                                                cx.theme().foreground
+                                                            } else {
+                                                                cx.theme().muted_foreground
+                                                            })
+                                                            .into_any_element()
+                                                    };
+                                                let tile = v_flex()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "pic-other-{pane_key}-{}",
+                                                            entry.path().to_string_lossy()
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .absolute()
+                                                    .left(px(pad_x + *x))
+                                                    .top(px(2.0))
+                                                    .w(px(PHOTO_OTHER_W))
+                                                    .p(px(6.0))
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .rounded(px(6.0))
+                                                    .when(is_selected, |t| {
+                                                        t.bg(cx.theme().table_active)
+                                                    })
+                                                    .when(!is_selected, |t| {
+                                                        t.hover(|s| s.bg(cx.theme().table_hover))
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this,
+                                                              event: &ClickEvent,
+                                                              window,
+                                                              cx| {
+                                                            if event.click_count() >= 2 {
+                                                                if is_dir {
+                                                                    this.navigate_pane(
+                                                                        pane_id,
+                                                                        entry_path.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    fe_win::open_path(&entry_path);
+                                                                }
+                                                            } else {
+                                                                this.select_entry_with_modifiers(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    event.modifiers(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                    .child(icon_el)
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .h(px(30.0))
+                                                            .text_size(px(12.0))
+                                                            .line_height(px(15.0))
+                                                            .text_center()
+                                                            .overflow_hidden()
+                                                            .line_clamp(2)
+                                                            .text_color(if entry.is_hidden() {
+                                                                cx.theme().muted_foreground
+                                                            } else {
+                                                                cx.theme().foreground
+                                                            })
+                                                            .child(
+                                                                entry
+                                                                    .display_name(show_extensions)
+                                                                    .to_string(),
+                                                            ),
+                                                    );
+                                                row_el = row_el.child(tile);
+                                            }
+                                            row_el.into_any_element()
+                                        }
+                                    };
+
+                                    out.push(
+                                        div()
+                                            .w_full()
+                                            .h(unit)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .top(-above)
+                                                    .w_full()
+                                                    .child(whole),
+                                            )
+                                            .into_any_element(),
+                                    );
+                                }
+                                out
+                            }),
+                        )
+                        .size_full();
+                        if let Some(handle) = grid_scroll_handle {
+                            list = list.track_scroll(&handle);
+                        }
+
+                        div()
+                            .relative()
+                            .size_full()
+                            .children(measure_canvas)
+                            .child(list)
+                            .into_any_element()
                     } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
                         let is_large = view_mode == ViewMode::LargeIcons;
                         let tile_w_f32: f32 = if is_large { 136.0 } else { 96.0 };
@@ -1703,8 +2160,9 @@ impl ExplorerShell {
                             .inset_0()
                         });
 
-                        // Chunk each group's entries into virtualized rows of `cols` tiles so
-                        // Icons and Large Icons stay O(visible rows) even on 10k+ file folders.
+                        // Chunk each group's entries into virtualized rows of `cols` tiles,
+                        // sliced into 4px units so group headers take 36px instead of a full
+                        // tile row's height while staying O(visible rows) on 10k+ folders.
                         enum GridRow {
                             GroupHeader {
                                 key: String,
@@ -1714,8 +2172,28 @@ impl ExplorerShell {
                             },
                             Tiles(Vec<FileEntry>),
                         }
+                        struct GridLine {
+                            kind: GridRow,
+                            first: usize,
+                            units: usize,
+                        }
 
-                        let mut grid_rows: Vec<GridRow> = Vec::new();
+                        const GRID_UNIT: f32 = 4.0;
+                        let header_units: usize = 9; // 36px
+                        let tile_row_units: usize =
+                            (((icon_px as f32 + 54.0) / GRID_UNIT).ceil() as usize).max(16);
+
+                        let mut grid_lines: Vec<GridLine> = Vec::new();
+                        let mut total_units: usize = 0;
+                        let mut push_line = |kind: GridRow, units: usize| {
+                            grid_lines.push(GridLine {
+                                kind,
+                                first: total_units,
+                                units,
+                            });
+                            total_units += units;
+                        };
+
                         let mut current_chunk: Vec<FileEntry> = Vec::with_capacity(cols);
                         for row in display_rows {
                             match row {
@@ -1726,40 +2204,61 @@ impl ExplorerShell {
                                     collapsed,
                                 } => {
                                     if !current_chunk.is_empty() {
-                                        grid_rows.push(GridRow::Tiles(std::mem::take(
-                                            &mut current_chunk,
-                                        )));
+                                        push_line(
+                                            GridRow::Tiles(std::mem::take(&mut current_chunk)),
+                                            tile_row_units,
+                                        );
                                     }
-                                    grid_rows.push(GridRow::GroupHeader {
-                                        key,
-                                        label,
-                                        count,
-                                        collapsed,
-                                    });
+                                    push_line(
+                                        GridRow::GroupHeader {
+                                            key,
+                                            label,
+                                            count,
+                                            collapsed,
+                                        },
+                                        header_units,
+                                    );
                                 }
                                 DisplayRow::Entry { entry, .. } => {
                                     current_chunk.push(entry);
                                     if current_chunk.len() == cols {
-                                        grid_rows.push(GridRow::Tiles(std::mem::take(
-                                            &mut current_chunk,
-                                        )));
+                                        push_line(
+                                            GridRow::Tiles(std::mem::take(&mut current_chunk)),
+                                            tile_row_units,
+                                        );
                                     }
                                 }
                             }
                         }
                         if !current_chunk.is_empty() {
-                            grid_rows.push(GridRow::Tiles(current_chunk));
+                            push_line(GridRow::Tiles(current_chunk), tile_row_units);
                         }
 
-                        let row_h = px(icon_px as f32 + 40.0);
-                        let row_count = grid_rows.len();
+                        let unit = px(GRID_UNIT);
                         let selected_for_grid = selected_paths.clone();
                         let mut list = uniform_list(
                             ElementId::Name(format!("icon-grid-{pane_key}").into()),
-                            row_count,
+                            total_units,
                             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                                range
-                                    .map(|ix| match &grid_rows[ix] {
+                                let mut out = Vec::with_capacity(range.len());
+                                let mut drawn: Option<usize> = None;
+                                for u in range {
+                                    if u >= total_units {
+                                        break;
+                                    }
+                                    let li = grid_lines
+                                        .partition_point(|l| l.first + l.units <= u)
+                                        .min(grid_lines.len().saturating_sub(1));
+                                    let line = &grid_lines[li];
+                                    if drawn == Some(li) {
+                                        out.push(div().w_full().h(unit).into_any_element());
+                                        continue;
+                                    }
+                                    drawn = Some(li);
+                                    let above = unit * (u - line.first) as f32;
+                                    let line_h = unit * line.units as f32;
+
+                                    let whole: AnyElement = match &line.kind {
                                         GridRow::GroupHeader {
                                             key,
                                             label,
@@ -1769,9 +2268,9 @@ impl ExplorerShell {
                                             let key_owned = key.clone();
                                             h_flex()
                                                 .w_full()
-                                                .h(row_h)
+                                                .h(line_h)
                                                 .px(px(pad_x))
-                                                .pb(px(6.0))
+                                                .pb(px(4.0))
                                                 .items_end()
                                                 .child(
                                                     h_flex()
@@ -1833,7 +2332,7 @@ impl ExplorerShell {
                                         }
                                         GridRow::Tiles(entries) => h_flex()
                                             .w_full()
-                                            .h(row_h)
+                                            .h(line_h)
                                             .px(px(pad_x))
                                             .py(px(4.0))
                                             .gap(col_gap)
@@ -1858,13 +2357,80 @@ impl ExplorerShell {
                                                             None
                                                         }
                                                     };
+                                                let is_video =
+                                                    !is_dir && fe_win::is_video_ext(entry.extension());
+                                                let has_thumb =
+                                                    img_kind == ImageKind::Thumbnail && shell_icon.is_some();
+                                                let box_px = icon_px as f32;
                                                 let icon_el: AnyElement =
                                                     if let Some(render_img) = shell_icon {
-                                                        img(render_img)
-                                                            .size(px(icon_px as f32))
+                                                        let img_size = render_img.size(0);
+                                                        let iw = (img_size.width.0 as f32).max(1.0);
+                                                        let ih = (img_size.height.0 as f32).max(1.0);
+                                                        let (fw, fh) = if iw >= ih {
+                                                            (box_px, box_px * (ih / iw))
+                                                        } else {
+                                                            (box_px * (iw / ih), box_px)
+                                                        };
+                                                        let base_img = img(render_img)
+                                                            .w(px(fw))
+                                                            .h(px(fh))
                                                             .object_fit(ObjectFit::Contain)
                                                             .flex_shrink_0()
-                                                            .into_any_element()
+                                                            .when(has_thumb, |i| i.rounded(px(4.0)));
+                                                        if is_video && has_thumb {
+                                                            let mark = (box_px * 0.28).max(18.0);
+                                                            div()
+                                                                .relative()
+                                                                .size(px(box_px))
+                                                                .flex()
+                                                                .flex_shrink_0()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .overflow_hidden()
+                                                                .child(base_img)
+                                                                .child(
+                                                                    div()
+                                                                        .absolute()
+                                                                        .inset_0()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(
+                                                                            div()
+                                                                                .size(px(mark))
+                                                                                .rounded_full()
+                                                                                .bg(gpui_kit::black()
+                                                                                    .opacity(0.55))
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .child(
+                                                                                    Icon::new(
+                                                                                        IconName::Play,
+                                                                                    )
+                                                                                    .size(px(
+                                                                                        mark * 0.55,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        gpui_kit::white(
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                        ),
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            div()
+                                                                .size(px(box_px))
+                                                                .flex()
+                                                                .flex_shrink_0()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .overflow_hidden()
+                                                                .child(base_img)
+                                                                .into_any_element()
+                                                        }
                                                     } else {
                                                         let fallback = match entry.kind() {
                                                             EntryKind::Directory => {
@@ -1876,7 +2442,7 @@ impl ExplorerShell {
                                                             EntryKind::File => IconName::File,
                                                         };
                                                         Icon::new(fallback)
-                                                            .size(px(icon_px as f32))
+                                                            .size(px(box_px))
                                                             .text_color(if is_dir {
                                                                 cx.theme().foreground
                                                             } else {
@@ -1938,9 +2504,12 @@ impl ExplorerShell {
                                                     .child(
                                                         div()
                                                             .w_full()
+                                                            .h(px(30.0))
                                                             .text_size(px(12.0))
+                                                            .line_height(px(15.0))
                                                             .text_center()
-                                                            .truncate()
+                                                            .overflow_hidden()
+                                                            .line_clamp(2)
                                                             .text_color(if entry.is_hidden() {
                                                                 cx.theme().muted_foreground
                                                             } else {
@@ -1954,8 +2523,23 @@ impl ExplorerShell {
                                                     )
                                             }))
                                             .into_any_element(),
-                                    })
-                                    .collect()
+                                    };
+
+                                    out.push(
+                                        div()
+                                            .w_full()
+                                            .h(unit)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .top(-above)
+                                                    .w_full()
+                                                    .child(whole),
+                                            )
+                                            .into_any_element(),
+                                    );
+                                }
+                                out
                             }),
                         )
                         .size_full();

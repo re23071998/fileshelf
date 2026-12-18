@@ -33,7 +33,7 @@ use crate::actions::{
     ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles,
     TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical,
     ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsTreeDetails,
+    ViewAsPictures, ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +64,7 @@ pub struct ExplorerShell {
     pub(crate) icon_pool: IconPool,
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) icon_lru: ThumbLru,
+    pub(crate) photo_aspects: HashMap<PathBuf, f32>,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) grid_scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) col_scroll_handles: HashMap<(PaneId, usize), UniformListScrollHandle>,
@@ -201,6 +202,18 @@ impl ExplorerShell {
                         let results = shell.icon_pool.drain_results();
                         if !results.is_empty() {
                             for item in results {
+                                if let (Some(bgra), Some(rest)) =
+                                    (item.image.as_ref(), item.key.strip_prefix("thumb:"))
+                                {
+                                    if let Some(at) = rest.rfind('@') {
+                                        if bgra.width > 0 && bgra.height > 0 {
+                                            let aspect = bgra.width as f32 / bgra.height as f32;
+                                            shell
+                                                .photo_aspects
+                                                .insert(PathBuf::from(&rest[..at]), aspect);
+                                        }
+                                    }
+                                }
                                 let byte_len = item
                                     .image
                                     .as_ref()
@@ -270,6 +283,7 @@ impl ExplorerShell {
             icon_pool,
             icon_cache: HashMap::new(),
             icon_lru: ThumbLru::new(DEFAULT_BUDGET_BYTES),
+            photo_aspects: HashMap::new(),
             scroll_handles,
             grid_scroll_handles,
             col_scroll_handles: HashMap::new(),
@@ -1259,6 +1273,9 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &TogglePathBar, _, cx| {
                 this.workspace.toggle_path_bar();
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ViewAsPictures, window, cx| {
+                this.set_view_mode(ViewMode::Pictures, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ViewAsLargeIcons, window, cx| {
                 this.set_view_mode(ViewMode::LargeIcons, window, cx);
