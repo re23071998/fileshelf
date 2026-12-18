@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::{SortField, SortOrder};
@@ -20,11 +21,175 @@ pub enum BottomTab {
     Terminal,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
-pub enum PaneId {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct PaneId(pub u64);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SplitDirection {
+    /// Side-by-side columns (VS Code `Orientation.HORIZONTAL`).
     #[default]
-    Primary,
-    Secondary,
+    Horizontal,
+    /// Stacked top-to-bottom rows (VS Code `Orientation.VERTICAL`).
+    Vertical,
+}
+
+/// Orthogonal split tree modeled after rscode's `EditorGrid` / VS Code `gridview.ts`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SplitNode {
+    Leaf(PaneId),
+    Branch {
+        id: u64,
+        orientation: SplitDirection,
+        children: Vec<SplitNode>,
+    },
+}
+
+impl SplitNode {
+    pub fn collect_panes(&self, out: &mut Vec<PaneId>) {
+        match self {
+            SplitNode::Leaf(id) => out.push(*id),
+            SplitNode::Branch { children, .. } => {
+                for child in children {
+                    child.collect_panes(out);
+                }
+            }
+        }
+    }
+
+    pub fn collect_branch_ids(&self, out: &mut Vec<u64>) {
+        if let SplitNode::Branch { id, children, .. } = self {
+            out.push(*id);
+            for child in children {
+                child.collect_branch_ids(out);
+            }
+        }
+    }
+
+    fn contains(&self, target: PaneId) -> bool {
+        match self {
+            SplitNode::Leaf(id) => *id == target,
+            SplitNode::Branch { children, .. } => children.iter().any(|c| c.contains(target)),
+        }
+    }
+
+    /// Split `reference` along `direction` by inserting `new_pane` right after it:
+    /// - If the parent branch already matches `direction`, insert as a sibling right after `reference`.
+    /// - Otherwise replace `reference` with a new orthogonal branch `[reference, new_pane]`.
+    fn split_leaf(
+        &mut self,
+        reference: PaneId,
+        direction: SplitDirection,
+        new_pane: PaneId,
+        alloc_branch_id: &mut impl FnMut() -> u64,
+    ) -> bool {
+        match self {
+            SplitNode::Leaf(id) if *id == reference => {
+                let branch_id = alloc_branch_id();
+                *self = SplitNode::Branch {
+                    id: branch_id,
+                    orientation: direction,
+                    children: vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)],
+                };
+                true
+            }
+            SplitNode::Leaf(_) => false,
+            SplitNode::Branch {
+                orientation,
+                children,
+                ..
+            } => {
+                if let Some(pos) = children
+                    .iter()
+                    .position(|c| matches!(c, SplitNode::Leaf(id) if *id == reference))
+                {
+                    if *orientation == direction {
+                        children.insert(pos + 1, SplitNode::Leaf(new_pane));
+                    } else {
+                        let branch_id = alloc_branch_id();
+                        children[pos] = SplitNode::Branch {
+                            id: branch_id,
+                            orientation: direction,
+                            children: vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)],
+                        };
+                    }
+                    return true;
+                }
+                for child in children.iter_mut() {
+                    if child.split_leaf(reference, direction, new_pane, alloc_branch_id) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Remove `target` from the tree and fold any 1-child branches (and splice same-orientation
+    /// nested branches) to preserve strict orthogonality, matching `EditorGrid::remove_group`.
+    fn remove_leaf(&mut self, target: PaneId) -> bool {
+        let SplitNode::Branch {
+            orientation,
+            children,
+            ..
+        } = self
+        else {
+            return false;
+        };
+
+        let removed = if let Some(pos) = children
+            .iter()
+            .position(|c| matches!(c, SplitNode::Leaf(id) if *id == target))
+        {
+            children.remove(pos);
+            true
+        } else {
+            let mut found = false;
+            for child in children.iter_mut() {
+                if child.remove_leaf(target) {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+
+        if !removed {
+            return false;
+        }
+
+        // Splice any child branch that ended up with the same orientation as this branch.
+        let parent_orientation = *orientation;
+        let mut i = 0;
+        while i < children.len() {
+            let same_orientation = matches!(
+                &children[i],
+                SplitNode::Branch { orientation: child_ori, .. } if *child_ori == parent_orientation
+            );
+            if same_orientation {
+                if let SplitNode::Branch {
+                    children: grand_children,
+                    ..
+                } = children.remove(i)
+                {
+                    let count = grand_children.len();
+                    for (offset, gc) in grand_children.into_iter().enumerate() {
+                        children.insert(i + offset, gc);
+                    }
+                    i += count;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+
+        // Fold single-child branch into its parent.
+        if children.len() == 1 {
+            let only = children.pop().unwrap();
+            *self = only;
+        }
+
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -211,10 +376,14 @@ impl PaneState {
 #[derive(Clone, Debug)]
 pub struct WorkspaceState {
     next_tab_id: u64,
-    primary_pane: PaneState,
-    secondary_pane: Option<PaneState>,
+    next_pane_id: u64,
+    next_branch_id: u64,
+    root: SplitNode,
+    panes: HashMap<PaneId, PaneState>,
     active_pane: PaneId,
     sidebar_visible: bool,
+    right_panel_visible: bool,
+    status_bar_visible: bool,
     bottom_panel_visible: bool,
     activity: ActivitySection,
     bottom_tab: BottomTab,
@@ -222,13 +391,21 @@ pub struct WorkspaceState {
 
 impl WorkspaceState {
     pub fn new(initial_path: PathBuf) -> Self {
+        let initial_pane_id = PaneId(1);
         let initial_tab = PaneTab::new(1, initial_path);
+        let mut panes = HashMap::new();
+        panes.insert(initial_pane_id, PaneState::new(initial_pane_id, initial_tab));
+
         Self {
             next_tab_id: 2,
-            primary_pane: PaneState::new(PaneId::Primary, initial_tab),
-            secondary_pane: None,
-            active_pane: PaneId::Primary,
+            next_pane_id: 2,
+            next_branch_id: 1,
+            root: SplitNode::Leaf(initial_pane_id),
+            panes,
+            active_pane: initial_pane_id,
             sidebar_visible: true,
+            right_panel_visible: false,
+            status_bar_visible: true,
             bottom_panel_visible: false,
             activity: ActivitySection::Explorer,
             bottom_tab: BottomTab::Operations,
@@ -241,12 +418,34 @@ impl WorkspaceState {
         id
     }
 
-    pub fn primary_pane(&self) -> &PaneState {
-        &self.primary_pane
+    fn alloc_pane_id(&mut self) -> PaneId {
+        let id = PaneId(self.next_pane_id);
+        self.next_pane_id += 1;
+        id
     }
 
-    pub fn secondary_pane(&self) -> Option<&PaneState> {
-        self.secondary_pane.as_ref()
+    pub fn split_root(&self) -> &SplitNode {
+        &self.root
+    }
+
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        let mut out = Vec::with_capacity(self.panes.len());
+        self.root.collect_panes(&mut out);
+        out
+    }
+
+    pub fn branch_ids(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        self.root.collect_branch_ids(&mut out);
+        out
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.panes.len() > 1
     }
 
     pub fn active_pane_id(&self) -> PaneId {
@@ -254,67 +453,103 @@ impl WorkspaceState {
     }
 
     pub fn set_active_pane(&mut self, pane: PaneId) {
-        if pane == PaneId::Secondary && self.secondary_pane.is_none() {
-            return;
+        if self.panes.contains_key(&pane) {
+            self.active_pane = pane;
         }
-        self.active_pane = pane;
     }
 
     pub fn pane(&self, pane: PaneId) -> Option<&PaneState> {
-        match pane {
-            PaneId::Primary => Some(&self.primary_pane),
-            PaneId::Secondary => self.secondary_pane.as_ref(),
-        }
+        self.panes.get(&pane)
     }
 
     pub fn pane_mut(&mut self, pane: PaneId) -> Option<&mut PaneState> {
-        match pane {
-            PaneId::Primary => Some(&mut self.primary_pane),
-            PaneId::Secondary => self.secondary_pane.as_mut(),
-        }
+        self.panes.get_mut(&pane)
     }
 
     pub fn active_pane(&self) -> &PaneState {
-        match self.active_pane {
-            PaneId::Primary => &self.primary_pane,
-            PaneId::Secondary => self.secondary_pane.as_ref().unwrap_or(&self.primary_pane),
-        }
+        self.panes
+            .get(&self.active_pane)
+            .expect("active pane always exists")
     }
 
     pub fn active_pane_mut(&mut self) -> &mut PaneState {
-        match self.active_pane {
-            PaneId::Primary => &mut self.primary_pane,
-            PaneId::Secondary => self
-                .secondary_pane
-                .as_mut()
-                .unwrap_or(&mut self.primary_pane),
-        }
+        self.panes
+            .get_mut(&self.active_pane)
+            .expect("active pane always exists")
     }
 
     pub fn open_new_tab(&mut self, pane: PaneId, path: PathBuf) {
         let id = self.alloc_tab_id();
-        if let Some(target) = self.pane_mut(pane) {
+        if let Some(target) = self.panes.get_mut(&pane) {
             target.open_tab(PaneTab::new(id, path));
             self.active_pane = pane;
         }
     }
 
-    pub fn is_split(&self) -> bool {
-        self.secondary_pane.is_some()
+    /// Split `reference` pane in `direction`, opening a new pane at the same path and focusing it.
+    pub fn split_pane(&mut self, reference: PaneId, direction: SplitDirection) -> Option<PaneId> {
+        let path = self.panes.get(&reference)?.active_tab().path().to_path_buf();
+        if !self.root.contains(reference) {
+            return None;
+        }
+        let new_pane = self.alloc_pane_id();
+        let tab_id = self.alloc_tab_id();
+        let mut next_branch = self.next_branch_id;
+        let inserted = self.root.split_leaf(reference, direction, new_pane, &mut || {
+            let id = next_branch;
+            next_branch += 1;
+            id
+        });
+        if !inserted {
+            return None;
+        }
+        self.next_branch_id = next_branch;
+        self.panes
+            .insert(new_pane, PaneState::new(new_pane, PaneTab::new(tab_id, path)));
+        self.active_pane = new_pane;
+        Some(new_pane)
     }
 
-    pub fn toggle_split(&mut self) {
-        if self.secondary_pane.is_some() {
-            self.secondary_pane = None;
-            self.active_pane = PaneId::Primary;
+    /// Remove `pane_id` from the split tree (if more than one pane exists) and focus a neighbor.
+    pub fn close_pane(&mut self, pane_id: PaneId) -> bool {
+        if self.panes.len() <= 1 || !self.panes.contains_key(&pane_id) {
+            return false;
+        }
+        let order_before = self.pane_ids();
+        let old_pos = order_before
+            .iter()
+            .position(|&id| id == pane_id)
+            .unwrap_or(0);
+
+        if !self.root.remove_leaf(pane_id) {
+            return false;
+        }
+        self.panes.remove(&pane_id);
+
+        if self.active_pane == pane_id {
+            let remaining = self.pane_ids();
+            let next_ix = old_pos.saturating_sub(1).min(remaining.len() - 1);
+            self.active_pane = remaining[next_ix];
+        }
+        true
+    }
+
+    /// Close a tab in `pane_id`. If it is the last tab of a split pane, closes the pane instead
+    /// (matching VS Code / rscode behavior). Returns `(tab_closed, pane_closed)`.
+    pub fn close_tab_or_pane(&mut self, pane_id: PaneId, tab_index: usize) -> (bool, bool) {
+        let tab_count = self.panes.get(&pane_id).map(|p| p.tabs().len()).unwrap_or(0);
+        if tab_count > 1 {
+            let closed = self
+                .panes
+                .get_mut(&pane_id)
+                .map(|p| p.close_tab(tab_index))
+                .unwrap_or(false);
+            (closed, false)
+        } else if self.panes.len() > 1 {
+            let closed_pane = self.close_pane(pane_id);
+            (false, closed_pane)
         } else {
-            let current_path = self.primary_pane.active_tab().path().to_path_buf();
-            let id = self.alloc_tab_id();
-            self.secondary_pane = Some(PaneState::new(
-                PaneId::Secondary,
-                PaneTab::new(id, current_path),
-            ));
-            self.active_pane = PaneId::Secondary;
+            (false, false)
         }
     }
 
@@ -324,6 +559,22 @@ impl WorkspaceState {
 
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
+    }
+
+    pub fn right_panel_visible(&self) -> bool {
+        self.right_panel_visible
+    }
+
+    pub fn toggle_right_panel(&mut self) {
+        self.right_panel_visible = !self.right_panel_visible;
+    }
+
+    pub fn status_bar_visible(&self) -> bool {
+        self.status_bar_visible
+    }
+
+    pub fn toggle_status_bar(&mut self) {
+        self.status_bar_visible = !self.status_bar_visible;
     }
 
     pub fn bottom_panel_visible(&self) -> bool {
@@ -380,17 +631,56 @@ mod tests {
     }
 
     #[test]
-    fn workspace_split_and_activity_toggle() {
+    fn recursive_orthogonal_splits_and_folding() {
         let mut ws = WorkspaceState::new(PathBuf::from(r"C:\"));
+        let p1 = ws.active_pane_id();
         assert!(!ws.is_split());
-        ws.toggle_split();
-        assert!(ws.is_split());
-        assert_eq!(ws.active_pane_id(), PaneId::Secondary);
 
-        ws.select_activity(ActivitySection::Explorer);
-        assert!(!ws.sidebar_visible());
-        ws.select_activity(ActivitySection::Search);
-        assert!(ws.sidebar_visible());
-        assert_eq!(ws.activity(), ActivitySection::Search);
+        // Split horizontally -> [p1, p2]
+        let p2 = ws.split_pane(p1, SplitDirection::Horizontal).unwrap();
+        assert_eq!(ws.pane_ids(), vec![p1, p2]);
+        assert_eq!(ws.active_pane_id(), p2);
+
+        // Split horizontally again -> [p1, p2, p3] in same horizontal branch
+        let p3 = ws.split_pane(p2, SplitDirection::Horizontal).unwrap();
+        assert_eq!(ws.pane_ids(), vec![p1, p2, p3]);
+        match ws.split_root() {
+            SplitNode::Branch {
+                orientation: SplitDirection::Horizontal,
+                children,
+                ..
+            } => assert_eq!(children.len(), 3),
+            other => panic!("expected 3-child horizontal root, got {other:?}"),
+        }
+
+        // Split p2 vertically -> nested orthogonal branch [p2, p4] inside root
+        let p4 = ws.split_pane(p2, SplitDirection::Vertical).unwrap();
+        assert_eq!(ws.pane_ids(), vec![p1, p2, p4, p3]);
+        assert_eq!(ws.pane_count(), 4);
+
+        // Closing p4 folds the vertical branch back to Leaf(p2)
+        assert!(ws.close_pane(p4));
+        assert_eq!(ws.pane_ids(), vec![p1, p2, p3]);
+
+        // Closing p2 and p3 folds root back to Leaf(p1)
+        assert!(ws.close_pane(p2));
+        assert!(ws.close_pane(p3));
+        assert_eq!(ws.pane_ids(), vec![p1]);
+        assert_eq!(ws.split_root(), &SplitNode::Leaf(p1));
+
+        // Cannot close the last remaining pane
+        assert!(!ws.close_pane(p1));
+    }
+
+    #[test]
+    fn closing_last_tab_in_split_pane_closes_pane() {
+        let mut ws = WorkspaceState::new(PathBuf::from(r"C:\"));
+        let p1 = ws.active_pane_id();
+        let p2 = ws.split_pane(p1, SplitDirection::Horizontal).unwrap();
+        let (tab_closed, pane_closed) = ws.close_tab_or_pane(p2, 0);
+        assert!(!tab_closed);
+        assert!(pane_closed);
+        assert_eq!(ws.pane_count(), 1);
+        assert_eq!(ws.active_pane_id(), p1);
     }
 }

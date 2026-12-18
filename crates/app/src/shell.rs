@@ -1,12 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, BottomTab, DriveInfo, FileEntry, PaneId, QuickAccessItem, SortField,
-    WorkspaceState, sort_entries,
+    ActivitySection, DriveInfo, FileEntry, PaneId, QuickAccessItem, SortField, SplitDirection,
+    SplitNode, WorkspaceState, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool};
 use gpui_kit::component::{
@@ -17,11 +17,13 @@ use gpui_kit::component::{
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{
-    CloseTab, FocusAddressBar, GoBack, GoForward, GoUp, NewTab, OpenCommandPalette, Refresh,
-    ToggleBottomPanel, ToggleHiddenFiles, ToggleSidebar, ToggleSplitPane,
+    CloseTab, FocusSearch, GoBack, GoForward, GoUp, NewTab, OpenCommandPalette, Refresh,
+    ToggleBottomPanel, ToggleHiddenFiles, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal,
+    ToggleSplitVertical, ToggleStatusBar,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,7 @@ pub(crate) struct PaneListing {
 pub struct ExplorerShell {
     pub(crate) workspace: WorkspaceState,
     pub(crate) drives: Vec<DriveInfo>,
+    #[allow(dead_code)]
     pub(crate) quick_access: Vec<QuickAccessItem>,
     pub(crate) listings: HashMap<PaneId, PaneListing>,
     pub(crate) icon_pool: IconPool,
@@ -47,12 +50,11 @@ pub struct ExplorerShell {
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) show_hidden: bool,
     pub(crate) filter_query: String,
+    pub(crate) search_editing: bool,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) address_input: Entity<InputState>,
     pub(crate) search_input: Entity<InputState>,
-    pub(crate) sidebar_split: Entity<ResizableState>,
-    pub(crate) pane_split: Entity<ResizableState>,
-    pub(crate) vertical_split: Entity<ResizableState>,
+    pub(crate) shell_split: Entity<ResizableState>,
+    pub(crate) branch_splits: HashMap<u64, Entity<ResizableState>>,
     wake_tx: channel::Sender<WakeEvent>,
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
@@ -82,7 +84,8 @@ pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
 impl ExplorerShell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start_dir = fe_win::default_start_dir();
-        let workspace = WorkspaceState::new(start_dir.clone());
+        let workspace = WorkspaceState::new(start_dir);
+        let initial_pane = workspace.active_pane_id();
         let drives = fe_win::list_drives();
         let quick_access = fe_win::quick_access_items();
         let focus_handle = cx.focus_handle();
@@ -93,40 +96,42 @@ impl ExplorerShell {
             let _ = icon_wake_tx.try_send(WakeEvent::IconsReady);
         });
 
-        let address_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Enter a Windows path (e.g. C:\\Users)")
-                .default_value(start_dir.to_string_lossy().to_string())
-        });
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter files in current folder...")
-        });
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search files or path..."));
 
-        let sidebar_split = cx.new(|_| ResizableState::default());
-        let pane_split = cx.new(|_| ResizableState::default());
-        let vertical_split = cx.new(|_| ResizableState::default());
+        let shell_split = cx.new(|_| ResizableState::default());
 
-        let address_sub =
-            cx.subscribe_in(&address_input, window, |this, state, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+        let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.filter_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
                     let raw = state.read(cx).value().trim().to_string();
                     if !raw.is_empty() {
                         let target = PathBuf::from(&raw);
                         if target.is_dir() {
                             let pane = this.workspace.active_pane_id();
                             this.navigate_pane(pane, target, window, cx);
+                            this.filter_query.clear();
+                            state.update(cx, |input, cx| {
+                                input.set_value(String::new(), window, cx);
+                            });
+                            this.search_editing = false;
                             window.focus(&this.focus_handle, cx);
-                        } else {
-                            window.push_notification(format!("Folder not found: {raw}"), cx);
+                            return;
                         }
                     }
+                    this.search_editing = false;
+                    window.focus(&this.focus_handle, cx);
+                    cx.notify();
                 }
-            });
-
-        let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.filter_query = state.read(cx).value().to_string();
-                cx.notify();
+                InputEvent::Blur => {
+                    this.search_editing = false;
+                    cx.notify();
+                }
+                InputEvent::Focus => {}
             }
         });
 
@@ -149,7 +154,9 @@ impl ExplorerShell {
                         }
                     }
                     WakeEvent::DirChanged(pane_id) => {
-                        shell.reload_pane(pane_id, cx);
+                        if shell.workspace.pane(pane_id).is_some() {
+                            shell.reload_pane(pane_id, cx);
+                        }
                     }
                 });
                 if ok.is_err() {
@@ -159,8 +166,7 @@ impl ExplorerShell {
         });
 
         let mut scroll_handles = HashMap::new();
-        scroll_handles.insert(PaneId::Primary, UniformListScrollHandle::new());
-        scroll_handles.insert(PaneId::Secondary, UniformListScrollHandle::new());
+        scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
 
         let mut shell = Self {
             workspace,
@@ -172,34 +178,39 @@ impl ExplorerShell {
             scroll_handles,
             show_hidden: false,
             filter_query: String::new(),
+            search_editing: false,
             focus_handle,
-            address_input,
             search_input,
-            sidebar_split,
-            pane_split,
-            vertical_split,
+            shell_split,
+            branch_splits: HashMap::new(),
             wake_tx,
             watches: HashMap::new(),
             _wake_task: wake_task,
             _load_tasks: HashMap::new(),
-            _subscriptions: vec![address_sub, search_sub],
+            _subscriptions: vec![search_sub],
         };
 
-        shell.reload_pane_and_watch(PaneId::Primary, cx);
+        shell.reload_pane_and_watch(initial_pane, cx);
         shell
     }
 
-    pub(crate) fn sync_address_bar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let path_str = self
-            .workspace
-            .active_pane()
-            .active_tab()
-            .path()
-            .to_string_lossy()
-            .to_string();
-        self.address_input.update(cx, |input, cx| {
-            input.set_value(path_str, window, cx);
+    fn sync_branch_states(&mut self, reset_all: bool, cx: &mut Context<Self>) {
+        let active_branches: HashSet<u64> = self.workspace.branch_ids().into_iter().collect();
+        self.branch_splits.retain(|id, _| active_branches.contains(id));
+        for branch_id in active_branches {
+            if reset_all || !self.branch_splits.contains_key(&branch_id) {
+                self.branch_splits
+                    .insert(branch_id, cx.new(|_| ResizableState::default()));
+            }
+        }
+    }
+
+    pub(crate) fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_editing = true;
+        self.search_input.update(cx, |input, cx| {
+            input.focus(window, cx);
         });
+        cx.notify();
     }
 
     fn install_watch(&mut self, pane_id: PaneId) {
@@ -244,6 +255,9 @@ impl ExplorerShell {
                 .await;
 
             let _ = this.update(cx, |shell, cx| {
+                if shell.workspace.pane(pane_id).is_none() {
+                    return;
+                }
                 let listing = shell.listings.entry(pane_id).or_default();
                 listing.loading = false;
                 match result {
@@ -264,9 +278,8 @@ impl ExplorerShell {
     }
 
     pub(crate) fn reload_all_panes(&mut self, cx: &mut Context<Self>) {
-        self.reload_pane_and_watch(PaneId::Primary, cx);
-        if self.workspace.is_split() {
-            self.reload_pane_and_watch(PaneId::Secondary, cx);
+        for pane_id in self.workspace.pane_ids() {
+            self.reload_pane_and_watch(pane_id, cx);
         }
     }
 
@@ -274,7 +287,7 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         target: PathBuf,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.workspace.set_active_pane(pane_id);
@@ -284,20 +297,18 @@ impl ExplorerShell {
             .map(|pane| pane.active_tab_mut().navigate(target))
             .unwrap_or(false);
         if changed {
-            self.sync_address_bar(window, cx);
             self.reload_pane_and_watch(pane_id, cx);
         }
     }
 
-    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_back(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
         if self.workspace.active_pane_mut().active_tab_mut().go_back() {
-            self.sync_address_bar(window, cx);
             self.reload_pane_and_watch(pane_id, cx);
         }
     }
 
-    pub(crate) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_forward(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
         if self
             .workspace
@@ -305,15 +316,13 @@ impl ExplorerShell {
             .active_tab_mut()
             .go_forward()
         {
-            self.sync_address_bar(window, cx);
             self.reload_pane_and_watch(pane_id, cx);
         }
     }
 
-    pub(crate) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_up(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
         if self.workspace.active_pane_mut().active_tab_mut().go_up() {
-            self.sync_address_bar(window, cx);
             self.reload_pane_and_watch(pane_id, cx);
         }
     }
@@ -322,7 +331,7 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         index: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.workspace.set_active_pane(pane_id);
@@ -331,7 +340,6 @@ impl ExplorerShell {
             .pane_mut(pane_id)
             .map(|pane| pane.select_tab(index))
             .unwrap_or(false);
-        self.sync_address_bar(window, cx);
         if changed {
             self.reload_pane_and_watch(pane_id, cx);
         } else {
@@ -342,7 +350,7 @@ impl ExplorerShell {
     pub(crate) fn open_new_tab_in(
         &mut self,
         pane_id: PaneId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = self
@@ -351,7 +359,6 @@ impl ExplorerShell {
             .map(|pane| pane.active_tab().path().to_path_buf())
             .unwrap_or_else(fe_win::default_start_dir);
         self.workspace.open_new_tab(pane_id, path);
-        self.sync_address_bar(window, cx);
         self.reload_pane_and_watch(pane_id, cx);
     }
 
@@ -359,30 +366,34 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         index: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed = self
-            .workspace
-            .pane_mut(pane_id)
-            .map(|pane| pane.close_tab(index))
-            .unwrap_or(false);
-        if closed {
-            self.sync_address_bar(window, cx);
+        let (tab_closed, pane_closed) = self.workspace.close_tab_or_pane(pane_id, index);
+        if pane_closed {
+            self.watches.remove(&pane_id);
+            self.listings.remove(&pane_id);
+            self.scroll_handles.remove(&pane_id);
+            self._load_tasks.remove(&pane_id);
+            self.sync_branch_states(true, cx);
+            cx.notify();
+        } else if tab_closed {
             self.reload_pane_and_watch(pane_id, cx);
         }
     }
 
-    pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace.toggle_split();
-        self.sync_address_bar(window, cx);
-        if self.workspace.is_split() {
-            self.reload_pane_and_watch(PaneId::Secondary, cx);
-        } else {
-            self.watches.remove(&PaneId::Secondary);
-            self.listings.remove(&PaneId::Secondary);
-            self._load_tasks.remove(&PaneId::Secondary);
-            cx.notify();
+    pub(crate) fn split_pane(
+        &mut self,
+        reference: PaneId,
+        direction: SplitDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(new_pane) = self.workspace.split_pane(reference, direction) {
+            self.scroll_handles
+                .insert(new_pane, UniformListScrollHandle::new());
+            // Reset branch resizable states so new siblings distribute space evenly like VS Code.
+            self.sync_branch_states(true, cx);
+            self.reload_pane_and_watch(new_pane, cx);
         }
     }
 
@@ -402,27 +413,18 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         path: PathBuf,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane_changed = self.workspace.active_pane_id() != pane_id;
         self.workspace.set_active_pane(pane_id);
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             pane.active_tab_mut().set_selected_path(Some(path));
-        }
-        if pane_changed {
-            self.sync_address_bar(window, cx);
         }
         cx.notify();
     }
 
     pub(crate) fn select_activity(&mut self, section: ActivitySection, cx: &mut Context<Self>) {
         self.workspace.select_activity(section);
-        cx.notify();
-    }
-
-    pub(crate) fn set_bottom_tab(&mut self, tab: BottomTab, cx: &mut Context<Self>) {
-        self.workspace.set_bottom_tab(tab);
         cx.notify();
     }
 
@@ -453,11 +455,11 @@ impl ExplorerShell {
         let shell = cx.entity().clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let shell_sidebar = shell.clone();
-            let shell_split = shell.clone();
-            let shell_panel = shell.clone();
-            let shell_tab = shell.clone();
+            let shell_right = shell.clone();
+            let shell_status = shell.clone();
+            let shell_split_h = shell.clone();
+            let shell_split_v = shell.clone();
             let shell_hidden = shell.clone();
-            let shell_refresh = shell.clone();
 
             dialog
                 .title("Command Palette")
@@ -478,7 +480,7 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(IconName::PanelLeft)
-                                .label("View: Toggle Primary Sidebar (Ctrl+B)")
+                                .label("View: Toggle Left Sidebar (Ctrl+B)")
                                 .on_click(move |_, _, cx| {
                                     shell_sidebar.update(cx, |this, cx| {
                                         this.workspace.toggle_sidebar();
@@ -487,43 +489,58 @@ impl ExplorerShell {
                                 }),
                         ))
                         .child(DialogClose::new().child(
-                            Button::new("cmd-toggle-split")
+                            Button::new("cmd-toggle-right")
                                 .ghost()
                                 .w_full()
                                 .justify_start()
-                                .icon(IconName::LayoutDashboard)
-                                .label("View: Toggle Split Pane (Ctrl+\\)")
-                                .on_click(move |_, window, cx| {
-                                    shell_split.update(cx, |this, cx| {
-                                        this.toggle_split(window, cx);
-                                    });
-                                }),
-                        ))
-                        .child(DialogClose::new().child(
-                            Button::new("cmd-toggle-panel")
-                                .ghost()
-                                .w_full()
-                                .justify_start()
-                                .icon(IconName::PanelBottom)
-                                .label("View: Toggle Bottom Panel (Ctrl+J)")
+                                .icon(IconName::PanelRight)
+                                .label("View: Toggle Right Preview Panel (Ctrl+Alt+B)")
                                 .on_click(move |_, _, cx| {
-                                    shell_panel.update(cx, |this, cx| {
-                                        this.workspace.toggle_bottom_panel();
+                                    shell_right.update(cx, |this, cx| {
+                                        this.workspace.toggle_right_panel();
                                         cx.notify();
                                     });
                                 }),
                         ))
                         .child(DialogClose::new().child(
-                            Button::new("cmd-new-tab")
+                            Button::new("cmd-toggle-status")
                                 .ghost()
                                 .w_full()
                                 .justify_start()
-                                .icon(IconName::Plus)
-                                .label("Tabs: New Tab in Active Pane (Ctrl+T)")
-                                .on_click(move |_, window, cx| {
-                                    shell_tab.update(cx, |this, cx| {
-                                        let pane = this.workspace.active_pane_id();
-                                        this.open_new_tab_in(pane, window, cx);
+                                .icon(IconName::PanelBottom)
+                                .label("View: Toggle Status Bar")
+                                .on_click(move |_, _, cx| {
+                                    shell_status.update(cx, |this, cx| {
+                                        this.workspace.toggle_status_bar();
+                                        cx.notify();
+                                    });
+                                }),
+                        ))
+                        .child(DialogClose::new().child(
+                            Button::new("cmd-split-h")
+                                .ghost()
+                                .w_full()
+                                .justify_start()
+                                .icon(IconName::PanelRight)
+                                .label("View: Split Active Pane Horizontally (Ctrl+\\)")
+                                .on_click(move |_, _, cx| {
+                                    shell_split_h.update(cx, |this, cx| {
+                                        let active = this.workspace.active_pane_id();
+                                        this.split_pane(active, SplitDirection::Horizontal, cx);
+                                    });
+                                }),
+                        ))
+                        .child(DialogClose::new().child(
+                            Button::new("cmd-split-v")
+                                .ghost()
+                                .w_full()
+                                .justify_start()
+                                .icon(IconName::PanelBottom)
+                                .label("View: Split Active Pane Vertically (Ctrl+Shift+\\)")
+                                .on_click(move |_, _, cx| {
+                                    shell_split_v.update(cx, |this, cx| {
+                                        let active = this.workspace.active_pane_id();
+                                        this.split_pane(active, SplitDirection::Vertical, cx);
                                     });
                                 }),
                         ))
@@ -539,20 +556,6 @@ impl ExplorerShell {
                                         this.set_show_hidden(!this.show_hidden, cx);
                                     });
                                 }),
-                        ))
-                        .child(DialogClose::new().child(
-                            Button::new("cmd-refresh")
-                                .ghost()
-                                .w_full()
-                                .justify_start()
-                                .icon(IconName::RefreshCw)
-                                .label("Files: Refresh Directory (F5)")
-                                .on_click(move |_, _, cx| {
-                                    shell_refresh.update(cx, |this, cx| {
-                                        this.drives = fe_win::list_drives();
-                                        this.reload_all_panes(cx);
-                                    });
-                                }),
                         )),
                 )
                 .footer(
@@ -563,62 +566,72 @@ impl ExplorerShell {
         });
     }
 
-    fn render_workspace_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let panes_area = if self.workspace.is_split() {
-            h_resizable("pane-split")
-                .with_state(&self.pane_split)
-                .child(
-                    resizable_panel()
-                        .size_range(px(240.0)..px(4000.0))
-                        .child(self.render_pane(PaneId::Primary, cx)),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(240.0)..px(4000.0))
-                        .child(self.render_pane(PaneId::Secondary, cx)),
-                )
-                .into_any_element()
-        } else {
-            self.render_pane(PaneId::Primary, cx).into_any_element()
-        };
-
-        let center_column = if self.workspace.bottom_panel_visible() {
-            v_resizable("vertical-split")
-                .with_state(&self.vertical_split)
-                .child(
-                    resizable_panel()
-                        .size_range(px(180.0)..px(4000.0))
-                        .child(panes_area),
-                )
-                .child(
-                    resizable_panel()
-                        .size(px(180.0))
-                        .size_range(px(120.0)..px(480.0))
-                        .child(self.render_bottom_panel(cx)),
-                )
-                .into_any_element()
-        } else {
-            panes_area
-        };
-
-        if self.workspace.sidebar_visible() {
-            h_resizable("sidebar-split")
-                .with_state(&self.sidebar_split)
-                .child(
-                    resizable_panel()
-                        .size(px(240.0))
-                        .size_range(px(170.0)..px(420.0))
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(360.0)..px(4000.0))
-                        .child(center_column),
-                )
-                .into_any_element()
-        } else {
-            center_column
+    fn render_split_node(&self, node: &SplitNode, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            SplitNode::Leaf(pane_id) => self.render_pane(*pane_id, cx).into_any_element(),
+            SplitNode::Branch {
+                id,
+                orientation,
+                children,
+            } => {
+                let id_str = format!("split-branch-{id}-{}", children.len());
+                let min_extent = match orientation {
+                    SplitDirection::Horizontal => px(220.0),
+                    SplitDirection::Vertical => px(70.0),
+                };
+                let mut group = match orientation {
+                    SplitDirection::Horizontal => h_resizable(ElementId::Name(id_str.into())),
+                    SplitDirection::Vertical => v_resizable(ElementId::Name(id_str.into())),
+                };
+                if let Some(state) = self.branch_splits.get(id) {
+                    group = group.with_state(state);
+                }
+                for child in children {
+                    group = group.child(
+                        resizable_panel()
+                            .size_range(min_extent..px(6000.0))
+                            .child(self.render_split_node(child, cx)),
+                    );
+                }
+                group.into_any_element()
+            }
         }
+    }
+
+    fn render_workspace_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let root_clone = self.workspace.split_root().clone();
+        let panes_area = self.render_split_node(&root_clone, cx);
+
+        let left_visible = self.workspace.sidebar_visible();
+        let right_visible = self.workspace.right_panel_visible();
+
+        if !left_visible && !right_visible {
+            return panes_area;
+        }
+
+        let mut group = h_resizable("shell-split").with_state(&self.shell_split);
+        if left_visible {
+            group = group.child(
+                resizable_panel()
+                    .size(px(220.0))
+                    .size_range(px(160.0)..px(420.0))
+                    .child(self.render_sidebar(cx)),
+            );
+        }
+        group = group.child(
+            resizable_panel()
+                .size_range(px(260.0)..px(6000.0))
+                .child(panes_area),
+        );
+        if right_visible {
+            group = group.child(
+                resizable_panel()
+                    .size(px(260.0))
+                    .size_range(px(200.0)..px(460.0))
+                    .child(self.render_right_panel(cx)),
+            );
+        }
+        group.into_any_element()
     }
 }
 
@@ -630,6 +643,8 @@ impl Focusable for ExplorerShell {
 
 impl Render for ExplorerShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status_bar_visible = self.workspace.status_bar_visible();
+
         v_flex()
             .id("explorer-shell")
             .track_focus(&self.focus_handle)
@@ -640,12 +655,25 @@ impl Render for ExplorerShell {
                 this.workspace.toggle_sidebar();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| {
-                this.workspace.toggle_bottom_panel();
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                this.workspace.toggle_right_panel();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleSplitPane, window, cx| {
-                this.toggle_split(window, cx);
+            .on_action(cx.listener(|this, _: &ToggleStatusBar, _, cx| {
+                this.workspace.toggle_status_bar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| {
+                this.workspace.toggle_status_bar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplitHorizontal, _, cx| {
+                let active = this.workspace.active_pane_id();
+                this.split_pane(active, SplitDirection::Horizontal, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplitVertical, _, cx| {
+                let active = this.workspace.active_pane_id();
+                this.split_pane(active, SplitDirection::Vertical, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 let pane = this.workspace.active_pane_id();
@@ -669,10 +697,8 @@ impl Render for ExplorerShell {
                 this.drives = fe_win::list_drives();
                 this.reload_all_panes(cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
-                this.address_input.update(cx, |input, cx| {
-                    input.focus(window, cx);
-                });
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.activate_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx);
@@ -697,6 +723,8 @@ impl Render for ExplorerShell {
                             .child(self.render_workspace_body(cx)),
                     ),
             )
-            .child(self.render_status_bar(cx))
+            .when(status_bar_visible, |this| {
+                this.child(self.render_status_bar(cx))
+            })
     }
 }

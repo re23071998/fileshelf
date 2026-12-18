@@ -7,4 +7,7 @@ pub use model::{
     SortOrder, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
 };
 pub use sort::{natural_cmp, sort_entries};
-pub use workspace::{ActivitySection, BottomTab, PaneId, PaneState, PaneTab, WorkspaceState};
+pub use workspace::{
+    ActivitySection, BottomTab, PaneId, PaneState, PaneTab, SplitDirection, SplitNode,
+    WorkspaceState,
+};
