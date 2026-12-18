@@ -1,0 +1,251 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+
+use crossbeam_channel as channel;
+use parking_lot::Mutex;
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, HBITMAP, ReleaseDC,
+};
+use windows::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    THREAD_PRIORITY_BELOW_NORMAL,
+};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+};
+use windows::core::PCWSTR;
+
+use crate::wide::wide;
+
+/// Top-down straight-alpha BGRA image buffer ready for GPUI `RenderImage`.
+#[derive(Clone, Debug)]
+pub struct BgraImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// Keep a GDI+ token alive for the process lifetime so third-party shell handlers
+/// cannot deadlock on `GdiplusStartup` under the Windows loader lock.
+fn keep_gdiplus_alive() {
+    static TOKEN: OnceLock<usize> = OnceLock::new();
+    TOKEN.get_or_init(|| unsafe {
+        let mut token = 0usize;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        let _ = GdiplusStartup(&mut token, &input, std::ptr::null_mut());
+        token
+    });
+}
+
+fn ensure_com_sta() {
+    thread_local! {
+        static INIT: OnceLock<()> = const { OnceLock::new() };
+    }
+    INIT.with(|cell| {
+        cell.get_or_init(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        });
+    });
+}
+
+/// Fetch a Windows shell icon for `path` at `size` px using `IShellItemImageFactory`.
+pub fn fetch_shell_icon(path: &Path, size: u32) -> Option<BgraImage> {
+    keep_gdiplus_alive();
+    ensure_com_sta();
+
+    let path_wide = wide(path.as_os_str());
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(path_wide.as_ptr()), None).ok()? };
+
+    let hbmp = unsafe {
+        factory
+            .GetImage(
+                SIZE {
+                    cx: size as i32,
+                    cy: size as i32,
+                },
+                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+            )
+            .ok()?
+    };
+
+    let result = hbitmap_to_bgra(hbmp);
+    unsafe {
+        let _ = DeleteObject(hbmp.into());
+    }
+    result
+}
+
+fn hbitmap_to_bgra(hbmp: HBITMAP) -> Option<BgraImage> {
+    unsafe {
+        let mut bm = BITMAP::default();
+        let got = GetObjectW(
+            hbmp.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut _),
+        );
+        if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+            return None;
+        }
+
+        let width = bm.bmWidth as u32;
+        let height = bm.bmHeight as u32;
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bm.bmWidth,
+                // Negative height forces top-down scanlines.
+                biHeight: -(bm.bmHeight),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        let hdc = GetDC(None);
+        let lines = GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            height,
+            Some(data.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        let _ = ReleaseDC(None, hdc);
+        if lines == 0 {
+            return None;
+        }
+
+        // Opaque shell bitmaps sometimes leave alpha=0; otherwise un-premultiply RGB
+        // because GPUI expects straight-alpha BGRA.
+        let any_alpha = data.chunks_exact(4).any(|px| px[3] != 0);
+        if !any_alpha {
+            for px in data.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        } else {
+            for px in data.chunks_exact_mut(4) {
+                let a = px[3] as u32;
+                if a > 0 && a < 255 {
+                    px[0] = ((px[0] as u32 * 255) / a).min(255) as u8;
+                    px[1] = ((px[1] as u32 * 255) / a).min(255) as u8;
+                    px[2] = ((px[2] as u32 * 255) / a).min(255) as u8;
+                }
+            }
+        }
+
+        Some(BgraImage {
+            width,
+            height,
+            data,
+        })
+    }
+}
+
+/// Whether `ext` has per-file unique icons (`.exe`, `.ico`, `.lnk`, `.url`, `.msi`, etc.)
+/// rather than sharing one icon per file extension.
+pub fn has_unique_icon(ext: Option<&str>) -> bool {
+    matches!(
+        ext,
+        Some("exe" | "ico" | "cur" | "ani" | "lnk" | "url" | "msi" | "appref-ms" | "scr")
+    )
+}
+
+#[derive(Debug)]
+pub struct IconResult {
+    pub key: String,
+    pub image: Option<BgraImage>,
+}
+
+struct IconRequest {
+    key: String,
+    path: PathBuf,
+    size: u32,
+}
+
+/// Lightweight background pool for async Windows shell icon fetching.
+pub struct IconPool {
+    tx: channel::Sender<IconRequest>,
+    rx: channel::Receiver<IconResult>,
+    in_flight: Arc<Mutex<HashSet<String>>>,
+}
+
+impl IconPool {
+    pub fn new(workers: usize, on_ready: impl Fn() + Send + Sync + 'static) -> Self {
+        let (req_tx, req_rx) = channel::bounded::<IconRequest>(512);
+        let (res_tx, res_rx) = channel::unbounded::<IconResult>();
+        let in_flight = Arc::new(Mutex::new(HashSet::new()));
+        let on_ready = Arc::new(on_ready);
+
+        for ix in 0..workers.max(1) {
+            let rx = req_rx.clone();
+            let tx = res_tx.clone();
+            let in_flight = Arc::clone(&in_flight);
+            let on_ready = Arc::clone(&on_ready);
+            let _ = thread::Builder::new()
+                .name(format!("fe-icon-{ix}"))
+                .spawn(move || {
+                    unsafe {
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                    while let Ok(req) = rx.recv() {
+                        let image = fetch_shell_icon(&req.path, req.size);
+                        in_flight.lock().remove(&req.key);
+                        let _ = tx.send(IconResult {
+                            key: req.key,
+                            image,
+                        });
+                        on_ready();
+                    }
+                });
+        }
+
+        Self {
+            tx: req_tx,
+            rx: res_rx,
+            in_flight,
+        }
+    }
+
+    pub fn request(&self, key: String, path: PathBuf, size: u32) {
+        let mut guard = self.in_flight.lock();
+        if !guard.insert(key.clone()) {
+            return;
+        }
+        drop(guard);
+
+        if self
+            .tx
+            .try_send(IconRequest {
+                key: key.clone(),
+                path,
+                size,
+            })
+            .is_err()
+        {
+            self.in_flight.lock().remove(&key);
+        }
+    }
+
+    pub fn drain_results(&self) -> Vec<IconResult> {
+        let mut out = Vec::new();
+        while let Ok(res) = self.rx.try_recv() {
+            out.push(res);
+        }
+        out
+    }
+}

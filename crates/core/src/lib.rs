@@ -1,0 +1,10 @@
+mod model;
+mod sort;
+mod workspace;
+
+pub use model::{
+    BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, QuickAccessItem, SortField,
+    SortOrder, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
+};
+pub use sort::{natural_cmp, sort_entries};
+pub use workspace::{ActivitySection, BottomTab, PaneId, PaneState, PaneTab, WorkspaceState};

@@ -1,0 +1,20 @@
+[package]
+name = "fe-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "file-explorer-re"
+path = "src/main.rs"
+
+[dependencies]
+fe-core.workspace = true
+fe-win.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+log.workspace = true
+env_logger.workspace = true
