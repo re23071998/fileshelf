@@ -1043,13 +1043,17 @@ impl ExplorerShell {
         let width_cell = self.preview_width.clone();
         // Always mounted on the scroll container so preview_width stays accurate across
         // folders, documents, and media without triggering second-frame resize jumps.
+        let panel_shell = cx.entity().downgrade();
         let panel_measure_canvas = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 // Subtract outer p(12) * 2 + card p(8) * 2 + card border(1) * 2 = 42px
                 let measured: f32 = (f32::from(bounds.size.width) - 42.0).max(120.0);
                 if (measured - width_cell.get()).abs() > 1.0 {
                     width_cell.set(measured);
-                    window.refresh();
+                    let shell = panel_shell.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = shell.update(cx, |_, cx| cx.notify());
+                    });
                 }
             },
             |_, _, _, _| {},
@@ -1665,13 +1669,17 @@ impl ExplorerShell {
                             .unwrap_or(1024.0);
                         let inner_w = (pane_w - pad_x * 2.0).max(200.0);
 
+                        let shell_for_measure = cx.entity().downgrade();
                         let measure_canvas = width_cell.map(|cell| {
                             canvas(
-                                move |bounds, window, _| {
+                                move |bounds, window, cx| {
                                     let measured: f32 = bounds.size.width.into();
                                     if measured > 0.0 && (measured - cell.get()).abs() > 1.0 {
                                         cell.set(measured);
-                                        window.refresh();
+                                        let shell = shell_for_measure.clone();
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = shell.update(cx, |_, cx| cx.notify());
+                                        });
                                     }
                                 },
                                 |_, _, _, _| {},
@@ -2133,13 +2141,17 @@ impl ExplorerShell {
                         };
                         let col_gap = px(col_gap_f32.floor());
 
+                        let shell_for_measure = cx.entity().downgrade();
                         let measure_canvas = width_cell.map(|cell| {
                             canvas(
-                                move |bounds, window, _| {
+                                move |bounds, window, cx| {
                                     let measured: f32 = bounds.size.width.into();
                                     if measured > 0.0 && (measured - cell.get()).abs() > 1.0 {
                                         cell.set(measured);
-                                        window.refresh();
+                                        let shell = shell_for_measure.clone();
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = shell.update(cx, |_, cx| cx.notify());
+                                        });
                                     }
                                 },
                                 |_, _, _, _| {},
