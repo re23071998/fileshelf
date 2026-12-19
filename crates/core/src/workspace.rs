@@ -77,15 +77,21 @@ impl SplitNode {
         reference: PaneId,
         direction: SplitDirection,
         new_pane: PaneId,
+        before: bool,
         alloc_branch_id: &mut impl FnMut() -> u64,
     ) -> bool {
         match self {
             SplitNode::Leaf(id) if *id == reference => {
                 let branch_id = alloc_branch_id();
+                let children = if before {
+                    vec![SplitNode::Leaf(new_pane), SplitNode::Leaf(reference)]
+                } else {
+                    vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)]
+                };
                 *self = SplitNode::Branch {
                     id: branch_id,
                     orientation: direction,
-                    children: vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)],
+                    children,
                 };
                 true
             }
@@ -100,19 +106,25 @@ impl SplitNode {
                     .position(|c| matches!(c, SplitNode::Leaf(id) if *id == reference))
                 {
                     if *orientation == direction {
-                        children.insert(pos + 1, SplitNode::Leaf(new_pane));
+                        let at = if before { pos } else { pos + 1 };
+                        children.insert(at, SplitNode::Leaf(new_pane));
                     } else {
                         let branch_id = alloc_branch_id();
+                        let pair = if before {
+                            vec![SplitNode::Leaf(new_pane), SplitNode::Leaf(reference)]
+                        } else {
+                            vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)]
+                        };
                         children[pos] = SplitNode::Branch {
                             id: branch_id,
                             orientation: direction,
-                            children: vec![SplitNode::Leaf(reference), SplitNode::Leaf(new_pane)],
+                            children: pair,
                         };
                     }
                     return true;
                 }
                 for child in children.iter_mut() {
-                    if child.split_leaf(reference, direction, new_pane, alloc_branch_id) {
+                    if child.split_leaf(reference, direction, new_pane, before, alloc_branch_id) {
                         return true;
                     }
                 }
@@ -650,23 +662,39 @@ impl WorkspaceState {
     /// Split `reference` pane in `direction`, opening a new pane at the same path and focusing it.
     pub fn split_pane(&mut self, reference: PaneId, direction: SplitDirection) -> Option<PaneId> {
         let path = self.panes.get(&reference)?.active_tab().path().to_path_buf();
+        self.split_pane_at(reference, direction, false, path)
+    }
+
+    /// Split `reference` pane in `direction` (`before = true` places the new pane left/above),
+    /// opening `initial_path` and focusing the new pane.
+    pub fn split_pane_at(
+        &mut self,
+        reference: PaneId,
+        direction: SplitDirection,
+        before: bool,
+        initial_path: PathBuf,
+    ) -> Option<PaneId> {
         if !self.root.contains(reference) {
             return None;
         }
         let new_pane = self.alloc_pane_id();
         let tab_id = self.alloc_tab_id();
         let mut next_branch = self.next_branch_id;
-        let inserted = self.root.split_leaf(reference, direction, new_pane, &mut || {
-            let id = next_branch;
-            next_branch += 1;
-            id
-        });
+        let inserted =
+            self.root
+                .split_leaf(reference, direction, new_pane, before, &mut || {
+                    let id = next_branch;
+                    next_branch += 1;
+                    id
+                });
         if !inserted {
             return None;
         }
         self.next_branch_id = next_branch;
-        self.panes
-            .insert(new_pane, PaneState::new(new_pane, PaneTab::new(tab_id, path)));
+        self.panes.insert(
+            new_pane,
+            PaneState::new(new_pane, PaneTab::new(tab_id, initial_path)),
+        );
         self.active_pane = new_pane;
         Some(new_pane)
     }

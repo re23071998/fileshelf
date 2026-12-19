@@ -18,6 +18,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogClose, DialogFooter},
     input::{InputEvent, InputState},
+    menu::PopupMenu,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     v_flex,
 };
@@ -86,6 +87,9 @@ pub struct ExplorerShell {
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
     pub(crate) inline_rename: Option<crate::rename::InlineRename>,
+    pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
+    pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) shell_split: Entity<ResizableState>,
@@ -102,7 +106,7 @@ pub struct ExplorerShell {
     _subscriptions: Vec<Subscription>,
 }
 
-fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> {
+pub(crate) fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> {
     let buf = image::RgbaImage::from_raw(bgra.width, bgra.height, bgra.data)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
@@ -149,8 +153,13 @@ pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
 }
 
 impl ExplorerShell {
-    pub fn new(dry_run: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let start_dir = fe_win::default_start_dir();
+    pub fn new_at(
+        initial_dir: Option<PathBuf>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let start_dir = initial_dir.unwrap_or_else(fe_win::default_start_dir);
         let workspace = WorkspaceState::new(start_dir);
         let initial_pane = workspace.active_pane_id();
         let drives = fe_win::list_drives();
@@ -314,6 +323,9 @@ impl ExplorerShell {
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
             inline_rename: None,
+            context_menu: None,
+            open_icon_cache: HashMap::new(),
+            open_with_cache: HashMap::new(),
             focus_handle,
             search_input,
             shell_split,
@@ -716,6 +728,31 @@ impl ExplorerShell {
             cx.notify();
         } else if tab_closed {
             self.reload_pane_and_watch(pane_id, cx);
+        }
+    }
+
+    pub(crate) fn split_pane_with_dir(
+        &mut self,
+        reference: PaneId,
+        direction: SplitDirection,
+        before: bool,
+        initial_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(new_pane) =
+            self.workspace
+                .split_pane_at(reference, direction, before, initial_path)
+        {
+            self.scroll_handles
+                .insert(new_pane, UniformListScrollHandle::new());
+            self.grid_scroll_handles
+                .insert(new_pane, UniformListScrollHandle::new());
+            self.miller_scroll_handles
+                .insert(new_pane, ScrollHandle::new());
+            self.pane_widths
+                .insert(new_pane, Rc::new(Cell::new(500.0)));
+            self.sync_branch_states(true, cx);
+            self.reload_pane_and_watch(new_pane, cx);
         }
     }
 
@@ -1711,5 +1748,27 @@ impl Render for ExplorerShell {
             .when(status_bar_visible, |this| {
                 this.child(self.render_status_bar(cx))
             })
+            .when_some(
+                self.context_menu
+                    .as_ref()
+                    .map(|(menu, pos, _)| (menu.clone(), *pos)),
+                |this, (menu, pos)| {
+                    this.child(
+                        deferred(
+                            anchored()
+                                .position(pos)
+                                .anchor(Anchor::TopLeft)
+                                .snap_to_window_with_margin(Edges::all(px(6.0)))
+                                .child(
+                                    div()
+                                        .id("fe-context-menu-host")
+                                        .occlude()
+                                        .child(menu),
+                                ),
+                        )
+                        .with_priority(10),
+                    )
+                },
+            )
     }
 }

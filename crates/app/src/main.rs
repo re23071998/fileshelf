@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::PathBuf;
+
 mod actions;
 mod batch_rename_window;
+mod context_menu;
 mod dialogs;
 mod file_ops;
 mod photos;
@@ -15,6 +18,26 @@ use gpui_kit::*;
 
 use crate::actions::register_keybindings;
 use crate::shell::ExplorerShell;
+
+pub(crate) fn open_explorer_window(initial_dir: Option<PathBuf>, dry_run: bool, cx: &mut App) {
+    // 40px activity bar + 166px left panel + 1024px (7x136px tiles + 6x8px gaps + 24px padding) + 12px margin
+    let bounds = Bounds::centered(None, size(px(1242.0), px(760.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(860.0), px(540.0))),
+        ..TitleBar::window_options()
+    };
+
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(if dry_run {
+            "file-explorer-re [DRY RUN]"
+        } else {
+            "file-explorer-re"
+        });
+        cx.new(|cx| ExplorerShell::new_at(initial_dir, dry_run, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -33,24 +56,7 @@ fn main() {
                 cx.quit();
             });
 
-            // 40px activity bar + 166px left panel + 1024px (7x136px tiles + 6x8px gaps + 24px padding) + 12px margin
-            let bounds = Bounds::centered(None, size(px(1242.0), px(760.0)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(860.0), px(540.0))),
-                ..TitleBar::window_options()
-            };
-
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title(if dry_run {
-                    "file-explorer-re [DRY RUN]"
-                } else {
-                    "file-explorer-re"
-                });
-                cx.new(|cx| ExplorerShell::new(dry_run, window, cx))
-            })
-            .detach_and_log_err(cx);
-
+            open_explorer_window(None, dry_run, cx);
             cx.activate(true);
         });
 }

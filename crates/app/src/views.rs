@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fe_core::{
-    ActivitySection, DisplayRow, EntryKind, FileEntry, GroupBy, NameFilter, PaneId, SortField,
+    ActivitySection, DisplayRow, EntryKind, FileEntry, NameFilter, PaneId, SortField,
     SortOrder, SplitDirection, ViewMode, breadcrumb_segments, build_display_rows, expand_tree_rows,
     format_bytes,
 };
@@ -19,14 +19,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::actions::{
-    CustomizeView, GroupByCreated, GroupByModified, GroupByName, GroupByNone, GroupBySize,
-    GroupByType, SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
-    SortDescending, ToggleDotfiles, ToggleExplorerQuickAccess, ToggleExplorerThisPc,
-    ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar,
-    ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsPictures, ViewAsTreeDetails,
-};
+use crate::actions::{ToggleExplorerQuickAccess, ToggleExplorerThisPc};
+use crate::context_menu::{populate_sort_menu, populate_view_menu};
 use fe_win::ImageKind;
 use crate::photos::{
     GAP as PHOTO_GAP, OTHER_W as PHOTO_OTHER_W, PhotoLayout, PhotoLineKind, PhotoSection,
@@ -125,19 +119,11 @@ impl ExplorerShell {
         let can_back = active_tab.can_go_back();
         let can_forward = active_tab.can_go_forward();
         let can_up = active_tab.can_go_up();
-        let active_sort_field = active_tab.sort_field();
-        let active_sort_order = active_tab.sort_order();
-        let active_group_by = active_tab.group_by();
-        let active_view_mode = active_tab.view_mode();
+        let menu_view_state = self.menu_view_state();
+        let sidebar_open = menu_view_state.sidebar_open;
+        let status_bar_open = menu_view_state.status_bar_open;
+        let right_panel_open = menu_view_state.right_panel_open;
         let focus_for_menus = self.focus_handle.clone();
-        let sidebar_open = self.workspace.left_sidebar_visible();
-        let tab_bar_open = self.workspace.tab_bar_visible();
-        let path_bar_open = self.workspace.path_bar_visible();
-        let status_bar_open = self.workspace.status_bar_visible();
-        let right_panel_open = self.workspace.right_panel_visible();
-        let show_hidden = self.show_hidden;
-        let show_dotfiles = self.show_dotfiles;
-        let show_extensions = self.show_file_extensions;
 
         let menus = ["File", "Edit", "Sort", "View", "Go", "Window", "Help"];
 
@@ -227,8 +213,6 @@ impl ExplorerShell {
                         .children(menus.into_iter().map(|label| {
                             if label == "Sort" {
                                 let focus = focus_for_menus.clone();
-                                let focus_more = focus_for_menus.clone();
-                                let focus_group = focus_for_menus.clone();
                                 return div()
                                     .occlude()
                                     .child(
@@ -246,114 +230,13 @@ impl ExplorerShell {
                                             .dropdown_menu_with_anchor(
                                                 Anchor::TopLeft,
                                                 move |menu, window, cx| {
-                                                    let f_more = focus_more.clone();
-                                                    let f_group = focus_group.clone();
-                                                    menu.action_context(focus.clone())
-                                                        .menu_with_check(
-                                                            "Name",
-                                                            active_sort_field == SortField::Name,
-                                                            Box::new(SortByName),
-                                                        )
-                                                        .menu_with_check(
-                                                            "Date",
-                                                            active_sort_field
-                                                                == SortField::Modified,
-                                                            Box::new(SortByModified),
-                                                        )
-                                                        .menu_with_check(
-                                                            "Type",
-                                                            active_sort_field == SortField::Type,
-                                                            Box::new(SortByType),
-                                                        )
-                                                        .submenu(
-                                                            "More",
-                                                            window,
-                                                            cx,
-                                                            move |sub, _, _| {
-                                                                sub.action_context(f_more.clone())
-                                                                    .menu_with_check(
-                                                                        "Size",
-                                                                        active_sort_field
-                                                                            == SortField::Size,
-                                                                        Box::new(SortBySize),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Date created",
-                                                                        active_sort_field
-                                                                            == SortField::Created,
-                                                                        Box::new(SortByCreated),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Date modified",
-                                                                        active_sort_field
-                                                                            == SortField::Modified,
-                                                                        Box::new(SortByModified),
-                                                                    )
-                                                            },
-                                                        )
-                                                        .separator()
-                                                        .menu_with_check(
-                                                            "Ascending",
-                                                            active_sort_order == SortOrder::Asc,
-                                                            Box::new(SortAscending),
-                                                        )
-                                                        .menu_with_check(
-                                                            "Descending",
-                                                            active_sort_order == SortOrder::Desc,
-                                                            Box::new(SortDescending),
-                                                        )
-                                                        .separator()
-                                                        .submenu(
-                                                            "Group by",
-                                                            window,
-                                                            cx,
-                                                            move |sub, _, _| {
-                                                                sub.action_context(f_group.clone())
-                                                                    .menu_with_check(
-                                                                        "(None)",
-                                                                        active_group_by
-                                                                            == GroupBy::None,
-                                                                        Box::new(GroupByNone),
-                                                                    )
-                                                                    .separator()
-                                                                    .menu_with_check(
-                                                                        "Name",
-                                                                        active_group_by
-                                                                            == GroupBy::Name,
-                                                                        Box::new(GroupByName),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Date",
-                                                                        active_group_by
-                                                                            == GroupBy::Modified,
-                                                                        Box::new(GroupByModified),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Type",
-                                                                        active_group_by
-                                                                            == GroupBy::Type,
-                                                                        Box::new(GroupByType),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Size",
-                                                                        active_group_by
-                                                                            == GroupBy::Size,
-                                                                        Box::new(GroupBySize),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Date created",
-                                                                        active_group_by
-                                                                            == GroupBy::Created,
-                                                                        Box::new(GroupByCreated),
-                                                                    )
-                                                                    .menu_with_check(
-                                                                        "Date modified",
-                                                                        active_group_by
-                                                                            == GroupBy::Modified,
-                                                                        Box::new(GroupByModified),
-                                                                    )
-                                                            },
-                                                        )
+                                                    populate_sort_menu(
+                                                        menu,
+                                                        focus.clone(),
+                                                        menu_view_state,
+                                                        window,
+                                                        cx,
+                                                    )
                                                 },
                                             ),
                                     )
@@ -361,19 +244,6 @@ impl ExplorerShell {
                             }
                             if label == "View" {
                                 let focus = focus_for_menus.clone();
-                                let view_item = |icon: IconName, text: &'static str| {
-                                    move |_: &mut Window, cx: &mut App| {
-                                        h_flex()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .child(
-                                                Icon::new(icon.clone())
-                                                    .size(px(14.0))
-                                                    .text_color(cx.theme().muted_foreground),
-                                            )
-                                            .child(text)
-                                    }
-                                };
                                 return div()
                                     .occlude()
                                     .child(
@@ -391,132 +261,12 @@ impl ExplorerShell {
                                             .dropdown_menu_with_anchor(
                                                 Anchor::TopLeft,
                                                 move |menu, _, _| {
-                                                    menu.action_context(focus.clone())
-                                                        .menu_element_with_check(
-                                                            active_view_mode == ViewMode::Pictures,
-                                                            Box::new(ViewAsPictures),
-                                                            view_item(
-                                                                IconName::LayoutDashboard,
-                                                                "as Pictures",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            active_view_mode
-                                                                == ViewMode::LargeIcons,
-                                                            Box::new(ViewAsLargeIcons),
-                                                            view_item(
-                                                                IconName::LayoutDashboard,
-                                                                "as Large Icons",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            active_view_mode == ViewMode::Icons,
-                                                            Box::new(ViewAsIcons),
-                                                            view_item(
-                                                                IconName::Square,
-                                                                "as Icons",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            active_view_mode == ViewMode::Details,
-                                                            Box::new(ViewAsDetails),
-                                                            view_item(
-                                                                IconName::Menu,
-                                                                "as Details",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            active_view_mode
-                                                                == ViewMode::TreeDetails,
-                                                            Box::new(ViewAsTreeDetails),
-                                                            view_item(
-                                                                IconName::GalleryVerticalEnd,
-                                                                "as Tree Details",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            active_view_mode == ViewMode::Columns,
-                                                            Box::new(ViewAsColumns),
-                                                            view_item(
-                                                                IconName::PanelLeft,
-                                                                "as Columns",
-                                                            ),
-                                                        )
-                                                        .separator()
-                                                        .menu_element_with_check(
-                                                            sidebar_open,
-                                                            Box::new(ToggleSidebar),
-                                                            view_item(
-                                                                IconName::PanelLeft,
-                                                                "Show Left Sidebar",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            right_panel_open,
-                                                            Box::new(ToggleRightPanel),
-                                                            view_item(
-                                                                IconName::PanelRight,
-                                                                "Show Right Panel",
-                                                            ),
-                                                        )
-                                                        .separator()
-                                                        .menu_element_with_check(
-                                                            tab_bar_open,
-                                                            Box::new(ToggleTabBar),
-                                                            view_item(
-                                                                IconName::Frame,
-                                                                "Show Tab Bar",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            path_bar_open,
-                                                            Box::new(TogglePathBar),
-                                                            view_item(
-                                                                IconName::ChevronRight,
-                                                                "Show Path Bar",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            status_bar_open,
-                                                            Box::new(ToggleStatusBar),
-                                                            view_item(
-                                                                IconName::PanelBottom,
-                                                                "Show Status Bar",
-                                                            ),
-                                                        )
-                                                        .separator()
-                                                        .menu_element_with_check(
-                                                            show_hidden,
-                                                            Box::new(ToggleHiddenFiles),
-                                                            view_item(
-                                                                IconName::Eye,
-                                                                "Show Hidden Files",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            show_dotfiles,
-                                                            Box::new(ToggleDotfiles),
-                                                            view_item(
-                                                                IconName::Asterisk,
-                                                                "Show Dotfiles",
-                                                            ),
-                                                        )
-                                                        .menu_element_with_check(
-                                                            show_extensions,
-                                                            Box::new(ToggleFileExtensions),
-                                                            view_item(
-                                                                IconName::FileText,
-                                                                "Show File Extensions",
-                                                            ),
-                                                        )
-                                                        .separator()
-                                                        .menu_element(
-                                                            Box::new(CustomizeView),
-                                                            view_item(
-                                                                IconName::Settings2,
-                                                                "Customize View...",
-                                                            ),
-                                                        )
+                                                    populate_view_menu(
+                                                        menu,
+                                                        focus.clone(),
+                                                        menu_view_state,
+                                                        true,
+                                                    )
                                                 },
                                             ),
                                     )
@@ -1639,6 +1389,13 @@ impl ExplorerShell {
                     .w_full()
                     .overflow_hidden()
                     .bg(cx.theme().table)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_background_context_menu(pane_id, ev.position, window, cx);
+                        }),
+                    )
                     .child(if listing.is_some_and(|l| l.loading) && filtered_entries.is_empty() {
                         div()
                             .p(px(12.0))
@@ -1952,6 +1709,27 @@ impl ExplorerShell {
                                                             )
                                                         },
                                                     )
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        {
+                                                            let ctx_path = entry_path.clone();
+                                                            cx.listener(
+                                                                move |this,
+                                                                      ev: &MouseDownEvent,
+                                                                      window,
+                                                                      cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_item_context_menu(
+                                                                        pane_id,
+                                                                        ctx_path.clone(),
+                                                                        ev.position,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -2049,6 +1827,27 @@ impl ExplorerShell {
                                                     .when(!is_selected, |t| {
                                                         t.hover(|s| s.bg(cx.theme().table_hover))
                                                     })
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        {
+                                                            let ctx_path = entry_path.clone();
+                                                            cx.listener(
+                                                                move |this,
+                                                                      ev: &MouseDownEvent,
+                                                                      window,
+                                                                      cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_item_context_menu(
+                                                                        pane_id,
+                                                                        ctx_path.clone(),
+                                                                        ev.position,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -2513,6 +2312,27 @@ impl ExplorerShell {
                                                             style.bg(cx.theme().table_hover)
                                                         })
                                                     })
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        {
+                                                            let ctx_path = entry_path.clone();
+                                                            cx.listener(
+                                                                move |this,
+                                                                      ev: &MouseDownEvent,
+                                                                      window,
+                                                                      cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_item_context_menu(
+                                                                        pane_id,
+                                                                        ctx_path.clone(),
+                                                                        ev.position,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -2828,6 +2648,27 @@ impl ExplorerShell {
                                                                                 )
                                                                             })
                                                                         })
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Right,
+                                                                            {
+                                                                                let ctx_path = entry_path.clone();
+                                                                                cx.listener(
+                                                                                    move |this,
+                                                                                          ev: &MouseDownEvent,
+                                                                                          window,
+                                                                                          cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        this.open_item_context_menu(
+                                                                                            pane_id,
+                                                                                            ctx_path.clone(),
+                                                                                            ev.position,
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                )
+                                                                            },
+                                                                        )
                                                                         .on_click(cx.listener(
                                                                             move |this,
                                                                                   event: &ClickEvent,
@@ -3108,6 +2949,27 @@ impl ExplorerShell {
                                                         style.bg(cx.theme().table_hover)
                                                     })
                                                 })
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    {
+                                                        let ctx_path = click_path.clone();
+                                                        cx.listener(
+                                                            move |this,
+                                                                  ev: &MouseDownEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.open_item_context_menu(
+                                                                    pane_id,
+                                                                    ctx_path.clone(),
+                                                                    ev.position,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )
+                                                    },
+                                                )
                                                 .on_click(cx.listener(
                                                     move |this,
                                                           event: &ClickEvent,

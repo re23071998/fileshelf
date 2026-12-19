@@ -1,0 +1,1318 @@
+//! Custom Windows 11-inspired context menus (Group 2D) styled with `gpui-kit`.
+//!
+//! Includes a shared `View`, `Sort by`, and `Group by` builder reused by both the title bar
+//! dropdowns and the empty-space context menu so they never drift apart.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use fe_core::{GroupBy, PaneId, SortField, SortOrder, SplitDirection, ViewMode};
+use fe_win::{openwith, sta};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, h_flex,
+    menu::{PopupMenu, PopupMenuItem},
+    v_flex,
+};
+use gpui_kit::*;
+
+use crate::actions::{
+    CopyAsPath, CreateShortcut, CustomizeView, GroupByCreated, GroupByModified, GroupByName,
+    GroupByNone, GroupBySize, GroupByType, NewEmptyFile, NewFolder, NewFolderFromSelection,
+    OpenInTerminal, OpenSelected, ShowProperties, SortAscending, SortByCreated, SortByModified,
+    SortByName, SortBySize, SortByType, SortDescending, ToggleDotfiles, ToggleFileExtensions,
+    ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleStatusBar,
+    ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
+    ViewAsPictures, ViewAsTreeDetails,
+};
+use crate::open_explorer_window;
+use crate::shell::{ExplorerShell, bgra_to_render_image};
+
+const ARCHIVE_EXTS: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "txz", "zst", "tzst", "bz2", "tbz2", "tbz",
+    "iso", "cab", "cbz", "cbr", "cb7", "cbt", "jar", "apk", "nupkg", "vsix",
+];
+
+const EXE_EXTS: &[&str] = &["exe", "bat", "cmd", "com", "msi", "scr"];
+
+#[derive(Clone)]
+pub(crate) struct CachedOpenWithApp {
+    pub name: String,
+    pub icon: Option<Arc<RenderImage>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuKind {
+    Empty,
+    Folders,
+    Exe,
+    Archives,
+    Files,
+    Mixed,
+}
+
+fn path_ext_lower(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn is_archive_path(path: &Path) -> bool {
+    !path.is_dir()
+        && path_ext_lower(path).is_some_and(|e| ARCHIVE_EXTS.contains(&e.as_str()))
+}
+
+fn is_exe_path(path: &Path) -> bool {
+    !path.is_dir() && path_ext_lower(path).is_some_and(|e| EXE_EXTS.contains(&e.as_str()))
+}
+
+fn classify_selection(items: &[PathBuf]) -> MenuKind {
+    if items.is_empty() {
+        return MenuKind::Empty;
+    }
+    let all_dirs = items.iter().all(|p| p.is_dir());
+    if all_dirs {
+        return MenuKind::Folders;
+    }
+    let any_dir = items.iter().any(|p| p.is_dir());
+    if any_dir {
+        return MenuKind::Mixed;
+    }
+    if items.iter().all(|p| is_exe_path(p)) {
+        return MenuKind::Exe;
+    }
+    if items.iter().all(|p| is_archive_path(p)) {
+        return MenuKind::Archives;
+    }
+    MenuKind::Files
+}
+
+fn archive_stem(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    for compound in [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2"] {
+        if lower.ends_with(compound) {
+            return name[..name.len() - compound.len()].to_string();
+        }
+    }
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or(name)
+}
+
+fn open_icon_cache_key(path: &Path) -> Option<String> {
+    let ext = path_ext_lower(path)?;
+    if ext == "exe" {
+        Some(path.to_string_lossy().into_owned())
+    } else {
+        Some(format!(".{ext}"))
+    }
+}
+
+/// Snapshot of view/sort toggles used by both title bar dropdowns and context menus.
+#[derive(Clone, Copy)]
+pub(crate) struct MenuViewState {
+    pub sort_field: SortField,
+    pub sort_order: SortOrder,
+    pub group_by: GroupBy,
+    pub view_mode: ViewMode,
+    pub sidebar_open: bool,
+    pub right_panel_open: bool,
+    pub tab_bar_open: bool,
+    pub path_bar_open: bool,
+    pub status_bar_open: bool,
+    pub show_hidden: bool,
+    pub show_dotfiles: bool,
+    pub show_extensions: bool,
+}
+
+pub(crate) fn populate_group_by_menu(
+    menu: PopupMenu,
+    focus: FocusHandle,
+    active_group_by: GroupBy,
+) -> PopupMenu {
+    menu.action_context(focus)
+        .menu_with_check("(None)", active_group_by == GroupBy::None, Box::new(GroupByNone))
+        .separator()
+        .menu_with_check("Name", active_group_by == GroupBy::Name, Box::new(GroupByName))
+        .menu_with_check(
+            "Date",
+            active_group_by == GroupBy::Modified,
+            Box::new(GroupByModified),
+        )
+        .menu_with_check("Type", active_group_by == GroupBy::Type, Box::new(GroupByType))
+        .menu_with_check("Size", active_group_by == GroupBy::Size, Box::new(GroupBySize))
+        .menu_with_check(
+            "Date created",
+            active_group_by == GroupBy::Created,
+            Box::new(GroupByCreated),
+        )
+        .menu_with_check(
+            "Date modified",
+            active_group_by == GroupBy::Modified,
+            Box::new(GroupByModified),
+        )
+}
+
+pub(crate) fn populate_sort_menu(
+    menu: PopupMenu,
+    focus: FocusHandle,
+    state: MenuViewState,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let f_more = focus.clone();
+    let f_group = focus.clone();
+    menu.action_context(focus)
+        .menu_with_check("Name", state.sort_field == SortField::Name, Box::new(SortByName))
+        .menu_with_check(
+            "Date",
+            state.sort_field == SortField::Modified,
+            Box::new(SortByModified),
+        )
+        .menu_with_check("Type", state.sort_field == SortField::Type, Box::new(SortByType))
+        .submenu("More", window, cx, move |sub, _, _| {
+            sub.action_context(f_more.clone())
+                .menu_with_check("Size", state.sort_field == SortField::Size, Box::new(SortBySize))
+                .menu_with_check(
+                    "Date created",
+                    state.sort_field == SortField::Created,
+                    Box::new(SortByCreated),
+                )
+                .menu_with_check(
+                    "Date modified",
+                    state.sort_field == SortField::Modified,
+                    Box::new(SortByModified),
+                )
+        })
+        .separator()
+        .menu_with_check(
+            "Ascending",
+            state.sort_order == SortOrder::Asc,
+            Box::new(SortAscending),
+        )
+        .menu_with_check(
+            "Descending",
+            state.sort_order == SortOrder::Desc,
+            Box::new(SortDescending),
+        )
+        .separator()
+        .submenu("Group by", window, cx, move |sub, _, _| {
+            populate_group_by_menu(sub, f_group.clone(), state.group_by)
+        })
+}
+
+pub(crate) fn populate_view_menu(
+    menu: PopupMenu,
+    focus: FocusHandle,
+    state: MenuViewState,
+    include_ui_toggles: bool,
+) -> PopupMenu {
+    let view_item = |icon: IconName, text: &'static str| {
+        move |_: &mut Window, cx: &mut App| {
+            h_flex()
+                .gap(px(8.0))
+                .items_center()
+                .child(
+                    Icon::new(icon.clone())
+                        .size(px(14.0))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(text)
+        }
+    };
+    let mut menu = menu
+        .action_context(focus)
+        .menu_element_with_check(
+            state.view_mode == ViewMode::Pictures,
+            Box::new(ViewAsPictures),
+            view_item(IconName::LayoutDashboard, "as Pictures"),
+        )
+        .menu_element_with_check(
+            state.view_mode == ViewMode::LargeIcons,
+            Box::new(ViewAsLargeIcons),
+            view_item(IconName::LayoutDashboard, "as Large Icons"),
+        )
+        .menu_element_with_check(
+            state.view_mode == ViewMode::Icons,
+            Box::new(ViewAsIcons),
+            view_item(IconName::Square, "as Icons"),
+        )
+        .menu_element_with_check(
+            state.view_mode == ViewMode::Details,
+            Box::new(ViewAsDetails),
+            view_item(IconName::Menu, "as Details"),
+        )
+        .menu_element_with_check(
+            state.view_mode == ViewMode::TreeDetails,
+            Box::new(ViewAsTreeDetails),
+            view_item(IconName::GalleryVerticalEnd, "as Tree Details"),
+        )
+        .menu_element_with_check(
+            state.view_mode == ViewMode::Columns,
+            Box::new(ViewAsColumns),
+            view_item(IconName::PanelLeft, "as Columns"),
+        );
+
+    if include_ui_toggles {
+        menu = menu
+            .separator()
+            .menu_element_with_check(
+                state.sidebar_open,
+                Box::new(ToggleSidebar),
+                view_item(IconName::PanelLeft, "Show Left Sidebar"),
+            )
+            .menu_element_with_check(
+                state.right_panel_open,
+                Box::new(ToggleRightPanel),
+                view_item(IconName::PanelRight, "Show Right Panel"),
+            )
+            .separator()
+            .menu_element_with_check(
+                state.tab_bar_open,
+                Box::new(ToggleTabBar),
+                view_item(IconName::Frame, "Show Tab Bar"),
+            )
+            .menu_element_with_check(
+                state.path_bar_open,
+                Box::new(TogglePathBar),
+                view_item(IconName::ChevronRight, "Show Path Bar"),
+            )
+            .menu_element_with_check(
+                state.status_bar_open,
+                Box::new(ToggleStatusBar),
+                view_item(IconName::PanelBottom, "Show Status Bar"),
+            );
+    }
+
+    menu.separator()
+        .menu_element_with_check(
+            state.show_hidden,
+            Box::new(ToggleHiddenFiles),
+            view_item(IconName::Eye, "Show Hidden Files"),
+        )
+        .menu_element_with_check(
+            state.show_dotfiles,
+            Box::new(ToggleDotfiles),
+            view_item(IconName::Asterisk, "Show Dotfiles"),
+        )
+        .menu_element_with_check(
+            state.show_extensions,
+            Box::new(ToggleFileExtensions),
+            view_item(IconName::FileText, "Show File Extensions"),
+        )
+        .separator()
+        .menu_element(
+            Box::new(CustomizeView),
+            view_item(IconName::Settings2, "Customize View…"),
+        )
+}
+
+fn build_quick_action_button(
+    id: &'static str,
+    icon: AssetIcon,
+    label: &'static str,
+    danger: bool,
+    cx: &App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let fg = if danger {
+        cx.theme().danger
+    } else {
+        cx.theme().foreground
+    };
+    let hover_bg = if danger {
+        cx.theme().danger.opacity(0.14)
+    } else {
+        cx.theme().accent
+    };
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_w(px(54.0))
+        .h(px(46.0))
+        .rounded(px(5.0))
+        .items_center()
+        .justify_center()
+        .gap(px(3.0))
+        .cursor_default()
+        .text_color(fg)
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_click(window, cx);
+        })
+        .child(Icon::new(icon).size(px(16.0)))
+        .child(div().text_size(px(11.0)).child(label))
+}
+
+fn item_with_icon(
+    label: impl Into<SharedString>,
+    icon: AssetIcon,
+    action: Option<Box<dyn Action>>,
+    disabled: bool,
+) -> PopupMenuItem {
+    let mut item = PopupMenuItem::new(label)
+        .icon(Icon::new(icon).size(px(14.0)))
+        .disabled(disabled);
+    if let Some(action) = action {
+        item = item.action(action);
+    }
+    item
+}
+
+fn compress_submenu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    menu.submenu_with_icon(
+        Some(Icon::new(AssetIcon::FolderArchive).size(px(14.0))),
+        "Compress to…",
+        window,
+        cx,
+        |sub, _, _| {
+            sub.item(item_with_icon("ZIP File", AssetIcon::Archive, None, true))
+                .item(item_with_icon("RAR File", AssetIcon::Archive, None, true))
+                .item(item_with_icon("7Z File", AssetIcon::Archive, None, true))
+                .separator()
+                .item(item_with_icon(
+                    "More options…",
+                    AssetIcon::SlidersHorizontal,
+                    None,
+                    true,
+                ))
+        },
+    )
+}
+
+fn extract_submenu(
+    menu: PopupMenu,
+    items: &[PathBuf],
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let named_label = if items.len() > 1 {
+        "Extract each to its own folder".to_string()
+    } else {
+        let stem = items.first().map(|p| archive_stem(p)).unwrap_or_default();
+        format!("Extract to \"{stem}\\\"")
+    };
+    menu.submenu_with_icon(
+        Some(Icon::new(AssetIcon::FolderOutput).size(px(14.0))),
+        "Extract…",
+        window,
+        cx,
+        move |sub, _, _| {
+            sub.item(item_with_icon(
+                "Extract here",
+                AssetIcon::FolderDown,
+                None,
+                true,
+            ))
+            .item(item_with_icon("Smart extract", AssetIcon::Zap, None, true))
+            .item(item_with_icon(
+                named_label.clone(),
+                AssetIcon::FolderInput,
+                None,
+                true,
+            ))
+            .item(item_with_icon(
+                "Extract to…",
+                AssetIcon::FolderSearch,
+                None,
+                true,
+            ))
+        },
+    )
+}
+
+fn open_with_image_item(
+    label: impl Into<SharedString>,
+    image: Option<Arc<RenderImage>>,
+    fallback: AssetIcon,
+    action: Option<Box<dyn Action>>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    let label: SharedString = label.into();
+    let mut item = PopupMenuItem::element(move |_, cx| {
+        let icon_el: AnyElement = if let Some(img_arc) = image.clone() {
+            img(img_arc)
+                .w(px(16.0))
+                .h(px(16.0))
+                .object_fit(ObjectFit::Contain)
+                .flex_shrink_0()
+                .into_any_element()
+        } else {
+            Icon::new(fallback)
+                .size(px(14.0))
+                .text_color(cx.theme().foreground)
+                .flex_shrink_0()
+                .into_any_element()
+        };
+        // Pull left across PopupMenu's reserved empty icon column so the image sits on the same
+        // vertical spine as every other row's icon.
+        h_flex()
+            .ml(px(-16.0))
+            .gap(px(6.0))
+            .items_center()
+            .child(
+                div()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_el),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+    })
+    .on_click(on_click);
+    if let Some(action) = action {
+        item = item.action(action);
+    }
+    item
+}
+
+impl ExplorerShell {
+    pub(crate) fn menu_view_state(&self) -> MenuViewState {
+        let active_tab = self.workspace.active_pane().active_tab();
+        MenuViewState {
+            sort_field: active_tab.sort_field(),
+            sort_order: active_tab.sort_order(),
+            group_by: active_tab.group_by(),
+            view_mode: active_tab.view_mode(),
+            sidebar_open: self.workspace.left_sidebar_visible(),
+            right_panel_open: self.workspace.right_panel_visible(),
+            tab_bar_open: self.workspace.tab_bar_visible(),
+            path_bar_open: self.workspace.path_bar_visible(),
+            status_bar_open: self.workspace.status_bar_visible(),
+            show_hidden: self.show_hidden,
+            show_dotfiles: self.show_dotfiles,
+            show_extensions: self.show_file_extensions,
+        }
+    }
+
+    pub(crate) fn dismiss_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ensure the default program icon and `Open with` handler list for `items` are cached,
+    /// fetching in the background on `sta::run_menu` when missing.
+    fn warm_open_metadata(&mut self, items: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(first) = items.first() else {
+            return;
+        };
+        if !first.is_dir()
+            && let Some(key) = open_icon_cache_key(first)
+            && !self.open_icon_cache.contains_key(&key)
+        {
+            self.open_icon_cache.insert(key.clone(), None);
+            let path = first.clone();
+            let this = cx.entity().downgrade();
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Arc<RenderImage>>>(1);
+            sta::run_menu(move |_| {
+                let img = fe_win::default_open_icon(&path, 32).and_then(bgra_to_render_image);
+                let _ = tx.send(img);
+            });
+            cx.spawn(async move |_, cx| {
+                let img = cx
+                    .background_spawn(async move { rx.recv().ok().flatten() })
+                    .await;
+                let _ = this.update(cx, |shell, _| {
+                    shell.open_icon_cache.insert(key, img);
+                });
+            })
+            .detach();
+        }
+
+        if let Some(ext) = openwith::ext_for_items(items)
+            && !self.open_with_cache.contains_key(&ext)
+        {
+            self.open_with_cache.insert(ext.clone(), Vec::new());
+            let ext_query = ext.clone();
+            let this = cx.entity().downgrade();
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<CachedOpenWithApp>>(1);
+            sta::run_menu(move |_| {
+                let apps = openwith::handlers(&ext_query)
+                    .into_iter()
+                    .map(|app| CachedOpenWithApp {
+                        name: app.name,
+                        icon: app.icon.and_then(bgra_to_render_image),
+                    })
+                    .collect();
+                let _ = tx.send(apps);
+            });
+            cx.spawn(async move |_, cx| {
+                if let Some(apps) = cx.background_spawn(async move { rx.recv().ok() }).await {
+                    let _ = this.update(cx, |shell, _| {
+                        shell.open_with_cache.insert(ext, apps);
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn open_background_context_menu(
+        &mut self,
+        pane_id: PaneId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        let can_paste = if self.dry_run {
+            self.dry_run_clipboard
+                .as_ref()
+                .is_some_and(|(p, _)| !p.is_empty())
+        } else {
+            fe_win::clipboard::can_paste()
+        };
+        let undo_label = self.undo_stack.peek_undo().map(|op| op.label());
+        let view_state = self.menu_view_state();
+        let pane_dir = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().path().to_path_buf())
+            .unwrap_or_else(|| self.active_dir());
+        let dir_props = pane_dir.clone();
+        let dir_term = pane_dir;
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |mut menu, window, cx| {
+            let menu_weak = cx.entity().downgrade();
+            menu = menu.action_context(focus.clone()).min_w(px(236.0));
+
+            if can_paste {
+                let shell_paste = shell.clone();
+                let menu_paste = menu_weak.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let shell_paste = shell_paste.clone();
+                            let menu_paste = menu_paste.clone();
+                            h_flex()
+                                .ml(px(-16.0))
+                                .w_full()
+                                .gap(px(2.0))
+                                .child(build_quick_action_button(
+                                    "ctx-paste",
+                                    AssetIcon::ClipboardPaste,
+                                    "Paste",
+                                    false,
+                                    cx,
+                                    move |window, cx| {
+                                        let _ = menu_paste.update(cx, |_, cx| {
+                                            cx.emit(DismissEvent);
+                                        });
+                                        let _ = shell_paste.update(cx, |s, cx| {
+                                            s.paste_items(window, cx);
+                                        });
+                                    },
+                                ))
+                        })
+                        .disabled(true),
+                    )
+                    .separator();
+            }
+
+            let f_view = focus.clone();
+            let f_sort = focus.clone();
+            let f_group = focus.clone();
+
+            menu = menu
+                .submenu_with_icon(
+                    Some(Icon::new(AssetIcon::LayoutGrid).size(px(14.0))),
+                    "View",
+                    window,
+                    cx,
+                    move |sub, _, _| populate_view_menu(sub, f_view.clone(), view_state, false),
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(AssetIcon::ArrowUpDown).size(px(14.0))),
+                    "Sort by",
+                    window,
+                    cx,
+                    move |sub, window, cx| {
+                        populate_sort_menu(sub, f_sort.clone(), view_state, window, cx)
+                    },
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(AssetIcon::ListFilter).size(px(14.0))),
+                    "Group by",
+                    window,
+                    cx,
+                    move |sub, _, _| {
+                        populate_group_by_menu(sub, f_group.clone(), view_state.group_by)
+                    },
+                )
+                .separator();
+
+            if let Some(op_label) = undo_label {
+                menu = menu.item(item_with_icon(
+                    format!("Undo {op_label}"),
+                    AssetIcon::Undo2,
+                    Some(Box::new(UndoAction)),
+                    false,
+                ));
+            }
+
+            let f_new = focus.clone();
+            menu = menu
+                .submenu_with_icon(
+                    Some(Icon::new(AssetIcon::CirclePlus).size(px(14.0))),
+                    "New",
+                    window,
+                    cx,
+                    move |sub, _, _| {
+                        sub.action_context(f_new.clone())
+                            .item(item_with_icon(
+                                "Folder",
+                                AssetIcon::FolderPlus,
+                                Some(Box::new(NewFolder)),
+                                false,
+                            ))
+                            .item(item_with_icon(
+                                "Empty File",
+                                AssetIcon::FilePlus,
+                                Some(Box::new(NewEmptyFile)),
+                                false,
+                            ))
+                    },
+                )
+                .item(
+                    item_with_icon(
+                        "Properties",
+                        AssetIcon::Wrench,
+                        Some(Box::new(ShowProperties)),
+                        false,
+                    )
+                    .on_click(move |_, _, _| {
+                        fe_win::properties(&dir_props);
+                    }),
+                )
+                .separator()
+                .item(
+                    item_with_icon(
+                        "Open in Terminal",
+                        AssetIcon::SquareTerminal,
+                        Some(Box::new(OpenInTerminal)),
+                        false,
+                    )
+                    .on_click(move |_, _, _| {
+                        let _ = fe_win::open_in_terminal(&dir_term);
+                    }),
+                );
+
+            menu
+        });
+    }
+
+    pub(crate) fn open_item_context_menu(
+        &mut self,
+        pane_id: PaneId,
+        clicked_path: PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        let already_selected = self
+            .workspace
+            .pane(pane_id)
+            .is_some_and(|p| p.active_tab().selected_paths().contains(&clicked_path));
+        if !already_selected {
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                pane.active_tab_mut()
+                    .select_all(std::slice::from_ref(&clicked_path));
+            }
+            self.schedule_preview_upgrade(cx);
+        }
+
+        let items = self.selected_paths_in_active_pane();
+        let kind = classify_selection(&items);
+        if kind == MenuKind::Empty {
+            self.open_background_context_menu(pane_id, position, window, cx);
+            return;
+        }
+
+        self.warm_open_metadata(&items, cx);
+
+        let single = items.len() == 1;
+        let first = items[0].clone();
+        let is_lnk = single && fe_win::is_shortcut(&first);
+        let open_icon = if kind == MenuKind::Folders {
+            None
+        } else {
+            open_icon_cache_key(&first)
+                .and_then(|k| self.open_icon_cache.get(&k).cloned().flatten())
+        };
+        let open_with_ext = openwith::ext_for_items(&items);
+        let open_with_apps: Vec<CachedOpenWithApp> = open_with_ext
+            .as_ref()
+            .and_then(|ext| self.open_with_cache.get(ext).cloned())
+            .unwrap_or_default();
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+        let dry_run = self.dry_run;
+        let items_for_menu = items.clone();
+
+        self.show_context_menu(position, window, cx, move |mut menu, window, cx| {
+            let menu_weak = cx.entity().downgrade();
+            menu = menu.action_context(focus.clone()).min_w(px(236.0));
+
+            // Win11 quick-action strip: [Cut | Copy | Rename | Delete] (no Share).
+            let s_cut = shell.clone();
+            let s_copy = shell.clone();
+            let s_ren = shell.clone();
+            let s_del = shell.clone();
+            let m_cut = menu_weak.clone();
+            let m_copy = menu_weak.clone();
+            let m_ren = menu_weak.clone();
+            let m_del = menu_weak.clone();
+
+            menu = menu
+                .item(
+                    PopupMenuItem::element(move |_, cx| {
+                        let sep = |cx: &App| {
+                            div()
+                                .w(px(1.0))
+                                .h(px(22.0))
+                                .bg(cx.theme().border)
+                                .flex_shrink_0()
+                        };
+                        let s_cut = s_cut.clone();
+                        let s_copy = s_copy.clone();
+                        let s_ren = s_ren.clone();
+                        let s_del = s_del.clone();
+                        let m_cut = m_cut.clone();
+                        let m_copy = m_copy.clone();
+                        let m_ren = m_ren.clone();
+                        let m_del = m_del.clone();
+                        h_flex()
+                            .ml(px(-16.0))
+                            .w_full()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(build_quick_action_button(
+                                "ctx-cut",
+                                AssetIcon::Scissors,
+                                "Cut",
+                                false,
+                                cx,
+                                move |window, cx| {
+                                    let _ = m_cut.update(cx, |_, cx| cx.emit(DismissEvent));
+                                    let _ = s_cut.update(cx, |s, cx| s.cut_selection(window, cx));
+                                },
+                            ))
+                            .child(sep(cx))
+                            .child(build_quick_action_button(
+                                "ctx-copy",
+                                AssetIcon::Copy,
+                                "Copy",
+                                false,
+                                cx,
+                                move |window, cx| {
+                                    let _ = m_copy.update(cx, |_, cx| cx.emit(DismissEvent));
+                                    let _ = s_copy.update(cx, |s, cx| s.copy_selection(window, cx));
+                                },
+                            ))
+                            .child(sep(cx))
+                            .child(build_quick_action_button(
+                                "ctx-rename",
+                                AssetIcon::TextCursorInput,
+                                "Rename",
+                                false,
+                                cx,
+                                move |window, cx| {
+                                    let _ = m_ren.update(cx, |_, cx| cx.emit(DismissEvent));
+                                    let _ = s_ren.update(cx, |s, cx| s.start_rename(window, cx));
+                                },
+                            ))
+                            .child(sep(cx))
+                            .child(build_quick_action_button(
+                                "ctx-delete",
+                                AssetIcon::Trash,
+                                "Delete",
+                                true,
+                                cx,
+                                move |window, cx| {
+                                    let _ = m_del.update(cx, |_, cx| cx.emit(DismissEvent));
+                                    let _ = s_del.update(cx, |s, cx| {
+                                        s.request_delete(false, window, cx);
+                                    });
+                                },
+                            ))
+                    })
+                    .disabled(true),
+                )
+                .separator();
+
+            match kind {
+                MenuKind::Folders => {
+                    if single {
+                        let s_tab = shell.clone();
+                        let s_left = shell.clone();
+                        let s_bottom = shell.clone();
+                        let dir_tab = first.clone();
+                        let dir_win = first.clone();
+                        let dir_left = first.clone();
+                        let dir_bottom = first.clone();
+
+                        menu = menu
+                            .item(item_with_icon(
+                                "Open",
+                                AssetIcon::FolderOpen,
+                                Some(Box::new(OpenSelected)),
+                                false,
+                            ))
+                            .item(
+                                PopupMenuItem::new("Open in new tab")
+                                    .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                                    .on_click(move |_, window, cx| {
+                                        let dir = dir_tab.clone();
+                                        let _ = s_tab.update(cx, |s, cx| {
+                                            s.workspace.open_new_tab(pane_id, dir);
+                                            s.reload_pane_and_watch(pane_id, cx);
+                                            let _ = window;
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Open in new window")
+                                    .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        open_explorer_window(Some(dir_win.clone()), dry_run, cx);
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Open to the Right")
+                                    .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let dir = dir_left.clone();
+                                        let _ = s_left.update(cx, |s, cx| {
+                                            s.split_pane_with_dir(
+                                                pane_id,
+                                                SplitDirection::Horizontal,
+                                                false,
+                                                dir,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Open Below")
+                                    .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let dir = dir_bottom.clone();
+                                        let _ = s_bottom.update(cx, |s, cx| {
+                                            s.split_pane_with_dir(
+                                                pane_id,
+                                                SplitDirection::Vertical,
+                                                false,
+                                                dir,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                            .separator();
+                    }
+
+                    menu = menu
+                        .item(item_with_icon(
+                            "Pin to Quick access",
+                            AssetIcon::Pin,
+                            None,
+                            true,
+                        ))
+                        .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
+                        .item(item_with_icon(
+                            "Add to Favorites",
+                            AssetIcon::Star,
+                            None,
+                            true,
+                        ))
+                        .separator();
+
+                    if !single {
+                        menu = menu.item(item_with_icon(
+                            "New Folder from Selection",
+                            AssetIcon::FolderPlus,
+                            Some(Box::new(NewFolderFromSelection)),
+                            false,
+                        ));
+                    }
+
+                    menu = compress_submenu(menu, window, cx)
+                        .item(item_with_icon(
+                            "Create shortcut",
+                            AssetIcon::Link2,
+                            Some(Box::new(CreateShortcut)),
+                            false,
+                        ))
+                        .item(item_with_icon(
+                            "Copy as path",
+                            AssetIcon::Copy,
+                            Some(Box::new(CopyAsPath)),
+                            false,
+                        ));
+
+                    if is_lnk {
+                        let s_loc = shell.clone();
+                        let target_lnk = first.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Open folder location")
+                                .icon(Icon::new(AssetIcon::FolderSymlink).size(px(14.0)))
+                                .on_click(move |_, window, cx| {
+                                    reveal_shortcut_target(
+                                        s_loc.clone(),
+                                        pane_id,
+                                        target_lnk.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        );
+                    }
+
+                    menu = menu
+                        .item(item_with_icon(
+                            "Properties",
+                            AssetIcon::Wrench,
+                            Some(Box::new(ShowProperties)),
+                            false,
+                        ))
+                        .separator()
+                        .item(item_with_icon(
+                            "Open in Terminal",
+                            AssetIcon::SquareTerminal,
+                            Some(Box::new(OpenInTerminal)),
+                            false,
+                        ));
+                }
+
+                MenuKind::Files | MenuKind::Archives => {
+                    let s_open = shell.clone();
+                    let open_paths = items_for_menu.clone();
+                    menu = menu.item(open_with_image_item(
+                        "Open",
+                        open_icon,
+                        AssetIcon::File,
+                        Some(Box::new(OpenSelected)),
+                        move |_, window, cx| {
+                            let _ = window;
+                            let _ = s_open.update(cx, |s, cx| s.open_selected(window, cx));
+                            let _ = &open_paths;
+                        },
+                    ));
+
+                    let ow_items = items_for_menu.clone();
+                    let ow_ext = open_with_ext.clone();
+                    let ow_apps = open_with_apps.clone();
+                    menu = menu
+                        .submenu_with_icon(
+                            Some(Icon::new(AssetIcon::Layers).size(px(14.0))),
+                            "Open with",
+                            window,
+                            cx,
+                            move |mut sub, _, _| {
+                                if let Some(ext) = ow_ext.clone()
+                                    && !ow_apps.is_empty()
+                                {
+                                    for app in ow_apps.iter().take(12) {
+                                        let app_name = app.name.clone();
+                                        let ext_i = ext.clone();
+                                        let items_i = ow_items.clone();
+                                        sub = sub.item(open_with_image_item(
+                                            app.name.clone(),
+                                            app.icon.clone(),
+                                            AssetIcon::AppWindow,
+                                            None,
+                                            move |_, _, _| {
+                                                let ext_i = ext_i.clone();
+                                                let app_name = app_name.clone();
+                                                let items_i = items_i.clone();
+                                                sta::run_menu(move |_| {
+                                                    let _ =
+                                                        openwith::invoke(&ext_i, &app_name, &items_i);
+                                                });
+                                            },
+                                        ));
+                                    }
+                                    sub = sub.separator();
+                                }
+                                let choose_path = ow_items[0].clone();
+                                sub.item(
+                                    PopupMenuItem::new("Choose another app…")
+                                        .icon(Icon::new(AssetIcon::AppWindow).size(px(14.0)))
+                                        .on_click(move |_, _, _| {
+                                            let p = choose_path.clone();
+                                            sta::run_menu(move |owner| {
+                                                let _ = fe_win::open_with_dialog(owner, &p);
+                                            });
+                                        }),
+                                )
+                            },
+                        )
+                        .separator();
+
+                    if kind == MenuKind::Archives {
+                        menu = extract_submenu(menu, &items_for_menu, window, cx).separator();
+                    }
+
+                    menu = menu
+                        .item(item_with_icon(
+                            "Add to Favorites",
+                            AssetIcon::Star,
+                            None,
+                            true,
+                        ))
+                        .separator();
+
+                    if !single {
+                        menu = menu.item(item_with_icon(
+                            "New Folder from Selection",
+                            AssetIcon::FolderPlus,
+                            Some(Box::new(NewFolderFromSelection)),
+                            false,
+                        ));
+                    }
+
+                    menu = compress_submenu(menu, window, cx)
+                        .item(item_with_icon(
+                            "Create shortcut",
+                            AssetIcon::Link2,
+                            Some(Box::new(CreateShortcut)),
+                            false,
+                        ))
+                        .item(item_with_icon(
+                            "Copy as path",
+                            AssetIcon::Copy,
+                            Some(Box::new(CopyAsPath)),
+                            false,
+                        ));
+
+                    if is_lnk {
+                        let s_loc = shell.clone();
+                        let target_lnk = first.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Open file location")
+                                .icon(Icon::new(AssetIcon::FileSymlink).size(px(14.0)))
+                                .on_click(move |_, window, cx| {
+                                    reveal_shortcut_target(
+                                        s_loc.clone(),
+                                        pane_id,
+                                        target_lnk.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        );
+                    }
+
+                    menu = menu.item(item_with_icon(
+                        "Properties",
+                        AssetIcon::Wrench,
+                        Some(Box::new(ShowProperties)),
+                        false,
+                    ));
+                }
+
+                MenuKind::Exe => {
+                    let s_open = shell.clone();
+                    menu = menu.item(open_with_image_item(
+                        "Open",
+                        open_icon,
+                        AssetIcon::AppWindow,
+                        Some(Box::new(OpenSelected)),
+                        move |_, window, cx| {
+                            let _ = s_open.update(cx, |s, cx| s.open_selected(window, cx));
+                        },
+                    ));
+
+                    if single {
+                        let exe_path = first.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Run as administrator")
+                                .icon(Icon::new(AssetIcon::Shield).size(px(14.0)))
+                                .on_click(move |_, _, _| {
+                                    fe_win::run_as_admin(&exe_path);
+                                }),
+                        );
+                    }
+
+                    menu = menu
+                        .separator()
+                        .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
+                        .item(item_with_icon(
+                            "Add to Favorites",
+                            AssetIcon::Star,
+                            None,
+                            true,
+                        ))
+                        .separator();
+
+                    if !single {
+                        menu = menu.item(item_with_icon(
+                            "New Folder from Selection",
+                            AssetIcon::FolderPlus,
+                            Some(Box::new(NewFolderFromSelection)),
+                            false,
+                        ));
+                    }
+
+                    menu = compress_submenu(menu, window, cx)
+                        .item(item_with_icon(
+                            "Create shortcut",
+                            AssetIcon::Link2,
+                            Some(Box::new(CreateShortcut)),
+                            false,
+                        ))
+                        .item(item_with_icon(
+                            "Copy as path",
+                            AssetIcon::Copy,
+                            Some(Box::new(CopyAsPath)),
+                            false,
+                        ))
+                        .item(item_with_icon(
+                            "Properties",
+                            AssetIcon::Wrench,
+                            Some(Box::new(ShowProperties)),
+                            false,
+                        ));
+
+                    if single {
+                        let s_loc = shell.clone();
+                        let exe_loc = first.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("Open file location")
+                                .icon(Icon::new(AssetIcon::FolderOpen).size(px(14.0)))
+                                .on_click(move |_, window, cx| {
+                                    if is_lnk {
+                                        reveal_shortcut_target(
+                                            s_loc.clone(),
+                                            pane_id,
+                                            exe_loc.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else if let Some(parent) = exe_loc.parent() {
+                                        let parent = parent.to_path_buf();
+                                        let target = exe_loc.clone();
+                                        let _ = s_loc.update(cx, |s, cx| {
+                                            s.navigate_pane(pane_id, parent, window, cx);
+                                            if let Some(pane) = s.workspace.pane_mut(pane_id) {
+                                                pane.active_tab_mut()
+                                                    .select_all(std::slice::from_ref(&target));
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                }
+
+                MenuKind::Mixed => {
+                    menu = menu
+                        .item(item_with_icon(
+                            "Add to Favorites",
+                            AssetIcon::Star,
+                            None,
+                            true,
+                        ))
+                        .separator()
+                        .item(item_with_icon(
+                            "New Folder from Selection",
+                            AssetIcon::FolderPlus,
+                            Some(Box::new(NewFolderFromSelection)),
+                            false,
+                        ));
+                    menu = compress_submenu(menu, window, cx)
+                        .item(item_with_icon(
+                            "Copy as path",
+                            AssetIcon::Copy,
+                            Some(Box::new(CopyAsPath)),
+                            false,
+                        ))
+                        .item(item_with_icon(
+                            "Properties",
+                            AssetIcon::Wrench,
+                            Some(Box::new(ShowProperties)),
+                            false,
+                        ));
+                }
+
+                MenuKind::Empty => {}
+            }
+
+            menu
+        });
+    }
+
+    fn show_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) {
+        self.context_menu = None;
+        let menu = PopupMenu::build(window, cx, build);
+        let menu_focus = menu.read(cx).focus_handle(cx);
+        let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.dismiss_context_menu(window, cx);
+        });
+        window.focus(&menu_focus, cx);
+        self.context_menu = Some((menu, position, sub));
+        cx.notify();
+    }
+}
+
+fn reveal_shortcut_target(
+    shell: WeakEntity<ExplorerShell>,
+    pane_id: PaneId,
+    lnk_path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { fe_win::shortcut::resolve(&lnk_path).ok() })
+                .await;
+            if let Some(info) = resolved
+                && !info.target.as_os_str().is_empty()
+                && let Some(parent) = info.target.parent()
+            {
+                let parent = parent.to_path_buf();
+                let target = info.target;
+                let _ = cx.update(|window, cx| {
+                    let _ = shell.update(cx, |s, cx| {
+                        s.navigate_pane(pane_id, parent, window, cx);
+                        if let Some(pane) = s.workspace.pane_mut(pane_id) {
+                            pane.active_tab_mut()
+                                .select_all(std::slice::from_ref(&target));
+                        }
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+}
