@@ -13,7 +13,6 @@ use gpui_kit::component::{
     menu::DropdownMenu as _,
     scroll::Scrollbar,
     status_bar::StatusBar,
-    switch::Switch,
     tooltip::Tooltip,
     v_flex,
 };
@@ -651,6 +650,7 @@ impl ExplorerShell {
                             "Toggle Right Panel (Preview & Properties)",
                             |this, _, _, cx| {
                                 this.workspace.toggle_right_panel();
+                                this.schedule_preview_upgrade(cx);
                                 cx.notify();
                             },
                             cx,
@@ -663,32 +663,12 @@ impl ExplorerShell {
         let active = self.workspace.activity();
         let sidebar_open = self.workspace.sidebar_visible();
 
-        let items = [
-            (
-                "activity-explorer",
-                ActivitySection::Explorer,
-                IconName::Folder,
-                "Explorer",
-            ),
-            (
-                "activity-search",
-                ActivitySection::Search,
-                IconName::Search,
-                "Search",
-            ),
-            (
-                "activity-bookmarks",
-                ActivitySection::Bookmarks,
-                IconName::Star,
-                "Bookmarks",
-            ),
-            (
-                "activity-operations",
-                ActivitySection::Operations,
-                IconName::Inbox,
-                "Operations",
-            ),
-        ];
+        let items = [(
+            "activity-explorer",
+            ActivitySection::Explorer,
+            IconName::Folder,
+            "Explorer",
+        )];
 
         let top_buttons: Vec<AnyElement> = items
             .into_iter()
@@ -766,9 +746,6 @@ impl ExplorerShell {
         let activity = self.workspace.activity();
         let heading = match activity {
             ActivitySection::Explorer => "EXPLORER",
-            ActivitySection::Search => "SEARCH",
-            ActivitySection::Bookmarks => "BOOKMARKS",
-            ActivitySection::Operations => "OPERATIONS",
             ActivitySection::Settings => "SETTINGS",
         };
 
@@ -848,15 +825,6 @@ impl ExplorerShell {
                     .child(match activity {
                         ActivitySection::Explorer => {
                             self.render_sidebar_explorer(cx).into_any_element()
-                        }
-                        ActivitySection::Search => {
-                            self.render_sidebar_search(cx).into_any_element()
-                        }
-                        ActivitySection::Bookmarks => {
-                            self.render_sidebar_bookmarks(cx).into_any_element()
-                        }
-                        ActivitySection::Operations => {
-                            self.render_sidebar_operations(cx).into_any_element()
                         }
                         ActivitySection::Settings => {
                             self.render_sidebar_settings(cx).into_any_element()
@@ -1065,94 +1033,29 @@ impl ExplorerShell {
             .into_any_element()
     }
 
-    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar_settings(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .child(Input::new(&self.search_input).xsmall().cleanable(true))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if self.filter_query.is_empty() {
-                        "Type to filter items in the active pane.".to_string()
-                    } else {
-                        format!("Filtering active pane by \"{}\"", self.filter_query)
-                    }),
-            )
-    }
-
-    fn render_sidebar_bookmarks(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap(px(6.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .child(
-                div()
-                    .text_size(px(ROW_FONT_SIZE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Pinned Folders"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Custom pinned workspaces will appear here."),
-            )
-    }
-
-    fn render_sidebar_operations(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap(px(6.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .child(
-                div()
-                    .text_size(px(ROW_FONT_SIZE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("No active transfers"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Copy, move, and delete jobs will appear here in Phase 2."),
-            )
-    }
-
-    fn render_sidebar_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        v_flex()
-                            .child(div().text_size(px(ROW_FONT_SIZE)).child("Show hidden files"))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Shortcut: Ctrl+H"),
-                            ),
-                    )
-                    .child(
-                        Switch::new("setting-show-hidden")
-                            .checked(self.show_hidden)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.set_show_hidden(*checked, cx);
-                            })),
-                    ),
-            )
     }
 
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (sel_count, sel_bytes) = self.selected_summary();
         let selected = self.selected_entry();
+        let width_cell = self.preview_width.clone();
+        // Always mounted on the scroll container so preview_width stays accurate across
+        // folders, documents, and media without triggering second-frame resize jumps.
+        let panel_measure_canvas = canvas(
+            move |bounds, window, _| {
+                // Subtract outer p(12) * 2 + card p(8) * 2 + card border(1) * 2 = 42px
+                let measured: f32 = (f32::from(bounds.size.width) - 42.0).max(120.0);
+                if (measured - width_cell.get()).abs() > 1.0 {
+                    width_cell.set(measured);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
 
         v_flex()
             .size_full()
@@ -1163,7 +1066,6 @@ impl ExplorerShell {
                     .h(px(TAB_STRIP_HEIGHT))
                     .px(px(12.0))
                     .items_center()
-                    .justify_between()
                     .border_b_1()
                     .border_color(cx.theme().sidebar_border)
                     .child(
@@ -1172,133 +1074,204 @@ impl ExplorerShell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
                             .child("PREVIEW & PROPERTIES"),
-                    )
-                    .child(Self::render_toolbar_icon_button(
-                        "right-panel-close",
-                        IconName::Close,
-                        false,
-                        false,
-                        "Close Right Panel",
-                        |this, _, _, cx| {
-                            this.workspace.toggle_right_panel();
-                            cx.notify();
-                        },
-                        cx,
-                    )),
+                    ),
             )
             .child(
-                v_flex()
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .p(px(12.0))
-                    .gap(px(12.0))
-                    .child(if sel_count > 1 {
+                    .w_full()
+                    .child(panel_measure_canvas)
+                    .child(
                         v_flex()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(ROW_FONT_SIZE))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().foreground)
-                                    .child(format!("{sel_count} items selected")),
-                            )
-                            .child(Self::render_prop_row(
-                                "Total Size",
-                                format_bytes(sel_bytes),
-                                cx,
-                            ))
-                            .into_any_element()
-                    } else {
-                        match selected {
-                        Some(entry) => {
-                            let size_text = entry
-                                .size_bytes_value()
-                                .map(format_bytes)
-                                .unwrap_or_else(|| "Folder".to_string());
-                            let (preview_key, preview_kind) = image_cache_key(entry, 192, true);
-                            let preview_img = match self.icon_cache.get(&preview_key) {
-                                Some(cached) => cached.clone(),
-                                None => {
-                                    self.icon_pool.request(
-                                        preview_key,
-                                        entry.path().to_path_buf(),
-                                        192,
-                                        preview_kind,
-                                    );
-                                    None
-                                }
-                            };
-                            v_flex()
-                                .gap(px(12.0))
-                                .child(
-                                    v_flex()
-                                        .h(px(148.0))
-                                        .w_full()
-                                        .p(px(8.0))
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(6.0))
-                                        .bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .child(if let Some(render_img) = preview_img {
-                                            img(render_img)
-                                                .max_w_full()
-                                                .max_h(px(132.0))
-                                                .object_fit(ObjectFit::Contain)
-                                                .into_any_element()
+                            .id("right-panel-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .p(px(12.0))
+                            .gap(px(12.0))
+                            .child(if sel_count > 1 {
+                                v_flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(ROW_FONT_SIZE))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().foreground)
+                                            .child(format!("{sel_count} items selected")),
+                                    )
+                                    .child(Self::render_prop_row(
+                                        "Total Size",
+                                        format_bytes(sel_bytes),
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                match selected {
+                                    Some(entry) => {
+                                        let size_text = entry
+                                            .size_bytes_value()
+                                            .map(format_bytes)
+                                            .unwrap_or_else(|| "Folder".to_string());
+                                        let is_media = fe_win::is_image_ext(entry.extension())
+                                            || fe_win::is_video_ext(entry.extension());
+                                        let thumb_req = if is_media { 384 } else { 256 };
+                                        let (preview_key, preview_kind) =
+                                            image_cache_key(entry, thumb_req, true);
+                                        let preview_img = match self.icon_cache.get(&preview_key) {
+                                            Some(cached) => cached.clone(),
+                                            None => {
+                                                // Progressive instant fallback: show any already-cached
+                                                // thumbnail size while @384 loads in the background.
+                                                if is_media {
+                                                    self.best_cached_thumb(entry.path())
+                                                } else {
+                                                    self.icon_pool.request(
+                                                        preview_key,
+                                                        entry.path().to_path_buf(),
+                                                        thumb_req,
+                                                        preview_kind,
+                                                    );
+                                                    None
+                                                }
+                                            }
+                                        };
+                                        let preview_box = if is_media
+                                            && preview_kind == ImageKind::Thumbnail
+                                        {
+                                            let avail_w = self.preview_width.get().max(120.0);
+                                            let raw_aspect = preview_img
+                                                .as_ref()
+                                                .map(|im| {
+                                                    let s = im.size(0);
+                                                    (s.width.0 as f32).max(1.0)
+                                                        / (s.height.0 as f32).max(1.0)
+                                                })
+                                                .or_else(|| {
+                                                    self.photo_aspects
+                                                        .get(entry.path())
+                                                        .copied()
+                                                        .filter(|a| a.is_finite() && *a > 0.0)
+                                                })
+                                                .unwrap_or(16.0 / 9.0);
+                                            // Limit vertical preview height to a 9:16 portrait frame
+                                            // and keep ultra-wide banners readable.
+                                            let aspect = raw_aspect.clamp(9.0 / 16.0, 21.0 / 9.0);
+                                            let img_h = (avail_w / aspect).max(96.0);
+                                            v_flex()
+                                                .w_full()
+                                                .flex_shrink_0()
+                                                .p(px(8.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(6.0))
+                                                .bg(cx.theme().background)
+                                                .border_1()
+                                                .border_color(cx.theme().border)
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(img_h))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(
+                                                            if let Some(render_img) = preview_img {
+                                                                img(render_img)
+                                                                    .size_full()
+                                                                    .object_fit(ObjectFit::Contain)
+                                                                    .into_any_element()
+                                                            } else {
+                                                                Icon::new(IconName::File)
+                                                                    .size(px(36.0))
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    )
+                                                                    .into_any_element()
+                                                            },
+                                                        ),
+                                                )
                                         } else {
-                                            Icon::new(if entry.is_dir() {
-                                                IconName::Folder
-                                            } else {
-                                                IconName::File
-                                            })
-                                            .size(px(36.0))
-                                            .text_color(cx.theme().muted_foreground)
+                                            v_flex()
+                                                .h(px(148.0))
+                                                .w_full()
+                                                .flex_shrink_0()
+                                                .p(px(8.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(6.0))
+                                                .bg(cx.theme().background)
+                                                .border_1()
+                                                .border_color(cx.theme().border)
+                                                .child(if let Some(render_img) = preview_img {
+                                                    img(render_img)
+                                                        .max_w_full()
+                                                        .max_h(px(132.0))
+                                                        .object_fit(ObjectFit::Contain)
+                                                        .into_any_element()
+                                                } else {
+                                                    Icon::new(if entry.is_dir() {
+                                                        IconName::Folder
+                                                    } else {
+                                                        IconName::File
+                                                    })
+                                                    .size(px(36.0))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .into_any_element()
+                                                })
+                                        };
+                                        v_flex()
+                                            .flex_shrink_0()
+                                            .gap(px(12.0))
+                                            .child(preview_box)
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(ROW_FONT_SIZE))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(cx.theme().foreground)
+                                                            .truncate()
+                                                            .child(entry.name().to_string()),
+                                                    )
+                                                    .child(Self::render_prop_row(
+                                                        "Type",
+                                                        entry.type_label(),
+                                                        cx,
+                                                    ))
+                                                    .child(Self::render_prop_row(
+                                                        "Size",
+                                                        size_text,
+                                                        cx,
+                                                    ))
+                                                    .child(Self::render_prop_row(
+                                                        "Modified",
+                                                        entry.modified_label_value().to_string(),
+                                                        cx,
+                                                    ))
+                                                    .child(Self::render_prop_row(
+                                                        "Location",
+                                                        entry
+                                                            .path()
+                                                            .parent()
+                                                            .map(|p| p.display().to_string())
+                                                            .unwrap_or_default(),
+                                                        cx,
+                                                    )),
+                                            )
                                             .into_any_element()
-                                        }),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap(px(8.0))
+                                    }
+                                    None => div()
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().muted_foreground)
                                         .child(
-                                            div()
-                                                .text_size(px(ROW_FONT_SIZE))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(cx.theme().foreground)
-                                                .truncate()
-                                                .child(entry.name().to_string()),
+                                            "Select a file or folder to view its preview and properties.",
                                         )
-                                        .child(Self::render_prop_row(
-                                            "Type",
-                                            entry.type_label(),
-                                            cx,
-                                        ))
-                                        .child(Self::render_prop_row("Size", size_text, cx))
-                                        .child(Self::render_prop_row(
-                                            "Modified",
-                                            entry.modified_label_value().to_string(),
-                                            cx,
-                                        ))
-                                        .child(Self::render_prop_row(
-                                            "Location",
-                                            entry
-                                                .path()
-                                                .parent()
-                                                .map(|p| p.display().to_string())
-                                                .unwrap_or_default(),
-                                            cx,
-                                        )),
-                                )
-                                .into_any_element()
-                        }
-                        None => div()
-                            .text_size(px(12.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Select a file or folder to view its preview and properties.")
-                            .into_any_element(),
-                    }
-                    }),
+                                        .into_any_element(),
+                                }
+                            }),
+                    ),
             )
     }
 
@@ -1609,7 +1582,9 @@ impl ExplorerShell {
                         SortField::Name,
                         sort_field,
                         sort_order,
-                        None,
+                        px(220.0),
+                        1.0,
+                        0.05,
                         true,
                         cx,
                     ))
@@ -1619,7 +1594,9 @@ impl ExplorerShell {
                         SortField::Modified,
                         sort_field,
                         sort_order,
-                        Some(px(144.0)),
+                        px(144.0),
+                        0.0,
+                        1.0,
                         true,
                         cx,
                     ))
@@ -1629,7 +1606,9 @@ impl ExplorerShell {
                         SortField::Type,
                         sort_field,
                         sort_order,
-                        Some(px(114.0)),
+                        px(114.0),
+                        0.0,
+                        1.0,
                         true,
                         cx,
                     ))
@@ -1639,7 +1618,9 @@ impl ExplorerShell {
                         SortField::Size,
                         sort_field,
                         sort_order,
-                        Some(px(94.0)),
+                        px(94.0),
+                        0.0,
+                        1.0,
                         false,
                         cx,
                     )),
@@ -2110,8 +2091,8 @@ impl ExplorerShell {
                             }),
                         )
                         .size_full();
-                        if let Some(handle) = grid_scroll_handle {
-                            list = list.track_scroll(&handle);
+                        if let Some(handle) = grid_scroll_handle.as_ref() {
+                            list = list.track_scroll(handle);
                         }
 
                         div()
@@ -2119,6 +2100,13 @@ impl ExplorerShell {
                             .size_full()
                             .children(measure_canvas)
                             .child(list)
+                            .when_some(grid_scroll_handle, |container, handle| {
+                                container.child(
+                                    Scrollbar::vertical(&handle).id(ElementId::Name(
+                                        format!("pictures-vscrollbar-{pane_key}").into(),
+                                    )),
+                                )
+                            })
                             .into_any_element()
                     } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
                         let is_large = view_mode == ViewMode::LargeIcons;
@@ -2543,8 +2531,8 @@ impl ExplorerShell {
                             }),
                         )
                         .size_full();
-                        if let Some(handle) = grid_scroll_handle {
-                            list = list.track_scroll(&handle);
+                        if let Some(handle) = grid_scroll_handle.as_ref() {
+                            list = list.track_scroll(handle);
                         }
 
                         div()
@@ -2552,6 +2540,13 @@ impl ExplorerShell {
                             .size_full()
                             .children(measure_canvas)
                             .child(list)
+                            .when_some(grid_scroll_handle, |container, handle| {
+                                container.child(
+                                    Scrollbar::vertical(&handle).id(ElementId::Name(
+                                        format!("icons-vscrollbar-{pane_key}").into(),
+                                    )),
+                                )
+                            })
                             .into_any_element()
                     } else if view_mode == ViewMode::Columns {
                         // Columns start at the current folder (no ancestor columns);
@@ -2596,13 +2591,13 @@ impl ExplorerShell {
                             let col_count = col_rows.len();
                             let selected_for_col = selected_paths.clone();
 
+                            let show_col_vscroll = !col_loading && !col_rows.is_empty();
+
                             let col_el = div()
                                 .id(ElementId::Name(
                                     format!("col-{pane_key}-{col_ix}").into(),
                                 ))
-                                .w(px(230.0))
-                                .h_full()
-                                .flex_shrink_0()
+                                .size_full()
                                 .border_r_1()
                                 .border_color(cx.theme().border)
                                 .py(px(4.0))
@@ -2731,97 +2726,103 @@ impl ExplorerShell {
                                                                     .into_any_element()
                                                                 };
 
-                                                            h_flex()
-                                                                .id(ElementId::Name(
-                                                                    format!(
-                                                                        "col-row-{pane_key}-{col_ix}-{}",
-                                                                        entry
-                                                                            .path()
-                                                                            .to_string_lossy()
-                                                                    )
-                                                                    .into(),
-                                                                ))
-                                                                .h(px(ROW_HEIGHT))
-                                                                .mx(px(ROW_INSET_X))
-                                                                .px(px(8.0))
-                                                                .gap(px(6.0))
-                                                                .rounded(px(4.0))
-                                                                .items_center()
-                                                                .justify_between()
-                                                                .text_size(px(ROW_FONT_SIZE))
-                                                                .when(is_selected, |row| {
-                                                                    row.bg(cx.theme().table_active)
-                                                                })
-                                                                .when(!is_selected, |row| {
-                                                                    row.hover(|style| {
-                                                                        style.bg(
-                                                                            cx.theme().table_hover,
-                                                                        )
-                                                                    })
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    move |this,
-                                                                          event: &ClickEvent,
-                                                                          window,
-                                                                          cx| {
-                                                                        if event.click_count() >= 2
-                                                                        {
-                                                                            if is_dir {
-                                                                                this.navigate_pane(
-                                                                                    pane_id,
-                                                                                    entry_path
-                                                                                        .clone(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            } else {
-                                                                                fe_win::open_path(
-                                                                                    &entry_path,
-                                                                                );
-                                                                            }
-                                                                        } else {
-                                                                            this.select_column_entry(
-                                                                                pane_id,
-                                                                                col_ix,
-                                                                                entry_path.clone(),
-                                                                                is_dir,
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        }
-                                                                    },
-                                                                ))
+                                                            div()
+                                                                .w_full()
+                                                                .px(px(ROW_INSET_X))
                                                                 .child(
                                                                     h_flex()
-                                                                        .flex_1()
-                                                                        .min_w_0()
+                                                                        .id(ElementId::Name(
+                                                                            format!(
+                                                                                "col-row-{pane_key}-{col_ix}-{}",
+                                                                                entry
+                                                                                    .path()
+                                                                                    .to_string_lossy()
+                                                                            )
+                                                                            .into(),
+                                                                        ))
+                                                                        .h(px(ROW_HEIGHT))
+                                                                        .w_full()
+                                                                        .px(px(8.0))
                                                                         .gap(px(6.0))
+                                                                        .rounded(px(4.0))
                                                                         .items_center()
-                                                                        .child(icon_el)
+                                                                        .justify_between()
+                                                                        .text_size(px(ROW_FONT_SIZE))
+                                                                        .when(is_selected, |row| {
+                                                                            row.bg(cx.theme().table_active)
+                                                                        })
+                                                                        .when(!is_selected, |row| {
+                                                                            row.hover(|style| {
+                                                                                style.bg(
+                                                                                    cx.theme().table_hover,
+                                                                                )
+                                                                            })
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this,
+                                                                                  event: &ClickEvent,
+                                                                                  window,
+                                                                                  cx| {
+                                                                                if event.click_count() >= 2
+                                                                                {
+                                                                                    if is_dir {
+                                                                                        this.navigate_pane(
+                                                                                            pane_id,
+                                                                                            entry_path
+                                                                                                .clone(),
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    } else {
+                                                                                        fe_win::open_path(
+                                                                                            &entry_path,
+                                                                                        );
+                                                                                    }
+                                                                                } else {
+                                                                                    this.select_column_entry(
+                                                                                        pane_id,
+                                                                                        col_ix,
+                                                                                        entry_path.clone(),
+                                                                                        is_dir,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                }
+                                                                            },
+                                                                        ))
                                                                         .child(
-                                                                            div()
-                                                                                .truncate()
+                                                                            h_flex()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .gap(px(6.0))
+                                                                                .items_center()
+                                                                                .child(icon_el)
                                                                                 .child(
-                                                                                    entry
-                                                                                        .display_name(
-                                                                                            show_extensions,
-                                                                                        )
-                                                                                        .to_string(),
+                                                                                    div()
+                                                                                        .truncate()
+                                                                                        .child(
+                                                                                            entry
+                                                                                                .display_name(
+                                                                                                    show_extensions,
+                                                                                                )
+                                                                                                .to_string(),
+                                                                                        ),
                                                                                 ),
-                                                                        ),
-                                                                )
-                                                                .when(is_dir, |row| {
-                                                                    row.child(
-                                                                        Icon::new(
-                                                                            IconName::ChevronRight,
                                                                         )
-                                                                        .size(px(12.0))
-                                                                        .text_color(
-                                                                            cx.theme()
-                                                                                .muted_foreground,
-                                                                        ),
-                                                                    )
-                                                                })
+                                                                        .when(is_dir, |row| {
+                                                                            row.child(
+                                                                                Icon::new(
+                                                                                    IconName::ChevronRight,
+                                                                                )
+                                                                                .size(px(12.0))
+                                                                                .flex_shrink_0()
+                                                                                .text_color(
+                                                                                    cx.theme()
+                                                                                        .muted_foreground,
+                                                                                ),
+                                                                            )
+                                                                        }),
+                                                                )
                                                                 .into_any_element()
                                                         }
                                                     })
@@ -2832,6 +2833,19 @@ impl ExplorerShell {
                                     .track_scroll(&col_handle)
                                     .size_full()
                                     .into_any_element()
+                                });
+                            let col_el = div()
+                                .relative()
+                                .w(px(230.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .child(col_el)
+                                .when(show_col_vscroll, |container| {
+                                    container.child(
+                                        Scrollbar::vertical(&col_handle).id(ElementId::Name(
+                                            format!("col-vscrollbar-{pane_key}-{col_ix}").into(),
+                                        )),
+                                    )
                                 });
                             miller_strip = miller_strip.child(col_el);
                         }
@@ -2994,8 +3008,7 @@ impl ExplorerShell {
                                                 .id(row_id)
                                                 .h(px(ROW_HEIGHT))
                                                 .w_full()
-                                                .px(px(8.0))
-                                                .gap(px(8.0))
+                                                .px(px(4.0))
                                                 .rounded(px(4.0))
                                                 .items_center()
                                                 .text_size(px(ROW_FONT_SIZE))
@@ -3040,9 +3053,13 @@ impl ExplorerShell {
                                                 ))
                                                 .child(
                                                     h_flex()
-                                                        .flex_1()
+                                                        .flex_basis(px(220.0))
+                                                        .flex_grow(1.0)
+                                                        .flex_shrink(0.05)
                                                         .min_w_0()
-                                                        .pl(px(indent_px))
+                                                        .overflow_hidden()
+                                                        .px(px(8.0))
+                                                        .pl(px(8.0 + indent_px))
                                                         .gap(px(6.0))
                                                         .items_center()
                                                         .when(is_tree_details, |row| {
@@ -3137,8 +3154,12 @@ impl ExplorerShell {
                                                 )
                                                 .child(
                                                     div()
-                                                        .w(px(136.0))
-                                                        .flex_shrink_0()
+                                                        .flex_basis(px(144.0))
+                                                        .flex_grow_0()
+                                                        .flex_shrink(1.0)
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .px(px(8.0))
                                                         .text_size(px(12.0))
                                                         .text_color(cx.theme().muted_foreground)
                                                         .truncate()
@@ -3150,8 +3171,12 @@ impl ExplorerShell {
                                                 )
                                                 .child(
                                                     div()
-                                                        .w(px(106.0))
-                                                        .flex_shrink_0()
+                                                        .flex_basis(px(114.0))
+                                                        .flex_grow_0()
+                                                        .flex_shrink(1.0)
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .px(px(8.0))
                                                         .text_size(px(12.0))
                                                         .text_color(cx.theme().muted_foreground)
                                                         .truncate()
@@ -3159,11 +3184,16 @@ impl ExplorerShell {
                                                 )
                                                 .child(
                                                     div()
-                                                        .w(px(86.0))
-                                                        .flex_shrink_0()
+                                                        .flex_basis(px(94.0))
+                                                        .flex_grow_0()
+                                                        .flex_shrink(1.0)
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .px(px(8.0))
                                                         .text_size(px(12.0))
                                                         .text_color(cx.theme().muted_foreground)
                                                         .text_right()
+                                                        .truncate()
                                                         .child(size_text),
                                                 ),
                                         )
@@ -3174,10 +3204,21 @@ impl ExplorerShell {
                             }),
                         )
                         .size_full();
-                        if let Some(handle) = scroll_handle {
-                            list = list.track_scroll(&handle);
+                        if let Some(handle) = scroll_handle.as_ref() {
+                            list = list.track_scroll(handle);
                         }
-                        list.into_any_element()
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(list)
+                            .when_some(scroll_handle, |container, handle| {
+                                container.child(
+                                    Scrollbar::vertical(&handle).id(ElementId::Name(
+                                        format!("list-vscrollbar-{pane_key}").into(),
+                                    )),
+                                )
+                            })
+                            .into_any_element()
                     }),
             )
             .into_any_element()
@@ -3190,7 +3231,9 @@ impl ExplorerShell {
         field: SortField,
         active_field: SortField,
         active_order: SortOrder,
-        fixed_width: Option<Pixels>,
+        basis: Pixels,
+        grow: f32,
+        shrink: f32,
         show_right_border: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3207,19 +3250,22 @@ impl ExplorerShell {
             .px(px(8.0))
             .gap(px(4.0))
             .items_center()
+            .flex_basis(basis)
+            .flex_grow(grow)
+            .flex_shrink(shrink)
+            .min_w_0()
+            .overflow_hidden()
             .when(show_right_border, |this| {
                 this.border_r_1().border_color(cx.theme().table_row_border)
             })
-            .when_some(fixed_width, |this, w| this.w(w).flex_shrink_0())
-            .when(fixed_width.is_none(), |this| this.flex_1().min_w_0())
             .when(field == SortField::Size, |this| this.justify_end())
             .hover(|style| style.text_color(cx.theme().foreground))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_sort(pane_id, field, cx);
             }))
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
             .when(is_active, |this| {
-                this.child(Icon::new(sort_icon).size(px(12.0)))
+                this.child(Icon::new(sort_icon).size(px(12.0)).flex_shrink_0())
             })
     }
 

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel as channel;
 use fe_core::{
@@ -70,6 +70,7 @@ pub struct ExplorerShell {
     pub(crate) col_scroll_handles: HashMap<(PaneId, usize), UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
     pub(crate) pane_widths: HashMap<PaneId, Rc<Cell<f32>>>,
+    pub(crate) preview_width: Rc<Cell<f32>>,
     pub(crate) show_hidden: bool,
     pub(crate) show_dotfiles: bool,
     pub(crate) show_file_extensions: bool,
@@ -86,6 +87,8 @@ pub struct ExplorerShell {
     load_cancels: HashMap<PaneId, Arc<AtomicBool>>,
     _load_tasks: HashMap<PaneId, Task<()>>,
     _subdir_tasks: HashMap<PathBuf, Task<()>>,
+    last_selection_at: Instant,
+    _preview_upgrade_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,6 +292,7 @@ impl ExplorerShell {
             col_scroll_handles: HashMap::new(),
             miller_scroll_handles,
             pane_widths,
+            preview_width: Rc::new(Cell::new(258.0)),
             show_hidden: false,
             show_dotfiles: false,
             show_file_extensions: true,
@@ -305,6 +309,8 @@ impl ExplorerShell {
             load_cancels: HashMap::new(),
             _load_tasks: HashMap::new(),
             _subdir_tasks: HashMap::new(),
+            last_selection_at: Instant::now() - Duration::from_secs(1),
+            _preview_upgrade_task: None,
             _subscriptions: vec![search_sub],
         };
 
@@ -577,6 +583,7 @@ impl ExplorerShell {
         if is_dir {
             self.ensure_subdir_loaded(pane_id, path, cx);
         } else {
+            self.schedule_preview_upgrade(cx);
             cx.notify();
         }
     }
@@ -888,6 +895,59 @@ impl ExplorerShell {
         (((inner_w + 8.0) / (tile_w + 8.0)).floor() as usize).max(1)
     }
 
+    pub(crate) fn best_cached_thumb(&self, path: &Path) -> Option<Arc<RenderImage>> {
+        let path_str = path.to_string_lossy();
+        for size in [384u32, 320, 256, 192, 128, 96, 64, 48] {
+            let key = format!("thumb:{path_str}@{size}");
+            if let Some(Some(img)) = self.icon_cache.get(&key) {
+                return Some(img.clone());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn schedule_preview_upgrade(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let rapid = now.duration_since(self.last_selection_at) < Duration::from_millis(120);
+        self.last_selection_at = now;
+        self._preview_upgrade_task = None;
+
+        if !self.workspace.right_panel_visible() {
+            return;
+        }
+        let Some(entry) = self.selected_entry().cloned() else {
+            return;
+        };
+        let is_media =
+            fe_win::is_image_ext(entry.extension()) || fe_win::is_video_ext(entry.extension());
+        let thumb_req = if is_media { 384 } else { 256 };
+        let (preview_key, preview_kind) = image_cache_key(&entry, thumb_req, true);
+        if self.icon_cache.contains_key(&preview_key) {
+            return;
+        }
+
+        let path = entry.path().to_path_buf();
+        if !rapid {
+            self.icon_pool
+                .request(preview_key, path, thumb_req, preview_kind);
+            return;
+        }
+
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(75))
+                .await;
+            let _ = this.update(cx, |shell, _| {
+                if !shell.icon_cache.contains_key(&preview_key) {
+                    shell
+                        .icon_pool
+                        .request(preview_key, path, thumb_req, preview_kind);
+                }
+            });
+        });
+        self._preview_upgrade_task = Some(task);
+    }
+
     pub(crate) fn select_entry_with_modifiers(
         &mut self,
         pane_id: PaneId,
@@ -912,6 +972,7 @@ impl ExplorerShell {
                 tab.set_selected_path(Some(path));
             }
         }
+        self.schedule_preview_upgrade(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -954,6 +1015,7 @@ impl ExplorerShell {
         } else if let Some(handle) = self.scroll_handles.get(&pane_id) {
             handle.scroll_to_item(next_ix, ScrollStrategy::Nearest);
         }
+        self.schedule_preview_upgrade(cx);
         cx.notify();
     }
 
@@ -976,6 +1038,7 @@ impl ExplorerShell {
         } else if let Some(handle) = self.scroll_handles.get(&pane_id) {
             handle.scroll_to_item(target_ix, ScrollStrategy::Nearest);
         }
+        self.schedule_preview_upgrade(cx);
         cx.notify();
     }
 
@@ -1220,33 +1283,41 @@ impl ExplorerShell {
         let left_visible = self.workspace.sidebar_visible();
         let right_visible = self.workspace.right_panel_visible();
 
-        if !left_visible && !right_visible {
-            return panes_area;
-        }
+        let left_child: AnyElement = if left_visible {
+            self.render_sidebar(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let right_child: AnyElement = if right_visible {
+            self.render_right_panel(cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
-        let mut group = h_resizable("shell-split").with_state(&self.shell_split);
-        if left_visible {
-            group = group.child(
+        h_resizable("shell-split")
+            .with_state(&self.shell_split)
+            .child(
                 resizable_panel()
+                    .visible(left_visible)
+                    .fixed()
                     .size(px(166.0))
                     .size_range(px(120.0)..px(420.0))
-                    .child(self.render_sidebar(cx)),
-            );
-        }
-        group = group.child(
-            resizable_panel()
-                .size_range(px(260.0)..px(6000.0))
-                .child(panes_area),
-        );
-        if right_visible {
-            group = group.child(
+                    .child(left_child),
+            )
+            .child(
                 resizable_panel()
-                    .size(px(260.0))
-                    .size_range(px(200.0)..px(460.0))
-                    .child(self.render_right_panel(cx)),
-            );
-        }
-        group.into_any_element()
+                    .size_range(px(260.0)..px(6000.0))
+                    .child(panes_area),
+            )
+            .child(
+                resizable_panel()
+                    .visible(right_visible)
+                    .fixed()
+                    .size(px(300.0))
+                    .size_range(px(240.0)..px(520.0))
+                    .child(right_child),
+            )
+            .into_any_element()
     }
 }
 
@@ -1321,6 +1392,7 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
                 this.workspace.toggle_right_panel();
+                this.schedule_preview_upgrade(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleStatusBar, _, cx| {

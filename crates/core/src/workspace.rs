@@ -7,9 +7,6 @@ use crate::{GroupBy, SortField, SortOrder, ViewMode};
 pub enum ActivitySection {
     #[default]
     Explorer,
-    Search,
-    Bookmarks,
-    Operations,
     Settings,
 }
 
