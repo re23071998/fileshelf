@@ -1563,6 +1563,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs 6.0.0",
  "fe-core",
+ "log",
  "notify 8.2.2",
  "parking_lot",
  "windows",

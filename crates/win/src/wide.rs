@@ -26,3 +26,17 @@ pub fn long_path(path: &Path) -> Vec<u16> {
     };
     wide(OsStr::new(&prefixed))
 }
+
+/// Normalize a path for Windows shell APIs (`SHCreateItemFromParsingName`, `SHParseDisplayName`),
+/// which reject forward slashes and verbatim `\\?\` prefixes.
+pub fn shell_name(path: &Path) -> Vec<u16> {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let clean = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    };
+    wide(OsStr::new(&clean))
+}

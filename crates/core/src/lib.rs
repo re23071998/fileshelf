@@ -3,6 +3,7 @@ mod group;
 mod model;
 mod sort;
 mod thumbcache;
+mod undo;
 mod workspace;
 
 pub use filter::NameFilter;
@@ -13,6 +14,7 @@ pub use model::{
 };
 pub use sort::{natural_cmp, set_char_collator, sort_entries};
 pub use thumbcache::{DEFAULT_BUDGET_BYTES, ThumbLru};
+pub use undo::{DEFAULT_UNDO_CAPACITY, UndoOp, UndoStack};
 pub use workspace::{
     ActivitySection, BottomTab, PaneId, PaneState, PaneTab, SplitDirection, SplitNode,
     WorkspaceState,
