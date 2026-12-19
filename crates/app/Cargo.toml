@@ -14,6 +14,7 @@ fe-core.workspace = true
 fe-win.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 crossbeam-channel.workspace = true
 image.workspace = true
 log.workspace = true

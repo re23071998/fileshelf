@@ -1537,6 +1537,7 @@ name = "fe-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "crossbeam-channel",
  "env_logger",
  "fe-core",

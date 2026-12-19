@@ -8,6 +8,7 @@ pub mod listing;
 pub mod localized;
 pub mod netprobe;
 pub mod openwith;
+pub mod props;
 pub mod shell;
 pub mod shortcut;
 pub mod sta;
@@ -24,6 +25,7 @@ pub use known::quick_access_items;
 pub use listing::{default_start_dir, list_directory, list_directory_streamed};
 pub use localized::{folder_label, label_if_known, warm as warm_folder_labels};
 pub use openwith::OpenWithApp;
+pub use props::Editable as EditableProps;
 pub use shell::{
     default_app_executable, default_open_icon, open_in_terminal, open_path, open_with_dialog,
     properties, run_as_admin,

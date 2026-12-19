@@ -90,6 +90,7 @@ pub struct ExplorerShell {
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
+    pub(crate) right_panel: crate::right_panel::RightPanelState,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) shell_split: Entity<ResizableState>,
@@ -326,6 +327,7 @@ impl ExplorerShell {
             context_menu: None,
             open_icon_cache: HashMap::new(),
             open_with_cache: HashMap::new(),
+            right_panel: crate::right_panel::RightPanelState::default(),
             focus_handle,
             search_input,
             shell_split,
@@ -688,6 +690,7 @@ impl ExplorerShell {
         if changed {
             self.reload_pane_and_watch(pane_id, cx);
         } else {
+            self.schedule_preview_upgrade(cx);
             cx.notify();
         }
     }
@@ -725,6 +728,7 @@ impl ExplorerShell {
             self.pane_widths.remove(&pane_id);
             self._load_tasks.remove(&pane_id);
             self.sync_branch_states(true, cx);
+            self.schedule_preview_upgrade(cx);
             cx.notify();
         } else if tab_closed {
             self.reload_pane_and_watch(pane_id, cx);
@@ -968,13 +972,14 @@ impl ExplorerShell {
         if !self.workspace.right_panel_visible() {
             return;
         }
+        self.refresh_right_panel_metadata(cx);
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
         let is_media =
             fe_win::is_image_ext(entry.extension()) || fe_win::is_video_ext(entry.extension());
         let thumb_req = if is_media { 384 } else { 256 };
-        let (preview_key, preview_kind) = image_cache_key(&entry, thumb_req, true);
+        let (preview_key, preview_kind) = image_cache_key(&entry, thumb_req, is_media);
         if self.icon_cache.contains_key(&preview_key) {
             return;
         }
@@ -1226,6 +1231,7 @@ impl ExplorerShell {
                                 .on_click(move |_, _, cx| {
                                     shell_right.update(cx, |this, cx| {
                                         this.workspace.toggle_right_panel();
+                                        this.schedule_preview_upgrade(cx);
                                         cx.notify();
                                     });
                                 }),
@@ -1361,6 +1367,7 @@ impl ExplorerShell {
             div().into_any_element()
         };
         let right_child: AnyElement = if right_visible {
+            self.refresh_right_panel_metadata(cx);
             self.render_right_panel(cx).into_any_element()
         } else {
             div().into_any_element()

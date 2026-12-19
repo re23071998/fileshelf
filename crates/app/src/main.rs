@@ -10,6 +10,7 @@ mod file_ops;
 mod photos;
 mod progress_window;
 mod rename;
+mod right_panel;
 mod shell;
 mod title_menus;
 mod views;
