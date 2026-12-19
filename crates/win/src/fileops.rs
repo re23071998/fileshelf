@@ -698,6 +698,56 @@ pub fn transfer_tracked(
     transfer_through_engine(kind, sources, dest_dir, flags, tracker)
 }
 
+/// Tracked copy or move with pre-resolved per-item target names and `FOF_NOCONFIRMATION`
+/// so the Windows shell never opens its own replace/merge confirmation dialog after the app's
+/// conflict dialog has already resolved collisions.
+/// Each entry in `plan` is `(source_path, optional_new_filename)`.
+pub fn transfer_tracked_plan(
+    kind: Transfer,
+    plan: &[(PathBuf, Option<String>)],
+    dest_dir: &Path,
+    tracker: Arc<Tracker>,
+) -> anyhow::Result<bool> {
+    let sources: Vec<PathBuf> = plan.iter().map(|(s, _)| s.clone()).collect();
+    refuse_into_own_folder(&sources, dest_dir)?;
+    let op_kind = if kind == Transfer::Copy {
+        Op::Copy
+    } else {
+        Op::Move
+    };
+    needs_shell(op_kind)?;
+
+    let flags = FOF_ALLOWUNDO.0 as u32
+        | FOF_NOCONFIRMMKDIR.0 as u32
+        | FOFX_ADDUNDORECORD.0
+        | FOF_SILENT.0 as u32
+        | FOF_NOCONFIRMATION.0 as u32;
+
+    let plan = plan.to_vec();
+    let dest_dir = dest_dir.to_path_buf();
+    let life = Life::new();
+    let seen = life.clone();
+    supervise(op_kind, life, move || {
+        let op = new_op(flags)?;
+        let dest = item(&dest_dir)?;
+        for (src, new_name) in &plan {
+            let it = item(src)?;
+            seen.beat();
+            let new_name_wide = new_name.as_deref().map(|n| wide(OsStr::new(n)));
+            let psz_new = new_name_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
+            unsafe {
+                match kind {
+                    Transfer::Copy => op.CopyItem(&it, &dest, psz_new, None)?,
+                    Transfer::Move => op.MoveItem(&it, &dest, psz_new, None)?,
+                }
+            }
+        }
+        perform_tracked(&op, tracker, seen)
+    })
+}
+
 fn transfer_through_engine(
     kind: Transfer,
     sources: &[PathBuf],

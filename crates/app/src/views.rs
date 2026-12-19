@@ -3314,13 +3314,22 @@ impl ExplorerShell {
             .map(|d| format!("{} free", format_bytes(d.free_bytes())))
             .unwrap_or_default();
 
-        StatusBar::new()
+        let mut bar = StatusBar::new()
             .h(px(STATUS_BAR_HEIGHT))
             .px(px(STATUS_BAR_PX))
             .text_size(px(STATUS_BAR_FONT_SIZE))
             .left(format!("{item_count} items"))
-            .left(selection_summary)
-            .right(free_space)
+            .left(selection_summary);
+
+        if self.dry_run {
+            let label = match &self.dry_run_note {
+                Some(note) => format!("DRY RUN · {note}"),
+                None => "DRY RUN".to_string(),
+            };
+            bar = bar.left(label);
+        }
+
+        bar.right(free_space)
             .right(if self.show_hidden {
                 "Hidden: On"
             } else {

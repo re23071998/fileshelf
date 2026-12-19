@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossbeam_channel as channel;
 use fe_core::{
     ActivitySection, DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, GroupBy, NameFilter,
-    PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, ViewMode,
-    WorkspaceState, attrs, build_display_rows, expand_tree_rows, sort_entries,
+    PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, UndoStack,
+    ViewMode, WorkspaceState, attrs, build_display_rows, expand_tree_rows, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
@@ -25,15 +25,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{
-    ClearSelection, CloseTab, CustomizeView, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated,
-    GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, NewTab,
-    OpenCommandPalette, OpenSelected, Refresh, SelectAll, SelectFirst, SelectLast, SelectLeft,
-    SelectNext, SelectPrev, SelectRight, SortAscending, SortByCreated, SortByModified, SortByName,
-    SortBySize, SortByType, SortDescending, ToggleBottomPanel, ToggleDotfiles,
-    ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles,
-    TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical,
-    ToggleStatusBar, ToggleTabBar, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsPictures, ViewAsTreeDetails,
+    ClearSelection, CloseTab, CopyAsPath, CopySelection, CreateShortcut, CustomizeView,
+    CutSelection, DeleteSelection, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated,
+    GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, InvertSelection,
+    NewEmptyFile, NewFolder, NewFolderFromSelection, NewTab, OpenCommandPalette, OpenInTerminal,
+    OpenSelected, PasteItems, PermanentDeleteSelection, RedoAction, Refresh, SelectAll,
+    SelectFirst, SelectLast, SelectLeft, SelectNext, SelectPrev, SelectRight, ShowProperties,
+    SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
+    SortDescending, ToggleBottomPanel, ToggleDotfiles, ToggleDryRun, ToggleExplorerQuickAccess,
+    ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel,
+    ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar, ToggleTabBar,
+    UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons, ViewAsPictures,
+    ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +79,11 @@ pub struct ExplorerShell {
     pub(crate) show_file_extensions: bool,
     pub(crate) filter_query: String,
     pub(crate) search_editing: bool,
+    pub(crate) undo_stack: UndoStack,
+    pub(crate) cut_paths: HashSet<PathBuf>,
+    pub(crate) dry_run: bool,
+    pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
+    pub(crate) dry_run_note: Option<String>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) shell_split: Entity<ResizableState>,
@@ -139,7 +147,7 @@ pub(crate) fn icon_cache_key(entry: &FileEntry) -> String {
 }
 
 impl ExplorerShell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(dry_run: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let start_dir = fe_win::default_start_dir();
         let workspace = WorkspaceState::new(start_dir);
         let initial_pane = workspace.active_pane_id();
@@ -298,6 +306,11 @@ impl ExplorerShell {
             show_file_extensions: true,
             filter_query: String::new(),
             search_editing: false,
+            undo_stack: UndoStack::default(),
+            cut_paths: HashSet::new(),
+            dry_run,
+            dry_run_clipboard: None,
+            dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
             focus_handle,
             search_input,
             shell_split,
@@ -1133,6 +1146,8 @@ impl ExplorerShell {
             let shell_split_h = shell.clone();
             let shell_split_v = shell.clone();
             let shell_hidden = shell.clone();
+            let shell_dry_run = shell.clone();
+            let dry_run_active = shell.read(cx).dry_run;
 
             dialog
                 .title("Command Palette")
@@ -1186,6 +1201,23 @@ impl ExplorerShell {
                                     shell_status.update(cx, |this, cx| {
                                         this.workspace.toggle_status_bar();
                                         cx.notify();
+                                    });
+                                }),
+                        ))
+                        .child(DialogClose::new().child(
+                            Button::new("cmd-toggle-dry-run")
+                                .ghost()
+                                .w_full()
+                                .justify_start()
+                                .icon(IconName::TriangleAlert)
+                                .label(if dry_run_active {
+                                    "File Ops: Disable Dry-Run Mode (Real Disk Ops)"
+                                } else {
+                                    "File Ops: Enable Dry-Run Mode (Simulate Without Disk Writes)"
+                                })
+                                .on_click(move |_, window, cx| {
+                                    shell_dry_run.update(cx, |this, cx| {
+                                        this.toggle_dry_run(window, cx);
                                     });
                                 }),
                         ))
@@ -1526,6 +1558,54 @@ impl Render for ExplorerShell {
                     pane.active_tab_mut().clear_selection();
                 }
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {
+                this.invert_selection(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CutSelection, window, cx| {
+                this.cut_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                this.copy_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PasteItems, window, cx| {
+                this.paste_items(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
+                this.request_delete(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PermanentDeleteSelection, window, cx| {
+                this.request_delete(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UndoAction, window, cx| {
+                this.undo_last_op(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RedoAction, window, cx| {
+                this.redo_last_op(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+                this.prompt_new_folder(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewEmptyFile, window, cx| {
+                this.prompt_new_empty_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewFolderFromSelection, window, cx| {
+                this.prompt_new_folder_from_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowProperties, _, _| {
+                this.show_properties();
+            }))
+            .on_action(cx.listener(|this, _: &CopyAsPath, window, cx| {
+                this.copy_selection_as_path(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CreateShortcut, window, cx| {
+                this.create_shortcut_for_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenInTerminal, window, cx| {
+                this.open_active_in_terminal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDryRun, window, cx| {
+                this.toggle_dry_run(window, cx);
             }))
             .child(self.render_title_bar(cx))
             .child(

@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod dialogs;
+mod file_ops;
 mod photos;
+mod progress_window;
 mod shell;
 mod views;
 
@@ -14,10 +17,12 @@ use crate::shell::ExplorerShell;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     fe_core::set_char_collator(fe_win::collate::compare_chars);
+    let dry_run = std::env::args().any(|a| a == "--dry-run")
+        || std::env::var("FE_DRY_RUN").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             register_keybindings(cx);
@@ -34,9 +39,13 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
-                window.set_window_title("file-explorer-re");
-                cx.new(|cx| ExplorerShell::new(window, cx))
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title(if dry_run {
+                    "file-explorer-re [DRY RUN]"
+                } else {
+                    "file-explorer-re"
+                });
+                cx.new(|cx| ExplorerShell::new(dry_run, window, cx))
             })
             .detach_and_log_err(cx);
 
