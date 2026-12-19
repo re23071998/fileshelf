@@ -1930,6 +1930,28 @@ impl ExplorerShell {
                                                                     .opacity(0.35)),
                                                         )
                                                     })
+                                                    .when_some(
+                                                        this.render_inline_rename_input(
+                                                            pane_id,
+                                                            entry.path(),
+                                                            true,
+                                                            cx,
+                                                        ),
+                                                        |d, rename_el| {
+                                                            d.child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .left(px(4.0))
+                                                                    .right(px(4.0))
+                                                                    .bottom(px(4.0))
+                                                                    .p(px(2.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(cx.theme().background)
+                                                                    .shadow_md()
+                                                                    .child(rename_el),
+                                                            )
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -2056,24 +2078,42 @@ impl ExplorerShell {
                                                     ))
                                                     .child(icon_el)
                                                     .child(
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(30.0))
-                                                            .text_size(px(12.0))
-                                                            .line_height(px(15.0))
-                                                            .text_center()
-                                                            .overflow_hidden()
-                                                            .line_clamp(2)
-                                                            .text_color(if entry.is_hidden() {
-                                                                cx.theme().muted_foreground
-                                                            } else {
-                                                                cx.theme().foreground
-                                                            })
-                                                            .child(
-                                                                entry
-                                                                    .display_name(show_extensions)
-                                                                    .to_string(),
-                                                            ),
+                                                        if let Some(rename_el) = this
+                                                            .render_inline_rename_input(
+                                                                pane_id,
+                                                                entry.path(),
+                                                                true,
+                                                                cx,
+                                                            )
+                                                        {
+                                                            div()
+                                                                .w_full()
+                                                                .min_h(px(30.0))
+                                                                .flex()
+                                                                .items_start()
+                                                                .child(rename_el)
+                                                        } else {
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(30.0))
+                                                                .text_size(px(12.0))
+                                                                .line_height(px(15.0))
+                                                                .text_center()
+                                                                .overflow_hidden()
+                                                                .line_clamp(2)
+                                                                .text_color(if entry.is_hidden() {
+                                                                    cx.theme().muted_foreground
+                                                                } else {
+                                                                    cx.theme().foreground
+                                                                })
+                                                                .child(
+                                                                    entry
+                                                                        .display_name(
+                                                                            show_extensions,
+                                                                        )
+                                                                        .to_string(),
+                                                                )
+                                                        },
                                                     );
                                                 row_el = row_el.child(tile);
                                             }
@@ -2502,24 +2542,42 @@ impl ExplorerShell {
                                                     ))
                                                     .child(icon_el)
                                                     .child(
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(30.0))
-                                                            .text_size(px(12.0))
-                                                            .line_height(px(15.0))
-                                                            .text_center()
-                                                            .overflow_hidden()
-                                                            .line_clamp(2)
-                                                            .text_color(if entry.is_hidden() {
-                                                                cx.theme().muted_foreground
-                                                            } else {
-                                                                cx.theme().foreground
-                                                            })
-                                                            .child(
-                                                                entry
-                                                                    .display_name(show_extensions)
-                                                                    .to_string(),
-                                                            ),
+                                                        if let Some(rename_el) = this
+                                                            .render_inline_rename_input(
+                                                                pane_id,
+                                                                entry.path(),
+                                                                true,
+                                                                cx,
+                                                            )
+                                                        {
+                                                            div()
+                                                                .w_full()
+                                                                .min_h(px(30.0))
+                                                                .flex()
+                                                                .items_start()
+                                                                .child(rename_el)
+                                                        } else {
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(30.0))
+                                                                .text_size(px(12.0))
+                                                                .line_height(px(15.0))
+                                                                .text_center()
+                                                                .overflow_hidden()
+                                                                .line_clamp(2)
+                                                                .text_color(if entry.is_hidden() {
+                                                                    cx.theme().muted_foreground
+                                                                } else {
+                                                                    cx.theme().foreground
+                                                                })
+                                                                .child(
+                                                                    entry
+                                                                        .display_name(
+                                                                            show_extensions,
+                                                                        )
+                                                                        .to_string(),
+                                                                )
+                                                        },
                                                     )
                                             }))
                                             .into_any_element(),
@@ -2810,15 +2868,29 @@ impl ExplorerShell {
                                                                                 .items_center()
                                                                                 .child(icon_el)
                                                                                 .child(
-                                                                                    div()
-                                                                                        .truncate()
-                                                                                        .child(
-                                                                                            entry
-                                                                                                .display_name(
-                                                                                                    show_extensions,
-                                                                                                )
-                                                                                                .to_string(),
-                                                                                        ),
+                                                                                    if let Some(rename_el) = this
+                                                                                        .render_inline_rename_input(
+                                                                                            pane_id,
+                                                                                            entry.path(),
+                                                                                            true,
+                                                                                            cx,
+                                                                                        )
+                                                                                    {
+                                                                                        div()
+                                                                                            .flex_1()
+                                                                                            .min_w_0()
+                                                                                            .child(rename_el)
+                                                                                    } else {
+                                                                                        div()
+                                                                                            .truncate()
+                                                                                            .child(
+                                                                                                entry
+                                                                                                    .display_name(
+                                                                                                        show_extensions,
+                                                                                                    )
+                                                                                                    .to_string(),
+                                                                                            )
+                                                                                    },
                                                                                 ),
                                                                         )
                                                                         .when(is_dir, |row| {
@@ -3133,21 +3205,35 @@ impl ExplorerShell {
                                                         })
                                                         .child(icon_el)
                                                         .child(
-                                                            div()
-                                                                .truncate()
-                                                                .when(entry.is_hidden(), |this| {
-                                                                    this.text_color(
-                                                                        cx.theme()
-                                                                            .muted_foreground,
-                                                                    )
-                                                                })
-                                                                .child(
-                                                                    entry
-                                                                        .display_name(
-                                                                            show_extensions,
+                                                            if let Some(rename_el) = this
+                                                                .render_inline_rename_input(
+                                                                    pane_id,
+                                                                    entry.path(),
+                                                                    false,
+                                                                    cx,
+                                                                )
+                                                            {
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .child(rename_el)
+                                                            } else {
+                                                                div()
+                                                                    .truncate()
+                                                                    .when(entry.is_hidden(), |this| {
+                                                                        this.text_color(
+                                                                            cx.theme()
+                                                                                .muted_foreground,
                                                                         )
-                                                                        .to_string(),
-                                                                ),
+                                                                    })
+                                                                    .child(
+                                                                        entry
+                                                                            .display_name(
+                                                                                show_extensions,
+                                                                            )
+                                                                            .to_string(),
+                                                                    )
+                                                            },
                                                         )
                                                         .when(
                                                             entry.is_cloud_placeholder(),

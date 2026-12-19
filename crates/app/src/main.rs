@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod batch_rename_window;
 mod dialogs;
 mod file_ops;
 mod photos;
 mod progress_window;
+mod rename;
 mod shell;
 mod views;
 

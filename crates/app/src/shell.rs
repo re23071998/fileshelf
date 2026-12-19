@@ -29,7 +29,8 @@ use crate::actions::{
     CutSelection, DeleteSelection, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated,
     GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, InvertSelection,
     NewEmptyFile, NewFolder, NewFolderFromSelection, NewTab, OpenCommandPalette, OpenInTerminal,
-    OpenSelected, PasteItems, PermanentDeleteSelection, RedoAction, Refresh, SelectAll,
+    OpenSelected, PasteItems, PermanentDeleteSelection, RedoAction, Refresh, RenameNext,
+    RenamePrev, RenameSelection, SelectAll,
     SelectFirst, SelectLast, SelectLeft, SelectNext, SelectPrev, SelectRight, ShowProperties,
     SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
     SortDescending, ToggleBottomPanel, ToggleDotfiles, ToggleDryRun, ToggleExplorerQuickAccess,
@@ -84,6 +85,7 @@ pub struct ExplorerShell {
     pub(crate) dry_run: bool,
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
+    pub(crate) inline_rename: Option<crate::rename::InlineRename>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) shell_split: Entity<ResizableState>,
@@ -311,6 +313,7 @@ impl ExplorerShell {
             dry_run,
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
+            inline_rename: None,
             focus_handle,
             search_input,
             shell_split,
@@ -1371,6 +1374,39 @@ impl Render for ExplorerShell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.inline_rename.is_none() {
+                    return;
+                }
+                let mods = ev.keystroke.modifiers;
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.cancel_inline_rename(window, cx);
+                    }
+                    "enter" => {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.commit_inline_rename(None, window, cx);
+                    }
+                    "up" if !mods.control && !mods.alt => {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if let Some(rename) = &this.inline_rename {
+                            rename.editor.move_cursor_start(cx);
+                        }
+                    }
+                    "down" if !mods.control && !mods.alt => {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if let Some(rename) = &this.inline_rename {
+                            rename.editor.move_cursor_end(cx);
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.workspace.toggle_left_sidebar();
                 cx.notify();
@@ -1488,6 +1524,9 @@ impl Render for ExplorerShell {
                 this.go_forward(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoUp, window, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.go_up(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
@@ -1510,6 +1549,10 @@ impl Render for ExplorerShell {
                 this.set_show_file_extensions(!this.show_file_extensions, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                if let Some(rename) = &this.inline_rename {
+                    rename.editor.move_cursor_end(cx);
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 let mode = this.workspace.active_pane().active_tab().view_mode();
                 let step = if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
@@ -1520,6 +1563,10 @@ impl Render for ExplorerShell {
                 this.move_selection(step, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
+                if let Some(rename) = &this.inline_rename {
+                    rename.editor.move_cursor_start(cx);
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 let mode = this.workspace.active_pane().active_tab().view_mode();
                 let step = if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
@@ -1530,21 +1577,39 @@ impl Render for ExplorerShell {
                 this.move_selection(step, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.move_selection(1, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.move_selection(-1, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.jump_selection(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.jump_selection(true, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 this.open_selected(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                if this.inline_rename.is_some() {
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 let paths = this.visible_entry_paths(pane_id);
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
@@ -1552,7 +1617,11 @@ impl Render for ExplorerShell {
                 }
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                if this.inline_rename.is_some() {
+                    this.cancel_inline_rename(window, cx);
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
                     pane.active_tab_mut().clear_selection();
@@ -1582,6 +1651,19 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &RedoAction, window, cx| {
                 this.redo_last_op(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameSelection, window, cx| {
+                this.start_rename(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameNext, window, cx| {
+                if this.inline_rename.is_some() {
+                    this.commit_inline_rename(Some(1), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RenamePrev, window, cx| {
+                if this.inline_rename.is_some() {
+                    this.commit_inline_rename(Some(-1), window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
                 this.prompt_new_folder(window, cx);

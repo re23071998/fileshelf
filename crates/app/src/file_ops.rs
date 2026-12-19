@@ -33,7 +33,7 @@ impl ExplorerShell {
         cx.notify();
     }
 
-    fn note_dry_run(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn note_dry_run(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         let msg = message.into();
         log::info!("[DRY RUN] {msg}");
         self.dry_run_note = Some(msg);

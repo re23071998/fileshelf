@@ -1,6 +1,7 @@
 mod filter;
 mod group;
 mod model;
+mod rename;
 mod sort;
 mod thumbcache;
 mod undo;
@@ -11,6 +12,10 @@ pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
 pub use model::{
     BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, QuickAccessItem, SortField,
     SortOrder, ViewMode, attrs, breadcrumb_segments, filetime_to_unix_ms, format_bytes,
+};
+pub use rename::{
+    CaseKind, RenameError, RenameItem, RenameMode, RenameSpec, RenameStep, compute_batch_rename,
+    expand_template, plan_batch_rename, split_ext, tidy_name, validate_filename,
 };
 pub use sort::{natural_cmp, set_char_collator, sort_entries};
 pub use thumbcache::{DEFAULT_BUDGET_BYTES, ThumbLru};

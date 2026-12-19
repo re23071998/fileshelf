@@ -19,8 +19,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-const DIALOG_BTN_H: f32 = 30.0;
-const DIALOG_PRIMARY_BTN_H: f32 = 28.0;
+pub(crate) const DIALOG_BTN_H: f32 = 30.0;
+pub(crate) const DIALOG_PRIMARY_BTN_H: f32 = 28.0;
 
 fn item_display_name(path: &PathBuf) -> String {
     path.file_name()
