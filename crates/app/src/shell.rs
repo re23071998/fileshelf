@@ -26,19 +26,19 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{
-    ClearSelection, CloseTab, CopyAsPath, CopySelection, CreateShortcut, CustomizeView,
-    CutSelection, DeleteSelection, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated,
-    GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, InvertSelection,
-    NewEmptyFile, NewFolder, NewFolderFromSelection, NewTab, OpenCommandPalette, OpenInTerminal,
-    OpenSelected, PasteItems, PermanentDeleteSelection, RedoAction, Refresh, RenameNext,
-    RenamePrev, RenameSelection, SelectAll,
-    SelectFirst, SelectLast, SelectLeft, SelectNext, SelectPrev, SelectRight, ShowProperties,
-    SortAscending, SortByCreated, SortByModified, SortByName, SortBySize, SortByType,
-    SortDescending, ToggleBottomPanel, ToggleDotfiles, ToggleDryRun, ToggleExplorerQuickAccess,
-    ToggleExplorerThisPc, ToggleFileExtensions, ToggleHiddenFiles, TogglePathBar, ToggleRightPanel,
-    ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar, ToggleTabBar,
-    UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons, ViewAsPictures,
-    ViewAsTreeDetails,
+    BringAllToFront, ClearSelection, CloseTab, CopyAsPath, CopySelection, CreateShortcut,
+    CustomizeView, CutSelection, CycleWindows, DeleteSelection, FocusSearch, GoBack, GoForward,
+    GoUp, GroupByCreated, GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType,
+    InvertSelection, MergeAllWindows, MoveTabToNewWindow, NewEmptyFile, NewFolder,
+    NewFolderFromSelection, NewTab, NewWindow, NextTab, OpenCommandPalette, OpenInTerminal,
+    OpenSelected, PasteItems, PermanentDeleteSelection, PrevTab, RedoAction, Refresh, RenameNext,
+    RenamePrev, RenameSelection, SelectAll, SelectFirst, SelectLast, SelectLeft, SelectNext,
+    SelectPrev, SelectRight, ShowProperties, SortAscending, SortByCreated, SortByModified,
+    SortByName, SortBySize, SortByType, SortDescending, ToggleBottomPanel, ToggleDotfiles,
+    ToggleDryRun, ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleFileExtensions,
+    ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal,
+    ToggleSplitVertical, ToggleStatusBar, ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails,
+    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -1545,6 +1545,10 @@ impl Render for ExplorerShell {
                 let active = this.workspace.active_pane_id();
                 this.split_pane(active, SplitDirection::Vertical, cx);
             }))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
+                let dir = this.active_dir();
+                crate::open_explorer_window(Some(dir), this.dry_run, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 let pane = this.workspace.active_pane_id();
                 this.open_new_tab_in(pane, window, cx);
@@ -1553,6 +1557,57 @@ impl Render for ExplorerShell {
                 let pane = this.workspace.active_pane_id();
                 let ix = this.workspace.active_pane().active_tab_index();
                 this.close_tab_in(pane, ix, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
+                let active = this.workspace.active_pane_id();
+                if let Some(pane) = this.workspace.pane_mut(active) {
+                    let len = pane.tabs().len();
+                    if len > 1 {
+                        let next = (pane.active_tab_index() + len - 1) % len;
+                        pane.select_tab(next);
+                        this.reload_pane_and_watch(active, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                let active = this.workspace.active_pane_id();
+                if let Some(pane) = this.workspace.pane_mut(active) {
+                    let len = pane.tabs().len();
+                    if len > 1 {
+                        let next = (pane.active_tab_index() + 1) % len;
+                        pane.select_tab(next);
+                        this.reload_pane_and_watch(active, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| {
+                let active = this.workspace.active_pane_id();
+                let dir = this.active_dir();
+                let tab_count = this.workspace.active_pane().tabs().len();
+                let tab_idx = this.workspace.active_pane().active_tab_index();
+                crate::open_explorer_window(Some(dir), this.dry_run, cx);
+                if tab_count > 1 {
+                    this.close_tab_in(active, tab_idx, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &MergeAllWindows, window, cx| {
+                let win_id = window.window_handle().window_id();
+                let entity = cx.entity().clone();
+                window.defer(cx, move |_, cx| {
+                    crate::windows::merge_all_windows_into(win_id, entity, cx);
+                });
+            }))
+            .on_action(cx.listener(|_, _: &BringAllToFront, window, cx| {
+                let win_id = window.window_handle().window_id();
+                window.defer(cx, move |_, cx| {
+                    crate::windows::bring_all_to_front(win_id, cx);
+                });
+            }))
+            .on_action(cx.listener(|_, _: &CycleWindows, window, cx| {
+                let win_id = window.window_handle().window_id();
+                window.defer(cx, move |_, cx| {
+                    crate::windows::cycle_windows(win_id, cx);
+                });
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
                 this.go_back(window, cx);

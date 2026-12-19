@@ -42,7 +42,7 @@ pub(crate) struct CachedOpenWithApp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuKind {
+pub(crate) enum MenuKind {
     Empty,
     Folders,
     Exe,
@@ -66,7 +66,7 @@ fn is_exe_path(path: &Path) -> bool {
     !path.is_dir() && path_ext_lower(path).is_some_and(|e| EXE_EXTS.contains(&e.as_str()))
 }
 
-fn classify_selection(items: &[PathBuf]) -> MenuKind {
+pub(crate) fn classify_selection(items: &[PathBuf]) -> MenuKind {
     if items.is_empty() {
         return MenuKind::Empty;
     }
@@ -103,7 +103,7 @@ fn archive_stem(path: &Path) -> String {
         .unwrap_or(name)
 }
 
-fn open_icon_cache_key(path: &Path) -> Option<String> {
+pub(crate) fn open_icon_cache_key(path: &Path) -> Option<String> {
     let ext = path_ext_lower(path)?;
     if ext == "exe" {
         Some(path.to_string_lossy().into_owned())
@@ -352,7 +352,7 @@ fn build_quick_action_button(
         .child(div().text_size(px(11.0)).child(label))
 }
 
-fn item_with_icon(
+pub(crate) fn item_with_icon(
     label: impl Into<SharedString>,
     icon: AssetIcon,
     action: Option<Box<dyn Action>>,
@@ -433,7 +433,7 @@ fn extract_submenu(
     )
 }
 
-fn open_with_image_item(
+pub(crate) fn open_with_image_item(
     label: impl Into<SharedString>,
     image: Option<Arc<RenderImage>>,
     fallback: AssetIcon,
@@ -509,7 +509,7 @@ impl ExplorerShell {
 
     /// Ensure the default program icon and `Open with` handler list for `items` are cached,
     /// fetching in the background on `sta::run_menu` when missing.
-    fn warm_open_metadata(&mut self, items: &[PathBuf], cx: &mut Context<Self>) {
+    pub(crate) fn warm_open_metadata(&mut self, items: &[PathBuf], cx: &mut Context<Self>) {
         let Some(first) = items.first() else {
             return;
         };

@@ -11,7 +11,9 @@ mod photos;
 mod progress_window;
 mod rename;
 mod shell;
+mod title_menus;
 mod views;
+mod windows;
 
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
@@ -34,7 +36,10 @@ pub(crate) fn open_explorer_window(initial_dir: Option<PathBuf>, dry_run: bool, 
         } else {
             "file-explorer-re"
         });
-        cx.new(|cx| ExplorerShell::new_at(initial_dir, dry_run, window, cx))
+        let win_handle = window.window_handle();
+        let entity = cx.new(|cx| ExplorerShell::new_at(initial_dir, dry_run, window, cx));
+        windows::register_window(win_handle, entity.downgrade(), cx);
+        entity
     })
     .detach_and_log_err(cx);
 }
@@ -49,6 +54,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            windows::init_registry(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             register_keybindings(cx);
 

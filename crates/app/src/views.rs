@@ -27,6 +27,10 @@ use crate::photos::{
     TARGET_ROW_H as PHOTO_TARGET_H, UNIT as PHOTO_UNIT,
 };
 use crate::shell::{ExplorerShell, icon_cache_key, image_cache_key};
+use crate::title_menus::{
+    populate_edit_menu, populate_file_menu, populate_go_menu, populate_help_menu,
+    populate_window_menu,
+};
 
 // Compact-density UI metrics matched directly to D:\Code\rscode (compact_density() == true)
 const TITLE_BAR_HEIGHT: f32 = 35.0;
@@ -124,6 +128,7 @@ impl ExplorerShell {
         let status_bar_open = menu_view_state.status_bar_open;
         let right_panel_open = menu_view_state.right_panel_open;
         let focus_for_menus = self.focus_handle.clone();
+        let shell_for_menus = cx.entity().downgrade();
 
         let menus = ["File", "Edit", "Sort", "View", "Go", "Window", "Help"];
 
@@ -211,87 +216,88 @@ impl ExplorerShell {
                         .items_center()
                         .flex_shrink_0()
                         .children(menus.into_iter().map(|label| {
-                            if label == "Sort" {
-                                let focus = focus_for_menus.clone();
-                                return div()
-                                    .occlude()
-                                    .child(
-                                        Button::new("menu-Sort")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .min_w_0()
-                                            .px(px(MENU_ITEM_PX))
-                                            .h(px(MENU_ITEM_LINE_HEIGHT))
-                                            .rounded(px(MENU_ITEM_RADIUS))
-                                            .text_size(px(MENU_FONT_SIZE))
-                                            .text_color(cx.theme().muted_foreground)
-                                            .label("Sort")
-                                            .dropdown_menu_with_anchor(
-                                                Anchor::TopLeft,
-                                                move |menu, window, cx| {
-                                                    populate_sort_menu(
-                                                        menu,
-                                                        focus.clone(),
-                                                        menu_view_state,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                },
-                                            ),
-                                    )
-                                    .into_any_element();
-                            }
-                            if label == "View" {
-                                let focus = focus_for_menus.clone();
-                                return div()
-                                    .occlude()
-                                    .child(
-                                        Button::new("menu-View")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .min_w_0()
-                                            .px(px(MENU_ITEM_PX))
-                                            .h(px(MENU_ITEM_LINE_HEIGHT))
-                                            .rounded(px(MENU_ITEM_RADIUS))
-                                            .text_size(px(MENU_FONT_SIZE))
-                                            .text_color(cx.theme().muted_foreground)
-                                            .label("View")
-                                            .dropdown_menu_with_anchor(
-                                                Anchor::TopLeft,
-                                                move |menu, _, _| {
-                                                    populate_view_menu(
-                                                        menu,
-                                                        focus.clone(),
-                                                        menu_view_state,
-                                                        true,
-                                                    )
-                                                },
-                                            ),
-                                    )
-                                    .into_any_element();
-                            }
-                            div()
-                                .id(ElementId::Name(format!("menu-{label}").into()))
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
+                            let focus = focus_for_menus.clone();
+                            let shell = shell_for_menus.clone();
+                            let btn = Button::new(ElementId::Name(format!("menu-{label}").into()))
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .min_w_0()
                                 .px(px(MENU_ITEM_PX))
                                 .h(px(MENU_ITEM_LINE_HEIGHT))
-                                .line_height(px(MENU_ITEM_LINE_HEIGHT))
                                 .rounded(px(MENU_ITEM_RADIUS))
                                 .text_size(px(MENU_FONT_SIZE))
                                 .text_color(cx.theme().muted_foreground)
-                                .hover(|style| {
-                                    style
-                                        .bg(cx.theme().secondary_hover)
-                                        .text_color(cx.theme().foreground)
-                                })
-                                .child(label)
-                                .into_any_element()
+                                .label(label);
+
+                            let dropdown = match label {
+                                "File" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, window, cx| {
+                                        populate_file_menu(
+                                            menu,
+                                            focus.clone(),
+                                            shell.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ),
+                                "Edit" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, _, cx| {
+                                        populate_edit_menu(menu, focus.clone(), shell.clone(), cx)
+                                    },
+                                ),
+                                "Sort" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, window, cx| {
+                                        populate_sort_menu(
+                                            menu,
+                                            focus.clone(),
+                                            menu_view_state,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ),
+                                "View" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, _, _| {
+                                        populate_view_menu(
+                                            menu,
+                                            focus.clone(),
+                                            menu_view_state,
+                                            true,
+                                        )
+                                    },
+                                ),
+                                "Go" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, _, cx| {
+                                        populate_go_menu(menu, focus.clone(), shell.clone(), cx)
+                                    },
+                                ),
+                                "Window" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, window, cx| {
+                                        populate_window_menu(
+                                            menu,
+                                            focus.clone(),
+                                            shell.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ),
+                                "Help" => btn.dropdown_menu_with_anchor(
+                                    Anchor::TopLeft,
+                                    move |menu, _, _| populate_help_menu(menu, focus.clone()),
+                                ),
+                                _ => unreachable!(),
+                            };
+
+                            div().occlude().child(dropdown).into_any_element()
                         })),
                 )
                 // Center: Navigation buttons (left of search) + flexible awacode-style search bar
