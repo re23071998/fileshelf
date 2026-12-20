@@ -89,6 +89,29 @@ impl OpProgressHandle {
         Arc::new(tracker)
     }
 
+    /// Update byte progress and current item name (used by archive extract/compress ops).
+    pub fn set_progress(&self, done: u64, total: u64, current: String) {
+        if total > 0 {
+            self.bytes.set(done, total);
+        }
+        if !current.is_empty()
+            && let Ok(mut s) = self.state.lock()
+        {
+            s.current_item = current;
+        }
+    }
+
+    /// Block the worker thread while the user has paused this operation (returns `true` if cancelled).
+    pub fn wait_if_paused(&self) -> bool {
+        while self.paused.load(Ordering::Relaxed) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        self.cancel.load(Ordering::Relaxed)
+    }
+
     /// Mark this operation finished so its row is removed from the progress window.
     pub fn finish(&self) {
         if let Ok(mut s) = self.state.lock() {

@@ -1,0 +1,352 @@
+//! Seamless in-app archive browsing (Group 2G):
+//! Paths like `C:\x\photos.zip\2024\summer` list the archive's `2024/summer` entries
+//! just like a regular folder, without any top banner/bar. Listings are cached per
+//! archive mtime; opening a member extracts just that item into a temp folder.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use chrono::{DateTime, Local};
+use fe_core::{EntryKind, FileEntry, attrs};
+
+const ARCHIVE_SUFFIXES: [&str; 18] = [
+    ".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2",
+    ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar", ".iso",
+];
+
+fn lower_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn ends_with_archive_suffix(n: &str) -> bool {
+    ARCHIVE_SUFFIXES.iter().any(|s| n.ends_with(s)) || fe_archive::is_numbered_tar_name(n)
+}
+
+/// Fast UI-thread check (no disk I/O): whether `p`'s filename looks like a browsable archive.
+pub fn is_browsable_by_name(p: &Path) -> bool {
+    let n = lower_name(p);
+    ends_with_archive_suffix(&n) || n.strip_suffix(".001").is_some_and(ends_with_archive_suffix)
+}
+
+/// Archive types that open like folders (single-stream `.gz`/`.xz`/`.zst` open normally).
+/// Touches disk only for bare `.001` split archives.
+pub fn is_browsable(p: &Path) -> bool {
+    let n = lower_name(p);
+    ends_with_archive_suffix(&n) || (n.ends_with(".001") && fe_archive::is_supported(p))
+}
+
+/// Archives that are executable packages (`.jar`, `.vsix`): double-click / Enter runs them
+/// with their associated program instead of browsing inside.
+pub fn runs_as_program(p: &Path) -> bool {
+    let n = lower_name(p);
+    n.ends_with(".jar") || n.ends_with(".vsix")
+}
+
+/// Fast UI-thread check: whether any ancestor of `p` is named like a browsable archive.
+#[allow(dead_code)]
+pub fn is_browsable_path_by_name(p: &Path) -> bool {
+    p.ancestors().any(is_browsable_by_name)
+}
+
+/// Splits `path` into `(archive_file, inner_relative_path)` when some ancestor is an
+/// existing archive file on disk. Returns `None` for plain folders/files.
+pub fn split(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    // Walk ancestors from shortest (after root) to longest, checking only components whose
+    // name looks like an archive (or `.001`).
+    let mut prefix = PathBuf::new();
+    let mut comps = path.components();
+    while let Some(comp) = comps.next() {
+        prefix.push(comp.as_os_str());
+        let name = lower_name(&prefix);
+        if (ends_with_archive_suffix(&name) || name.ends_with(".001"))
+            && prefix.is_file()
+            && is_browsable(&prefix)
+        {
+            let inner: PathBuf = comps.collect();
+            return Some((prefix, inner));
+        }
+    }
+    None
+}
+
+/// Like [`split`], but returns `None` for the archive file itself (requires non-empty inner path).
+pub fn split_inside(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    split(path).filter(|(_, inner)| !inner.as_os_str().is_empty())
+}
+
+/// Cached WinRAR `Rar.exe` lookup (required for creating `.rar` archives).
+pub fn winrar() -> Option<PathBuf> {
+    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXE.get_or_init(fe_archive::rar_exe).clone()
+}
+
+// ---------- Session passwords (in-memory only, never persisted) ----------
+
+static PASSWORDS: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+
+pub fn set_password(archive: &Path, pw: Option<String>) {
+    {
+        let mut g = PASSWORDS.lock().unwrap();
+        let m = g.get_or_insert_with(HashMap::new);
+        match pw {
+            Some(p) => {
+                m.insert(archive.to_path_buf(), p);
+            }
+            None => {
+                m.remove(archive);
+            }
+        }
+    }
+    forget(archive);
+}
+
+pub fn options(archive: &Path) -> fe_archive::Options {
+    let password = PASSWORDS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(archive).cloned());
+    fe_archive::Options {
+        password,
+        ..Default::default()
+    }
+}
+
+/// Returns `Some(true)` if the supplied password was wrong, `Some(false)` if a password is required.
+pub fn password_problem(e: &anyhow::Error) -> Option<bool> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<fe_archive::PasswordError>())
+        .map(|p| matches!(p, fe_archive::PasswordError::Wrong))
+}
+
+/// Checks whether `archive` requires a password that we do not currently have cached.
+pub fn needs_password_now(archive: &Path) -> bool {
+    if options(archive).password.is_some() {
+        return false;
+    }
+    fe_archive::needs_password(archive).unwrap_or(false)
+}
+
+// ---------- Cached archive listings ----------
+
+type Listing = Arc<Vec<fe_archive::ArchiveEntry>>;
+
+static LISTINGS: Mutex<Option<HashMap<PathBuf, (i64, Listing)>>> = Mutex::new(None);
+
+fn mtime_ms(p: &Path) -> i64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn forget(archive: &Path) {
+    if let Some(c) = LISTINGS.lock().unwrap().as_mut() {
+        c.remove(archive);
+    }
+}
+
+fn listing(archive: &Path) -> anyhow::Result<Listing> {
+    let m = mtime_ms(archive);
+    {
+        let g = LISTINGS.lock().unwrap();
+        if let Some((t, l)) = g.as_ref().and_then(|c| c.get(archive)) {
+            if *t == m {
+                return Ok(l.clone());
+            }
+        }
+    }
+    let l: Listing = Arc::new(fe_archive::list_with(archive, &options(archive))?);
+    let mut g = LISTINGS.lock().unwrap();
+    let c = g.get_or_insert_with(HashMap::new);
+    if c.len() > 32 {
+        c.clear();
+    }
+    c.insert(archive.to_path_buf(), (m, l.clone()));
+    Ok(l)
+}
+
+fn member_prefix(inner: &Path) -> String {
+    let path = inner.to_string_lossy().replace('\\', "/");
+    let mut prefix = path.trim_matches('/').to_string();
+    if !prefix.is_empty() {
+        prefix.push('/');
+    }
+    prefix
+}
+
+fn format_modified(ms: i64) -> String {
+    if ms <= 0 {
+        return "—".to_string();
+    }
+    DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "—".to_string())
+}
+
+/// Lists the direct children of `inner` inside `archive` as `FileEntry` items,
+/// including implied parent directories.
+pub fn list_inside(archive: &Path, inner: &Path) -> anyhow::Result<Vec<FileEntry>> {
+    let entries = listing(archive)?;
+    let prefix = member_prefix(inner);
+    let base_dir = if inner.as_os_str().is_empty() {
+        archive.to_path_buf()
+    } else {
+        archive.join(inner)
+    };
+
+    let mut out: BTreeMap<String, FileEntry> = BTreeMap::new();
+    for e in entries.iter() {
+        let p = e.path.replace('\\', "/");
+        let Some(rest) = p
+            .trim_matches('/')
+            .strip_prefix(&prefix)
+            .filter(|r| !r.is_empty())
+        else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((dir, _)) => {
+                out.entry(dir.to_lowercase()).or_insert_with(|| {
+                    FileEntry::new(dir.to_string(), base_dir.join(dir), EntryKind::Directory)
+                        .modified_ms_set(e.modified_ms)
+                        .modified_label(format_modified(e.modified_ms))
+                        .attrs_set(attrs::DIRECTORY)
+                });
+            }
+            None => {
+                let kind = if e.is_dir {
+                    EntryKind::Directory
+                } else {
+                    EntryKind::File
+                };
+                let mut entry_attrs = if e.is_dir {
+                    attrs::DIRECTORY
+                } else {
+                    attrs::READONLY
+                };
+                if e.encrypted {
+                    entry_attrs |= attrs::ENCRYPTED;
+                }
+                let mut fe = FileEntry::new(rest.to_string(), base_dir.join(rest), kind)
+                    .modified_ms_set(e.modified_ms)
+                    .modified_label(format_modified(e.modified_ms))
+                    .attrs_set(entry_attrs);
+                if !e.is_dir {
+                    fe = fe.size_bytes(Some(e.size));
+                }
+                out.insert(rest.to_lowercase(), fe);
+            }
+        }
+    }
+    Ok(out.into_values().collect())
+}
+
+// ---------- Temp extraction for opening/copying items from archives ----------
+
+fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("file-explorer-re-archive")
+}
+
+const TEMP_MAX_BYTES: u64 = 2 << 30;
+
+fn folder_bytes(path: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for e in rd.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            total = total.saturating_add(folder_bytes(&e.path()));
+        } else if kind.is_file() {
+            if let Ok(m) = e.metadata() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn clean_temp() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 60_000
+        || LAST
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    let root = temp_root();
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let old = std::time::Duration::from_secs(2 * 24 * 3600);
+    let mut folders: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+    for e in rd.flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_dir() {
+            continue;
+        }
+        let made = m
+            .created()
+            .or_else(|_| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if made.elapsed().is_ok_and(|a| a > old) {
+            let _ = std::fs::remove_dir_all(e.path());
+        } else {
+            let bytes = folder_bytes(&e.path());
+            folders.push((made, e.path(), bytes));
+        }
+    }
+    folders.sort_by_key(|(t, _, _)| *t);
+    let mut total: u64 = folders.iter().map(|(_, _, b)| *b).sum();
+    for (_, path, bytes) in folders {
+        if total <= TEMP_MAX_BYTES {
+            break;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total = total.saturating_sub(bytes);
+        }
+    }
+}
+
+/// Extracts `inner` from `archive` into a temp directory and returns the extracted file path.
+pub fn extract_member_to_temp(archive: &Path, inner: &Path) -> anyhow::Result<PathBuf> {
+    clean_temp();
+    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    let stem = archive
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".to_string());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let n = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let dir = temp_root().join(format!("{stem}-{stamp:x}{n}"));
+
+    let mut opts = options(archive);
+    opts.only = vec![inner.to_string_lossy().replace('\\', "/")];
+    if let Err(e) = fe_archive::extract_with(archive, &dir, &opts, &mut |_| {}, &|| false) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let out = dir.join(inner);
+    if !out.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+        anyhow::bail!("Item not found in archive: {}", inner.display());
+    }
+    Ok(out)
+}

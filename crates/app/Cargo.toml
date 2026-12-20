@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 fe-core.workspace = true
 fe-win.workspace = true
+fe-archive.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

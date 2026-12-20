@@ -59,7 +59,8 @@ fn path_ext_lower(path: &Path) -> Option<String> {
 
 fn is_archive_path(path: &Path) -> bool {
     !path.is_dir()
-        && path_ext_lower(path).is_some_and(|e| ARCHIVE_EXTS.contains(&e.as_str()))
+        && (path_ext_lower(path).is_some_and(|e| ARCHIVE_EXTS.contains(&e.as_str()))
+            || crate::archive_view::is_browsable_by_name(path))
 }
 
 fn is_exe_path(path: &Path) -> bool {
@@ -369,31 +370,107 @@ pub(crate) fn item_with_icon(
 
 fn compress_submenu(
     menu: PopupMenu,
+    shell: WeakEntity<ExplorerShell>,
+    items: &[PathBuf],
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let has_winrar = crate::archive_view::winrar().is_some();
+    let items_zip = items.to_vec();
+    let items_rar = items.to_vec();
+    let items_7z = items.to_vec();
+    let items_more = items.to_vec();
+    let s_zip = shell.clone();
+    let s_rar = shell.clone();
+    let s_7z = shell.clone();
+    let s_more = shell;
+
     menu.submenu_with_icon(
         Some(Icon::new(AssetIcon::FolderArchive).size(px(14.0))),
         "Compress to…",
         window,
         cx,
-        |sub, _, _| {
-            sub.item(item_with_icon("ZIP File", AssetIcon::Archive, None, true))
-                .item(item_with_icon("RAR File", AssetIcon::Archive, None, true))
-                .item(item_with_icon("7Z File", AssetIcon::Archive, None, true))
-                .separator()
-                .item(item_with_icon(
-                    "More options…",
-                    AssetIcon::SlidersHorizontal,
-                    None,
-                    true,
-                ))
+        move |sub, _, _| {
+            let items_zip = items_zip.clone();
+            let items_rar = items_rar.clone();
+            let items_7z = items_7z.clone();
+            let items_more = items_more.clone();
+            let s_zip = s_zip.clone();
+            let s_rar = s_rar.clone();
+            let s_7z = s_7z.clone();
+            let s_more = s_more.clone();
+
+            let mut rar_item = PopupMenuItem::new("RAR File")
+                .icon(Icon::new(AssetIcon::Archive).size(px(14.0)))
+                .disabled(!has_winrar);
+            if has_winrar {
+                rar_item = rar_item.on_click(move |_, window, cx| {
+                    let _ = s_rar.update(cx, |s, cx| {
+                        s.compress_items(
+                            items_rar.clone(),
+                            crate::archive_ops::CompressTargetFormat::Rar,
+                            5,
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            }
+
+            sub.item(
+                PopupMenuItem::new("ZIP File")
+                    .icon(Icon::new(AssetIcon::Archive).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_zip.update(cx, |s, cx| {
+                            s.compress_items(
+                                items_zip.clone(),
+                                crate::archive_ops::CompressTargetFormat::Zip,
+                                5,
+                                None,
+                                None,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .item(rar_item)
+            .item(
+                PopupMenuItem::new("7Z File")
+                    .icon(Icon::new(AssetIcon::Archive).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_7z.update(cx, |s, cx| {
+                            s.compress_items(
+                                items_7z.clone(),
+                                crate::archive_ops::CompressTargetFormat::SevenZ,
+                                5,
+                                None,
+                                None,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("More options…")
+                    .icon(Icon::new(AssetIcon::SlidersHorizontal).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_more.update(cx, |s, cx| {
+                            s.open_compress_options_dialog(items_more.clone(), window, cx);
+                        });
+                    }),
+            )
         },
     )
 }
 
 fn extract_submenu(
     menu: PopupMenu,
+    shell: WeakEntity<ExplorerShell>,
     items: &[PathBuf],
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -404,31 +481,81 @@ fn extract_submenu(
         let stem = items.first().map(|p| archive_stem(p)).unwrap_or_default();
         format!("Extract to \"{stem}\\\"")
     };
+    let items_here = items.to_vec();
+    let items_smart = items.to_vec();
+    let items_named = items.to_vec();
+    let items_to = items.to_vec();
+    let s_here = shell.clone();
+    let s_smart = shell.clone();
+    let s_named = shell.clone();
+    let s_to = shell;
+
     menu.submenu_with_icon(
         Some(Icon::new(AssetIcon::FolderOutput).size(px(14.0))),
         "Extract…",
         window,
         cx,
         move |sub, _, _| {
-            sub.item(item_with_icon(
-                "Extract here",
-                AssetIcon::FolderDown,
-                None,
-                true,
-            ))
-            .item(item_with_icon("Smart extract", AssetIcon::Zap, None, true))
-            .item(item_with_icon(
-                named_label.clone(),
-                AssetIcon::FolderInput,
-                None,
-                true,
-            ))
-            .item(item_with_icon(
-                "Extract to…",
-                AssetIcon::FolderSearch,
-                None,
-                true,
-            ))
+            let items_here = items_here.clone();
+            let items_smart = items_smart.clone();
+            let items_named = items_named.clone();
+            let items_to = items_to.clone();
+            let s_here = s_here.clone();
+            let s_smart = s_smart.clone();
+            let s_named = s_named.clone();
+            let s_to = s_to.clone();
+
+            sub.item(
+                PopupMenuItem::new("Extract here")
+                    .icon(Icon::new(AssetIcon::FolderDown).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_here.update(cx, |s, cx| {
+                            s.extract_archives(
+                                items_here.clone(),
+                                crate::archive_ops::ArchiveExtractMode::Here,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Smart extract")
+                    .icon(Icon::new(AssetIcon::Zap).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_smart.update(cx, |s, cx| {
+                            s.extract_archives(
+                                items_smart.clone(),
+                                crate::archive_ops::ArchiveExtractMode::Smart,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(named_label.clone())
+                    .icon(Icon::new(AssetIcon::FolderInput).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_named.update(cx, |s, cx| {
+                            s.extract_archives(
+                                items_named.clone(),
+                                crate::archive_ops::ArchiveExtractMode::Named,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Extract to…")
+                    .icon(Icon::new(AssetIcon::FolderSearch).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let _ = s_to.update(cx, |s, cx| {
+                            s.open_extract_to_dialog(items_to.clone(), window, cx);
+                        });
+                    }),
+            )
         },
     )
 }
@@ -957,7 +1084,7 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, window, cx)
+                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
                         .item(item_with_icon(
                             "Create shortcut",
                             AssetIcon::Link2,
@@ -1071,7 +1198,8 @@ impl ExplorerShell {
                         .separator();
 
                     if kind == MenuKind::Archives {
-                        menu = extract_submenu(menu, &items_for_menu, window, cx).separator();
+                        menu = extract_submenu(menu, shell.clone(), &items_for_menu, window, cx)
+                            .separator();
                     }
 
                     menu = menu
@@ -1092,7 +1220,7 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, window, cx)
+                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
                         .item(item_with_icon(
                             "Create shortcut",
                             AssetIcon::Link2,
@@ -1175,7 +1303,7 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, window, cx)
+                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
                         .item(item_with_icon(
                             "Create shortcut",
                             AssetIcon::Link2,
@@ -1242,7 +1370,7 @@ impl ExplorerShell {
                             Some(Box::new(NewFolderFromSelection)),
                             false,
                         ));
-                    menu = compress_submenu(menu, window, cx)
+                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
                         .item(item_with_icon(
                             "Copy as path",
                             AssetIcon::Copy,

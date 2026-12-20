@@ -373,8 +373,16 @@ impl ExplorerShell {
             return;
         };
         let dir = pane.active_tab().path().to_path_buf();
+        let watch_dir = if let Some((archive, _)) = crate::archive_view::split(&dir) {
+            match archive.parent() {
+                Some(p) => p.to_path_buf(),
+                None => return,
+            }
+        } else {
+            dir
+        };
         let tx = self.wake_tx.clone();
-        if let Ok(watch) = fe_win::watch_dir(&dir, Duration::from_millis(180), move || {
+        if let Ok(watch) = fe_win::watch_dir(&watch_dir, Duration::from_millis(180), move || {
             let _ = tx.try_send(WakeEvent::DirChanged(pane_id));
         }) {
             self.watches.insert(pane_id, watch);
@@ -414,6 +422,21 @@ impl ExplorerShell {
         let (tx, rx) = channel::unbounded::<ListStreamMsg>();
         let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
+            if let Some((archive, inner)) = crate::archive_view::split(&dir) {
+                match crate::archive_view::list_inside(&archive, &inner) {
+                    Ok(mut entries) => {
+                        if !show_dotfiles {
+                            entries.retain(|e| !e.is_dotfile());
+                        }
+                        let _ = tx.send(ListStreamMsg::Batch(entries));
+                        let _ = tx.send(ListStreamMsg::Done(Ok(true)));
+                    }
+                    Err(err) => {
+                        let _ = tx.send(ListStreamMsg::Done(Err(err)));
+                    }
+                }
+                return;
+            }
             let res = fe_win::list_directory_streamed(
                 &dir,
                 show_hidden,
@@ -529,6 +552,14 @@ impl ExplorerShell {
             let dir_bg = dir_for_task.clone();
             let result = cx
                 .background_spawn(async move {
+                    if let Some((archive, inner)) = crate::archive_view::split(&dir_bg) {
+                        let mut entries = crate::archive_view::list_inside(&archive, &inner)?;
+                        if !show_dotfiles {
+                            entries.retain(|e| !e.is_dotfile());
+                        }
+                        sort_entries(&mut entries, sort_field, sort_order);
+                        return Ok(entries);
+                    }
                     fe_win::list_directory(
                         &dir_bg,
                         sort_field,
@@ -1104,13 +1135,14 @@ impl ExplorerShell {
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
-        let path = entry.path().to_path_buf();
-        if entry.is_dir() {
-            let pane_id = self.workspace.active_pane_id();
-            self.navigate_pane(pane_id, path, window, cx);
-        } else {
-            fe_win::open_path(&path);
-        }
+        let pane_id = self.workspace.active_pane_id();
+        self.open_item(
+            pane_id,
+            entry.path().to_path_buf(),
+            entry.is_dir(),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn selected_summary(&self) -> (usize, u64) {

@@ -1483,7 +1483,13 @@ impl ExplorerShell {
                                                               window,
                                                               cx| {
                                                             if event.click_count() >= 2 {
-                                                                fe_win::open_path(&entry_path);
+                                                                this.open_item(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    false,
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                             } else {
                                                                 this.select_entry_with_modifiers(
                                                                     pane_id,
@@ -1601,16 +1607,13 @@ impl ExplorerShell {
                                                               window,
                                                               cx| {
                                                             if event.click_count() >= 2 {
-                                                                if is_dir {
-                                                                    this.navigate_pane(
-                                                                        pane_id,
-                                                                        entry_path.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    fe_win::open_path(&entry_path);
-                                                                }
+                                                                this.open_item(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    is_dir,
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                             } else {
                                                                 this.select_entry_with_modifiers(
                                                                     pane_id,
@@ -2086,16 +2089,13 @@ impl ExplorerShell {
                                                               window,
                                                               cx| {
                                                             if event.click_count() >= 2 {
-                                                                if is_dir {
-                                                                    this.navigate_pane(
-                                                                        pane_id,
-                                                                        entry_path.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    fe_win::open_path(&entry_path);
-                                                                }
+                                                                this.open_item(
+                                                                    pane_id,
+                                                                    entry_path.clone(),
+                                                                    is_dir,
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                             } else {
                                                                 this.select_entry_with_modifiers(
                                                                     pane_id,
@@ -2423,19 +2423,13 @@ impl ExplorerShell {
                                                                                   cx| {
                                                                                 if event.click_count() >= 2
                                                                                 {
-                                                                                    if is_dir {
-                                                                                        this.navigate_pane(
-                                                                                            pane_id,
-                                                                                            entry_path
-                                                                                                .clone(),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    } else {
-                                                                                        fe_win::open_path(
-                                                                                            &entry_path,
-                                                                                        );
-                                                                                    }
+                                                                                    this.open_item(
+                                                                                        pane_id,
+                                                                                        entry_path.clone(),
+                                                                                        is_dir,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
                                                                                 } else {
                                                                                     this.select_column_entry(
                                                                                         pane_id,
@@ -2723,16 +2717,13 @@ impl ExplorerShell {
                                                           window,
                                                           cx| {
                                                         if event.click_count() >= 2 {
-                                                            if is_dir {
-                                                                this.navigate_pane(
-                                                                    pane_id,
-                                                                    click_path.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            } else {
-                                                                fe_win::open_path(&click_path);
-                                                            }
+                                                            this.open_item(
+                                                                pane_id,
+                                                                click_path.clone(),
+                                                                is_dir,
+                                                                window,
+                                                                cx,
+                                                            );
                                                         } else {
                                                             this.select_entry_with_modifiers(
                                                                 pane_id,
