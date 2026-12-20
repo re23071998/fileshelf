@@ -36,7 +36,7 @@ fn is_drive_root(dir: &Path) -> bool {
         && b[1] == b':'
 }
 
-fn format_unix_ms(ms: i64) -> String {
+pub(crate) fn format_unix_ms(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }

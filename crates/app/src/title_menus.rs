@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fe_core::{DriveInfo, QuickAccessItem, SplitDirection};
+use fe_core::{DriveInfo, QuickAccessItem, SplitDirection, VirtualLocation};
 use fe_win::{openwith, sta};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -42,9 +42,11 @@ pub(crate) fn populate_file_menu(
     };
 
     // Snapshot selection & warm icon/Open-With caches before building submenus.
-    let (pane_id, items, dry_run, open_icon, open_with_ext, open_with_apps) = {
+    let (pane_id, is_home, items, dry_run, open_icon, open_with_ext, open_with_apps) = {
         let s = shell_ent.read(cx);
         let pane_id = s.workspace.active_pane_id();
+        let is_home = VirtualLocation::from_path(s.workspace.active_pane().active_tab().path())
+            == Some(VirtualLocation::Home);
         let items = s.selected_paths_in_active_pane();
         let dry_run = s.dry_run;
         let open_icon = items.first().filter(|p| !p.is_dir()).and_then(|first| {
@@ -56,7 +58,15 @@ pub(crate) fn populate_file_menu(
             .as_ref()
             .and_then(|ext| s.open_with_cache.get(ext).cloned())
             .unwrap_or_default();
-        (pane_id, items, dry_run, open_icon, open_with_ext, open_with_apps)
+        (
+            pane_id,
+            is_home,
+            items,
+            dry_run,
+            open_icon,
+            open_with_ext,
+            open_with_apps,
+        )
     };
 
     if !items.is_empty() {
@@ -85,7 +95,7 @@ pub(crate) fn populate_file_menu(
             "New Folder",
             AssetIcon::FolderPlus,
             Some(Box::new(NewFolder)),
-            false,
+            is_home,
         ));
 
     if items.len() > 1 {
@@ -93,7 +103,7 @@ pub(crate) fn populate_file_menu(
             "New Folder with Selection",
             AssetIcon::FolderInput,
             Some(Box::new(NewFolderFromSelection)),
-            false,
+            is_home,
         ));
     }
 
@@ -101,7 +111,7 @@ pub(crate) fn populate_file_menu(
         "New Empty File",
         AssetIcon::FilePlus,
         Some(Box::new(NewEmptyFile)),
-        false,
+        is_home,
     ));
 
     // Dynamic Open / Open with / Open in... section matching context menu categorization.
@@ -271,7 +281,7 @@ pub(crate) fn populate_file_menu(
         "Properties",
         AssetIcon::Wrench,
         Some(Box::new(ShowProperties)),
-        false,
+        is_home,
     ))
 }
 
@@ -281,23 +291,31 @@ pub(crate) fn populate_edit_menu(
     shell: WeakEntity<ExplorerShell>,
     cx: &App,
 ) -> PopupMenu {
-    let (undo_label, redo_label, sel_count, can_paste) = shell
+    let (undo_label, redo_label, sel_count, can_paste, is_home) = shell
         .upgrade()
         .map(|ent| {
             let s = ent.read(cx);
+            let is_home = VirtualLocation::from_path(s.workspace.active_pane().active_tab().path())
+                == Some(VirtualLocation::Home);
             let undo = s.undo_stack.peek_undo().map(|op| op.label());
             let redo = s.undo_stack.peek_redo().map(|op| op.label());
-            let sel_count = s.selected_paths_in_active_pane().len();
-            let can_paste = if s.dry_run {
+            let sel_count = if is_home {
+                0
+            } else {
+                s.selected_paths_in_active_pane().len()
+            };
+            let can_paste = if is_home {
+                false
+            } else if s.dry_run {
                 s.dry_run_clipboard
                     .as_ref()
                     .is_some_and(|(p, _)| !p.is_empty())
             } else {
                 fe_win::clipboard::can_paste()
             };
-            (undo, redo, sel_count, can_paste)
+            (undo, redo, sel_count, can_paste, is_home)
         })
-        .unwrap_or((None, None, 0, false));
+        .unwrap_or((None, None, 0, false, false));
 
     let has_sel = sel_count > 0;
     let undo_text = match undo_label {
@@ -365,7 +383,7 @@ pub(crate) fn populate_edit_menu(
             "Select All",
             AssetIcon::SquareCheck,
             Some(Box::new(SelectAll)),
-            false,
+            is_home,
         ))
         .item(item_with_icon(
             "Select None",
@@ -377,7 +395,7 @@ pub(crate) fn populate_edit_menu(
             "Invert Selection",
             AssetIcon::ArrowLeftRight,
             Some(Box::new(InvertSelection)),
-            false,
+            is_home,
         ))
         .separator()
         .item(item_with_icon(
@@ -400,28 +418,78 @@ pub(crate) fn populate_go_menu(
     shell: WeakEntity<ExplorerShell>,
     cx: &App,
 ) -> PopupMenu {
-    let (can_back, can_forward, can_up, show_qa, show_pc, quick_access, drives, active_pane) =
-        shell
-            .upgrade()
-            .map(|ent| {
-                let s = ent.read(cx);
-                let tab = s.workspace.active_pane().active_tab();
-                (
-                    tab.can_go_back(),
-                    tab.can_go_forward(),
-                    tab.can_go_up(),
-                    s.workspace.explorer_quick_access_expanded(),
-                    s.workspace.explorer_this_pc_expanded(),
-                    s.quick_access.clone(),
-                    s.drives.clone(),
-                    s.workspace.active_pane_id(),
-                )
-            })
-            .unwrap_or((false, false, false, false, false, Vec::new(), Vec::new(), fe_core::PaneId(0)));
+    let (
+        can_back,
+        can_forward,
+        can_up,
+        current_path,
+        top_items,
+        show_qa,
+        show_pc,
+        quick_access,
+        drives,
+        active_pane,
+    ) = shell
+        .upgrade()
+        .map(|ent| {
+            let s = ent.read(cx);
+            let tab = s.workspace.active_pane().active_tab();
+            let mut top: Vec<(&'static str, AssetIcon, PathBuf)> = Vec::with_capacity(4);
+            if s.workspace.explorer_show_home() {
+                top.push(("Home", AssetIcon::House, s.effective_home_path()));
+            }
+            if s.workspace.explorer_show_favorites() {
+                top.push((
+                    "Favorites",
+                    AssetIcon::Star,
+                    VirtualLocation::Favorites.path(),
+                ));
+            }
+            if s.workspace.explorer_show_recent() {
+                top.push(("Recent", AssetIcon::Clock, VirtualLocation::Recent.path()));
+            }
+            if s.workspace.explorer_show_frequent() {
+                top.push((
+                    "Frequent",
+                    AssetIcon::CalendarClock,
+                    VirtualLocation::Frequent.path(),
+                ));
+            }
+            (
+                tab.can_go_back(),
+                tab.can_go_forward(),
+                tab.can_go_up(),
+                tab.path().to_path_buf(),
+                top,
+                s.workspace.explorer_show_quick_access(),
+                s.workspace.explorer_show_this_pc(),
+                s.quick_access.clone(),
+                s.drives.clone(),
+                s.workspace.active_pane_id(),
+            )
+        })
+        .unwrap_or((
+            false,
+            false,
+            false,
+            PathBuf::new(),
+            Vec::new(),
+            false,
+            false,
+            Vec::new(),
+            Vec::new(),
+            fe_core::PaneId(0),
+        ));
+
+    let can_set_home = !current_path.as_os_str().is_empty()
+        && VirtualLocation::from_path(&current_path) != Some(VirtualLocation::Home);
+    let s_set_home = shell.clone();
+    let set_home_path = current_path.clone();
 
     menu = menu
         .action_context(focus)
         .min_w(px(220.0))
+        .max_h(px(1600.0))
         .item(item_with_icon(
             "Back",
             AssetIcon::ArrowLeft,
@@ -445,26 +513,58 @@ pub(crate) fn populate_go_menu(
             AssetIcon::RefreshCw,
             Some(Box::new(Refresh)),
             false,
-        ));
+        ))
+        .item(
+            PopupMenuItem::new("Set as Home")
+                .icon(Icon::new(AssetIcon::House).size(px(14.0)))
+                .disabled(!can_set_home)
+                .on_click(move |_, _, cx| {
+                    let p = set_home_path.clone();
+                    let _ = s_set_home.update(cx, |s, cx| {
+                        s.set_custom_home_dir(p, cx);
+                    });
+                }),
+        );
 
     // Mirror the Explorer sidebar panel: replace category headers with separators only when
     // another category appeared above.
     let qa_items: Vec<QuickAccessItem> = if show_qa { quick_access } else { Vec::new() };
     let pc_items: Vec<DriveInfo> = if show_pc { drives } else { Vec::new() };
 
-    if !qa_items.is_empty() || !pc_items.is_empty() {
+    if !top_items.is_empty() || !qa_items.is_empty() || !pc_items.is_empty() {
         menu = menu.separator();
     }
 
     let mut had_category_above = false;
+    if !top_items.is_empty() {
+        for (label, icon, path) in top_items {
+            let s_nav = shell.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .icon(Icon::new(icon).size(px(14.0)))
+                    .on_click(move |_, window, cx| {
+                        let p = path.clone();
+                        let _ = s_nav.update(cx, |s, cx| {
+                            s.navigate_pane(active_pane, p, window, cx);
+                        });
+                    }),
+            );
+        }
+        had_category_above = true;
+    }
+
     if !qa_items.is_empty() {
+        if had_category_above {
+            menu = menu.separator();
+        }
         for item in qa_items {
             let s_nav = shell.clone();
             let path: PathBuf = item.path().to_path_buf();
             let label = item.name().to_string();
+            let icon = ExplorerShell::quick_access_icon(&item);
             menu = menu.item(
                 PopupMenuItem::new(label)
-                    .icon(Icon::new(AssetIcon::Folder).size(px(14.0)))
+                    .icon(Icon::new(icon).size(px(14.0)))
                     .on_click(move |_, window, cx| {
                         let p = path.clone();
                         let _ = s_nav.update(cx, |s, cx| {

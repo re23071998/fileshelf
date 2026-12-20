@@ -17,7 +17,12 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - **6 view modes**: Details, Tree Details (inline expandable subfolders), Icons, Large Icons, Pictures (aspect-ratio justified photo grid with EXIF/thumbnail aspect tracking), and Columns (Miller columns).
 - **Sorting, grouping & live filtering**: natural Windows NLS collation (`CompareStringOrdinal` / `CompareStringEx`), sort by Name/Modified/Type/Size, Group by Name/Modified/Type/Size with collapsible groups, in-folder filter bar (`*`, `ext:png`, `-ext:lnk`, `re:...`).
 - **Async streaming & icons**: streamed directory enumeration with cancellation, live `notify` directory watching, background `IconPool` for shell icons and thumbnails (with byte-budgeted LRU cache and desktop.ini custom folder icon awareness).
-- **Navigation chrome**: Back/Forward/Up history per tab, clickable breadcrumb bar, Quick Access & This PC drives sidebar (with localized folder names via `desktop.ini` and SMB reachability probing).
+- **Navigation chrome & Explorer sidebar**:
+  - Back/Forward/Up history per tab, clickable breadcrumb bar (auto-hidden on virtual views), and expanded `Go` menu with `Set as Home`.
+  - Explorer-only left panel (`166px` min width) with native `gpui-kit` resize handle that snaps into a `44px` compact icon rail when dragged past minimum; `Ctrl+B` / single-click toggles Expanded ↔ Rail and double-click hides it completely (`SidebarMode`).
+  - Live Windows 11 Home namespace COM integration (`shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}`) for **Quick Access** (real pinned folders, DnD reorder, DnD between-item pin, `"pintohome"` / `"unpinfromhome"` sync), **Favorites** (`"pintohomefile"` / `"unpinfromhomefile"` sync), **Recent** files, and **Frequent** folders, with **Open file location** in virtual views and **Open to the Right** / **Open Below** on sidebar items.
+  - **Customizable Home** (`Quick Access` default, switchable via Home context menu to `Dashboard Home` or `User Location` set via `Go → Set as Home`): Dashboard Home provides a 4-column bento widget grid with `Customize` mode, drag-to-reorder, between-card & corner snap-resize handles, `+ Add Widget` (Quick Access, This PC, Favorites, Recent, Frequent, or any folder), per-widget `Details` / `Small Icons` / `Icons` / `Large Icons` + sort settings, dynamic padding, and rigid 1-row scrolling.
+  - **GNOME Nautilus–style floating status pill** (default, auto-hides with no selection and stays visible while items are selected; classic bottom `StatusBar` preserved for switching) and title-bar **Toggle Tab Bar** button.
 
 ### File Operations & Dialogs
 - **Core Win32 file ops (`fe-win::fileops`)**: `IFileOperation`-backed Copy, Move, Recycle, Permanent Delete, Rename (`MoveFileExW` no-replace), New Folder, New Empty File, Create Shortcut (`.lnk` via `IShellLinkW`), Copy as Path, Open in Terminal, Run as Administrator, native Properties sheet, and Open With (`SHAssocEnumHandlers` + `SHOpenWithDialog`).
@@ -53,12 +58,10 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - Add recursive subfolder search (name, extension, size, date modified) with async streaming results and "Open file location" on results.
   - Optional fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
 - [ ] **Settings Persistence & Session Restore**
-  - Persist user preferences (theme, view mode, sort/group defaults, show hidden/dotfiles/extensions, pane/sidebar widths, confirm-delete toggle, plain-drag copy/move policy) to a JSON config file in `%APPDATA%\file-explorer-re\`.
+  - Persist user preferences (theme, view mode, sort/group defaults, show hidden/dotfiles/extensions, pane/sidebar widths & mode, Home mode/user location & Dashboard widget layout, status bar style, confirm-delete toggle, plain-drag copy/move policy) to a JSON config file in `%APPDATA%\file-explorer-re\`.
   - Restore last open windows, tabs, and split layouts on startup.
-  - Populate the currently empty **Settings** sidebar panel (`render_sidebar_settings` in `views.rs`).
-- [ ] **Favorites / Bookmarks (Sidebar & Context Menu)**
-  - Implement persistent Favorites list in the Explorer sidebar (pin/unpin, drag-to-reorder, remove).
-  - Wire the existing disabled `Add to Favorites` placeholder items in `context_menu.rs`.
+- [x] **Favorites & Windows Quick Access Sync (Sidebar & Context Menu)**
+  - Wired Windows 11 Quick Access (`pintohome`/`unpinfromhome`, DnD reorder & between-item pinning), Favorites (`pintohomefile`/`unpinfromhomefile`), Recent, and Frequent folders.
 - [ ] **Single-Instance & CLI Path Arguments**
   - Accept folder/file paths and `--select <path>` on the command line.
   - Forward subsequent launches to an existing instance (new tab or focused window) via named pipe + mutex (`rf-win::single_instance`).
@@ -110,8 +113,8 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog) and `Help → About` dialog.
   - `Pin to Start` (or remove if not needed).
 - [ ] **Status Bar Enhancements**
-  - Show total size of selected files, item count vs. filtered count, and free disk space for the current volume.
-  - Optional quick view-mode buttons / icon-size zoom slider.
+  - Add a View/Settings toggle to switch between the default Floating (Nautilus-style) pill and Classic bottom status bar.
+  - Show item count vs. filtered count and optional quick view-mode buttons / icon-size zoom slider.
 - [ ] **Quick Look / Rich Preview (Optional)**
   - Spacebar Quick Look floating preview (images, videos, text/code, PDF, archives) without cluttering the right panel.
   - Optional `ITaskbarList3` Windows taskbar progress indicator during long file/archive operations (`rf-win::taskbar_progress`).

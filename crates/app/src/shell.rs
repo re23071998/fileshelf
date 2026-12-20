@@ -8,9 +8,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel as channel;
 use fe_core::{
-    ActivitySection, DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, GroupBy, NameFilter,
-    PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection, SplitNode, ThumbLru, UndoStack,
-    ViewMode, WorkspaceState, attrs, build_display_rows, expand_tree_rows, sort_entries,
+    DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, GroupBy, HomeLayout, HomeWidgetId,
+    HomeWidgetSource, NameFilter, PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection,
+    SplitNode, StatusBarStyle, ThumbLru, UndoStack, ViewMode, VirtualLocation, WorkspaceState,
+    attrs, build_display_rows, expand_tree_rows, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
@@ -19,7 +20,9 @@ use gpui_kit::component::{
     dialog::{DialogClose, DialogFooter},
     input::{InputEvent, InputState},
     menu::PopupMenu,
-    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
+    resizable::{
+        HandleEdge, ResizableState, h_resizable, resizable_panel, resize_handle, v_resizable,
+    },
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -35,7 +38,8 @@ use crate::actions::{
     RenamePrev, RenameSelection, SelectAll, SelectFirst, SelectLast, SelectLeft, SelectNext,
     SelectPrev, SelectRight, ShowProperties, SortAscending, SortByCreated, SortByModified,
     SortByName, SortBySize, SortByType, SortDescending, ToggleBottomPanel, ToggleDotfiles,
-    ToggleDryRun, ToggleExplorerQuickAccess, ToggleExplorerThisPc, ToggleFileExtensions,
+    ToggleDryRun, ToggleExplorerFavorites, ToggleExplorerFrequent, ToggleExplorerHome,
+    ToggleExplorerQuickAccess, ToggleExplorerRecent, ToggleExplorerThisPc, ToggleFileExtensions,
     ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal,
     ToggleSplitVertical, ToggleStatusBar, ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails,
     ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
@@ -52,6 +56,61 @@ enum ListStreamMsg {
     Done(anyhow::Result<bool>),
 }
 
+pub(crate) const SIDEBAR_RAIL_WIDTH: f32 = 44.0;
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 166.0;
+pub(crate) const SIDEBAR_MAX_WIDTH: f32 = 420.0;
+const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 75.0;
+const SIDEBAR_EXPAND_THRESHOLD: f32 = 88.0;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum HomeMode {
+    Dashboard,
+    #[default]
+    QuickAccess,
+    UserLocation,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedQuickAccessItem {
+    pub(crate) index: usize,
+    pub(crate) name: String,
+}
+
+pub(crate) struct QuickAccessDragPreview {
+    name: String,
+}
+
+impl QuickAccessDragPreview {
+    pub(crate) fn new(name: String) -> Self {
+        Self { name }
+    }
+}
+
+impl Render for QuickAccessDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .shadow_md()
+            .text_size(px(12.0))
+            .text_color(cx.theme().popover_foreground)
+            .child(self.name.clone())
+    }
+}
+
+#[derive(Clone)]
+struct SidebarResizeDrag;
+
+impl Render for SidebarResizeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PaneListing {
     pub(crate) entries: Vec<FileEntry>,
@@ -63,6 +122,15 @@ pub struct ExplorerShell {
     pub(crate) workspace: WorkspaceState,
     pub(crate) drives: Vec<DriveInfo>,
     pub(crate) quick_access: Vec<QuickAccessItem>,
+    pub(crate) favorites_paths: HashSet<String>,
+    pub(crate) home_layout: HomeLayout,
+    pub(crate) home_editing: bool,
+    pub(crate) custom_home_dir: Option<PathBuf>,
+    pub(crate) home_mode: HomeMode,
+    pub(crate) home_widget_entries: HashMap<PathBuf, Vec<FileEntry>>,
+    pub(crate) home_widget_loading: HashSet<PathBuf>,
+    pub(crate) home_widget_scroll: HashMap<HomeWidgetId, usize>,
+    pub(crate) home_resize: Option<crate::home::HomeWidgetResizeDrag>,
     pub(crate) listings: HashMap<PaneId, PaneListing>,
     pub(crate) subdir_cache: HashMap<PathBuf, Vec<FileEntry>>,
     pub(crate) subdir_loading: HashSet<PathBuf>,
@@ -99,6 +167,7 @@ pub struct ExplorerShell {
     pub(crate) search_input: Entity<InputState>,
     pub(crate) shell_split: Entity<ResizableState>,
     pub(crate) branch_splits: HashMap<u64, Entity<ResizableState>>,
+    pub(crate) sidebar_width: f32,
     wake_tx: channel::Sender<WakeEvent>,
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
@@ -164,11 +233,11 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start_dir = initial_dir.unwrap_or_else(fe_win::default_start_dir);
+        let start_dir = initial_dir.unwrap_or_else(|| VirtualLocation::QuickAccess.path());
         let workspace = WorkspaceState::new(start_dir);
         let initial_pane = workspace.active_pane_id();
         let drives = fe_win::list_drives();
-        let quick_access = fe_win::quick_access_items();
+        let quick_access = fe_win::fallback_quick_access_items();
         let focus_handle = cx.focus_handle();
 
         let (wake_tx, wake_rx) = channel::unbounded::<WakeEvent>();
@@ -327,6 +396,15 @@ impl ExplorerShell {
             workspace,
             drives,
             quick_access,
+            favorites_paths: HashSet::new(),
+            home_layout: HomeLayout::default(),
+            home_editing: false,
+            custom_home_dir: None,
+            home_mode: HomeMode::QuickAccess,
+            home_widget_entries: HashMap::new(),
+            home_widget_loading: HashSet::new(),
+            home_widget_scroll: HashMap::new(),
+            home_resize: None,
             listings: HashMap::new(),
             subdir_cache: HashMap::new(),
             subdir_loading: HashSet::new(),
@@ -363,6 +441,7 @@ impl ExplorerShell {
             search_input,
             shell_split,
             branch_splits: HashMap::new(),
+            sidebar_width: SIDEBAR_MIN_WIDTH,
             wake_tx,
             watches: HashMap::new(),
             _wake_task: wake_task,
@@ -376,6 +455,8 @@ impl ExplorerShell {
         };
 
         shell.reload_pane_and_watch(initial_pane, cx);
+        shell.refresh_quick_access(cx);
+        shell.refresh_favorites(cx);
         shell
     }
 
@@ -404,6 +485,9 @@ impl ExplorerShell {
             return;
         };
         let dir = pane.active_tab().path().to_path_buf();
+        if VirtualLocation::from_path(&dir).is_some() {
+            return;
+        }
         let watch_dir = if let Some((archive, _)) = crate::archive_view::split(&dir) {
             match archive.parent() {
                 Some(p) => p.to_path_buf(),
@@ -436,6 +520,16 @@ impl ExplorerShell {
         let show_hidden = self.show_hidden;
         let show_dotfiles = self.show_dotfiles;
 
+        if VirtualLocation::from_path(&dir) == Some(VirtualLocation::Home) {
+            let entry = self.listings.entry(pane_id).or_default();
+            entry.entries.clear();
+            entry.loading = false;
+            entry.error = None;
+            self.ensure_all_home_widgets_loaded(cx);
+            cx.notify();
+            return;
+        }
+
         if let Some(prev_cancel) = self.load_cancels.insert(pane_id, Arc::new(AtomicBool::new(false))) {
             prev_cancel.store(true, Ordering::Relaxed);
         }
@@ -453,6 +547,18 @@ impl ExplorerShell {
         let (tx, rx) = channel::unbounded::<ListStreamMsg>();
         let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
+            if let Some(virt) = VirtualLocation::from_path(&dir) {
+                match fe_win::list_virtual_location(virt) {
+                    Ok(entries) => {
+                        let _ = tx.send(ListStreamMsg::Batch(entries));
+                        let _ = tx.send(ListStreamMsg::Done(Ok(true)));
+                    }
+                    Err(err) => {
+                        let _ = tx.send(ListStreamMsg::Done(Err(err)));
+                    }
+                }
+                return;
+            }
             if let Some((archive, inner)) = crate::archive_view::split(&dir) {
                 match crate::archive_view::list_inside(&archive, &inner) {
                     Ok(mut entries) => {
@@ -547,6 +653,115 @@ impl ExplorerShell {
         });
 
         self._load_tasks.insert(pane_id, task);
+    }
+
+    pub(crate) fn effective_home_path(&self) -> PathBuf {
+        match self.home_mode {
+            HomeMode::Dashboard => VirtualLocation::Home.path(),
+            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::UserLocation => self
+                .custom_home_dir
+                .clone()
+                .unwrap_or_else(|| VirtualLocation::Home.path()),
+        }
+    }
+
+    pub(crate) fn set_custom_home_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if VirtualLocation::from_path(&dir) == Some(VirtualLocation::Home) {
+            return;
+        }
+        self.custom_home_dir = Some(dir);
+        self.home_mode = HomeMode::UserLocation;
+        cx.notify();
+    }
+
+    pub(crate) fn set_home_mode(
+        &mut self,
+        mode: HomeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == HomeMode::UserLocation && self.custom_home_dir.is_none() {
+            return;
+        }
+        self.home_mode = mode;
+        let target = self.effective_home_path();
+        let pane = self.workspace.active_pane_id();
+        self.navigate_pane(pane, target, window, cx);
+    }
+
+    pub(crate) fn ensure_all_home_widgets_loaded(&mut self, cx: &mut Context<Self>) {
+        let sources: Vec<HomeWidgetSource> = self
+            .home_layout
+            .widgets()
+            .iter()
+            .map(|w| w.source.clone())
+            .collect();
+        for source in sources {
+            self.ensure_home_widget_loaded(&source, cx);
+        }
+    }
+
+    pub(crate) fn refresh_home_widgets(&mut self, cx: &mut Context<Self>) {
+        self.home_widget_entries.clear();
+        self.home_widget_loading.clear();
+        self.ensure_all_home_widgets_loaded(cx);
+    }
+
+    pub(crate) fn ensure_home_widget_loaded(
+        &mut self,
+        source: &HomeWidgetSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key_path) = source.open_path() else {
+            return;
+        };
+        if self.home_widget_entries.contains_key(&key_path)
+            || self.home_widget_loading.contains(&key_path)
+        {
+            return;
+        }
+        self.home_widget_loading.insert(key_path.clone());
+        let show_hidden = self.show_hidden;
+        let show_dotfiles = self.show_dotfiles;
+        let source_bg = source.clone();
+        let key_for_update = key_path.clone();
+
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_spawn(async move {
+                    match source_bg {
+                        HomeWidgetSource::Favorites => {
+                            fe_win::list_virtual_location(VirtualLocation::Favorites)
+                                .unwrap_or_default()
+                        }
+                        HomeWidgetSource::Recent => {
+                            fe_win::list_virtual_location(VirtualLocation::Recent)
+                                .unwrap_or_default()
+                        }
+                        HomeWidgetSource::Frequent => {
+                            fe_win::list_virtual_location(VirtualLocation::Frequent)
+                                .unwrap_or_default()
+                        }
+                        HomeWidgetSource::Folder(dir) => fe_win::list_directory(
+                            &dir,
+                            SortField::Name,
+                            SortOrder::Asc,
+                            show_hidden,
+                            show_dotfiles,
+                        )
+                        .unwrap_or_default(),
+                        HomeWidgetSource::QuickAccess | HomeWidgetSource::ThisPc => Vec::new(),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.home_widget_loading.remove(&key_for_update);
+                shell.home_widget_entries.insert(key_for_update, entries);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn reload_all_panes(&mut self, cx: &mut Context<Self>) {
@@ -1194,8 +1409,272 @@ impl ExplorerShell {
         (count, total_bytes)
     }
 
-    pub(crate) fn select_activity(&mut self, section: ActivitySection, cx: &mut Context<Self>) {
-        self.workspace.select_activity(section);
+    pub(crate) fn is_pinned_to_quick_access(&self, path: &Path) -> bool {
+        let target = path.to_string_lossy();
+        self.quick_access
+            .iter()
+            .any(|item| item.path().to_string_lossy().eq_ignore_ascii_case(&target))
+    }
+
+    pub(crate) fn can_pin_paths_to_quick_access(paths: &[PathBuf]) -> bool {
+        paths.iter().any(|p| p.is_dir())
+    }
+
+    pub(crate) fn is_favorite(&self, path: &Path) -> bool {
+        self.favorites_paths
+            .contains(&path.to_string_lossy().to_ascii_lowercase())
+    }
+
+    pub(crate) fn refresh_favorites(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<HashSet<String>>(1);
+        fe_win::sta::run(move |_| {
+            let paths = fe_win::list_virtual_location(VirtualLocation::Favorites)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.path().to_string_lossy().to_ascii_lowercase())
+                .collect();
+            let _ = tx.send(paths);
+        });
+        cx.spawn(async move |_, cx| {
+            if let Some(paths) = cx.background_spawn(async move { rx.recv().ok() }).await {
+                let _ = this.update(cx, |shell, _| {
+                    shell.favorites_paths = paths;
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reload_favorites_panes(&mut self, cx: &mut Context<Self>) {
+        let fav_path = VirtualLocation::Favorites.path();
+        self.home_widget_entries.remove(&fav_path);
+        self.home_widget_loading.remove(&fav_path);
+        self.ensure_home_widget_loaded(&HomeWidgetSource::Favorites, cx);
+        for pane_id in self.workspace.pane_ids() {
+            if self
+                .workspace
+                .pane(pane_id)
+                .is_some_and(|p| p.active_tab().path() == fav_path.as_path())
+            {
+                self.reload_pane(pane_id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn add_to_favorites(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut to_add = Vec::new();
+        for path in paths {
+            if path.is_dir() {
+                continue;
+            }
+            let key = path.to_string_lossy().to_ascii_lowercase();
+            if self.favorites_paths.insert(key) {
+                to_add.push(path);
+            }
+        }
+        if to_add.is_empty() {
+            return;
+        }
+        cx.notify();
+        if self.dry_run {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        fe_win::sta::run(move |_| {
+            for path in &to_add {
+                if let Err(err) = fe_win::add_to_favorites(path) {
+                    log::warn!("add_to_favorites({path:?}) failed: {err}");
+                }
+            }
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |_, cx| {
+            if cx.background_spawn(async move { rx.recv().ok() }).await.is_some() {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.reload_favorites_panes(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_from_favorites(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut to_remove = Vec::new();
+        for path in paths {
+            let key = path.to_string_lossy().to_ascii_lowercase();
+            if self.favorites_paths.remove(&key) {
+                to_remove.push(path);
+            }
+        }
+        if to_remove.is_empty() {
+            return;
+        }
+        cx.notify();
+        if self.dry_run {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        fe_win::sta::run(move |_| {
+            for path in &to_remove {
+                if let Err(err) = fe_win::remove_from_favorites(path) {
+                    log::warn!("remove_from_favorites({path:?}) failed: {err}");
+                }
+            }
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |_, cx| {
+            if cx.background_spawn(async move { rx.recv().ok() }).await.is_some() {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.reload_favorites_panes(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_quick_access(&self, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<QuickAccessItem>>(1);
+        fe_win::sta::run(move |_| {
+            let _ = tx.send(fe_win::quick_access_items());
+        });
+        cx.spawn(async move |_, cx| {
+            if let Some(items) = cx.background_spawn(async move { rx.recv().ok() }).await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.quick_access = items;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn pin_to_quick_access(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let end = self.quick_access.len();
+        self.pin_to_quick_access_at(paths, end, cx);
+    }
+
+    pub(crate) fn pin_to_quick_access_at(
+        &mut self,
+        paths: Vec<PathBuf>,
+        insert_at: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let mut slot = insert_at.min(self.quick_access.len());
+        let mut to_pin = Vec::new();
+        let mut changed = false;
+
+        for path in paths {
+            if !path.is_dir() {
+                continue;
+            }
+            let target = path.to_string_lossy();
+            if let Some(existing_idx) = self
+                .quick_access
+                .iter()
+                .position(|item| item.path().to_string_lossy().eq_ignore_ascii_case(&target))
+            {
+                if existing_idx != slot && existing_idx + 1 != slot {
+                    let item = self.quick_access.remove(existing_idx);
+                    let dest = if slot > existing_idx { slot - 1 } else { slot }
+                        .min(self.quick_access.len());
+                    self.quick_access.insert(dest, item);
+                    slot = dest + 1;
+                    changed = true;
+                }
+                continue;
+            }
+
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| {
+                    let s = path.to_string_lossy();
+                    let trimmed = s.trim_end_matches(['\\', '/']);
+                    if trimmed.is_empty() {
+                        s.into_owned()
+                    } else {
+                        trimmed.to_string()
+                    }
+                });
+            let dest = slot.min(self.quick_access.len());
+            self.quick_access
+                .insert(dest, QuickAccessItem::new(name, path.clone()));
+            slot = dest + 1;
+            to_pin.push(path);
+            changed = true;
+        }
+
+        if !changed {
+            return;
+        }
+        cx.notify();
+        if self.dry_run || to_pin.is_empty() {
+            return;
+        }
+        fe_win::sta::run(move |_| {
+            for path in &to_pin {
+                if let Err(err) = fe_win::pin_to_quick_access(path) {
+                    log::warn!("pin_to_quick_access({path:?}) failed: {err}");
+                }
+            }
+        });
+    }
+
+    pub(crate) fn reorder_quick_access(
+        &mut self,
+        from: usize,
+        to_slot: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if from >= self.quick_access.len() || from == to_slot || from + 1 == to_slot {
+            return;
+        }
+        let item = self.quick_access.remove(from);
+        let insert_at = if to_slot > from { to_slot - 1 } else { to_slot }
+            .min(self.quick_access.len());
+        self.quick_access.insert(insert_at, item);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_from_quick_access(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let target = path.to_string_lossy();
+        let before = self.quick_access.len();
+        self.quick_access
+            .retain(|item| !item.path().to_string_lossy().eq_ignore_ascii_case(&target));
+        if self.quick_access.len() == before {
+            return;
+        }
+        cx.notify();
+        if self.dry_run {
+            return;
+        }
+        let path_owned = path.to_path_buf();
+        fe_win::sta::run(move |_| {
+            if let Err(err) = fe_win::unpin_from_quick_access(&path_owned) {
+                log::warn!("unpin_from_quick_access({path_owned:?}) failed: {err}");
+            }
+        });
+    }
+
+    pub(crate) fn update_sidebar_resize(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let raw_width = f32::from(pos.x);
+        if self.workspace.sidebar_expanded() {
+            if raw_width < SIDEBAR_COLLAPSE_THRESHOLD {
+                self.workspace.set_sidebar_expanded(false);
+                self.sidebar_width = SIDEBAR_MIN_WIDTH;
+            } else {
+                self.sidebar_width = raw_width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+            }
+        } else if raw_width >= SIDEBAR_EXPAND_THRESHOLD {
+            self.workspace.set_sidebar_expanded(true);
+            self.sidebar_width = raw_width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+        }
         cx.notify();
     }
 
@@ -1421,14 +1900,29 @@ impl ExplorerShell {
         let root_clone = self.workspace.split_root().clone();
         let panes_area = self.render_split_node(&root_clone, window, cx);
 
-        let left_visible = self.workspace.sidebar_visible();
+        let expanded = self.workspace.sidebar_expanded();
+        let sidebar_hidden = self.workspace.sidebar_hidden();
         let right_visible = self.workspace.right_panel_visible();
-
-        let left_child: AnyElement = if left_visible {
-            self.render_sidebar(cx).into_any_element()
+        let left_width = if expanded {
+            self.sidebar_width
         } else {
-            div().into_any_element()
+            SIDEBAR_RAIL_WIDTH
         };
+
+        let floating_status = if self.workspace.status_bar_visible()
+            && self.workspace.status_bar_style() == StatusBarStyle::Floating
+        {
+            self.render_floating_status_bar(cx)
+        } else {
+            None
+        };
+
+        let panes_with_overlay = div()
+            .relative()
+            .size_full()
+            .child(panes_area)
+            .when_some(floating_status, |el, pill| el.child(pill));
+
         let right_child: AnyElement = if right_visible {
             self.refresh_right_panel_metadata(cx);
             self.render_right_panel(cx).into_any_element()
@@ -1436,20 +1930,12 @@ impl ExplorerShell {
             div().into_any_element()
         };
 
-        h_resizable("shell-split")
+        let center_and_right = h_resizable("shell-split")
             .with_state(&self.shell_split)
             .child(
                 resizable_panel()
-                    .visible(left_visible)
-                    .fixed()
-                    .size(px(166.0))
-                    .size_range(px(120.0)..px(420.0))
-                    .child(left_child),
-            )
-            .child(
-                resizable_panel()
                     .size_range(px(260.0)..px(6000.0))
-                    .child(panes_area),
+                    .child(panes_with_overlay),
             )
             .child(
                 resizable_panel()
@@ -1458,7 +1944,33 @@ impl ExplorerShell {
                     .size(px(300.0))
                     .size_range(px(240.0)..px(520.0))
                     .child(right_child),
-            )
+            );
+
+        let handle = resize_handle("left-sidebar-resize-handle", Axis::Horizontal)
+            .inside(HandleEdge::Trailing)
+            .on_drag(SidebarResizeDrag, |drag, _, _, cx| cx.new(|_| drag.clone()));
+
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .on_drag_move::<SidebarResizeDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<SidebarResizeDrag>, _, cx| {
+                    this.update_sidebar_resize(ev.event.position, cx);
+                },
+            ))
+            .when(!sidebar_hidden, |row| {
+                row.child(
+                    div()
+                        .relative()
+                        .w(px(left_width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(self.render_sidebar(cx))
+                        .child(handle),
+                )
+            })
+            .child(div().flex_1().min_w_0().h_full().child(center_and_right))
             .into_any_element()
     }
 }
@@ -1471,8 +1983,8 @@ impl Focusable for ExplorerShell {
 
 impl Render for ExplorerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status_bar_visible = self.workspace.status_bar_visible();
-        let left_sidebar_visible = self.workspace.left_sidebar_visible();
+        let classic_status_bar_visible = self.workspace.status_bar_visible()
+            && self.workspace.status_bar_style() == StatusBarStyle::Classic;
 
         v_flex()
             .id("explorer-shell")
@@ -1487,13 +1999,16 @@ impl Render for ExplorerShell {
                 }
             })
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.marquee.is_some() {
+                if this.home_resize.is_some() {
+                    this.update_home_widget_resize(ev.position, cx);
+                } else if this.marquee.is_some() {
                     this.update_marquee(ev.position, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.finish_home_widget_resize(cx);
                     if this.marquee.is_some() {
                         this.finish_marquee(cx);
                     }
@@ -1502,6 +2017,7 @@ impl Render for ExplorerShell {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.finish_home_widget_resize(cx);
                     if this.marquee.is_some() {
                         this.finish_marquee(cx);
                     }
@@ -1541,7 +2057,23 @@ impl Render for ExplorerShell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.workspace.toggle_left_sidebar();
+                this.workspace.toggle_sidebar();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerHome, _, cx| {
+                this.workspace.toggle_explorer_home();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerFavorites, _, cx| {
+                this.workspace.toggle_explorer_favorites();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerRecent, _, cx| {
+                this.workspace.toggle_explorer_recent();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerFrequent, _, cx| {
+                this.workspace.toggle_explorer_frequent();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerQuickAccess, _, cx| {
@@ -1719,6 +2251,9 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.drives = fe_win::list_drives();
+                this.refresh_quick_access(cx);
+                this.refresh_favorites(cx);
+                this.refresh_home_widgets(cx);
                 this.reload_all_panes(cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
@@ -1885,9 +2420,6 @@ impl Render for ExplorerShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .when(left_sidebar_visible, |this| {
-                        this.child(self.render_activity_bar(cx))
-                    })
                     .child(
                         div()
                             .flex_1()
@@ -1896,7 +2428,7 @@ impl Render for ExplorerShell {
                             .child(self.render_workspace_body(window, cx)),
                     ),
             )
-            .when(status_bar_visible, |this| {
+            .when(classic_status_bar_visible, |this| {
                 this.child(self.render_status_bar(cx))
             })
             .when_some(

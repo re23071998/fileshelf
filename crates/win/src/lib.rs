@@ -22,7 +22,10 @@ pub use icons::{
     BgraImage, IconPool, IconResult, ImageKind, has_unique_icon, is_image_ext, is_picture_media,
     is_video_ext, supports_thumbnail,
 };
-pub use known::quick_access_items;
+pub use known::{
+    add_to_favorites, fallback_quick_access_items, list_virtual_location, pin_to_quick_access,
+    quick_access_items, remove_from_favorites, unpin_from_quick_access,
+};
 pub use listing::{default_start_dir, list_directory, list_directory_streamed};
 pub use localized::{folder_label, label_if_known, warm as warm_folder_labels};
 pub use openwith::OpenWithApp;

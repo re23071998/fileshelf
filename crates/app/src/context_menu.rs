@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fe_core::{GroupBy, PaneId, SortField, SortOrder, SplitDirection, ViewMode};
+use fe_core::{GroupBy, PaneId, SortField, SortOrder, SplitDirection, ViewMode, VirtualLocation};
 use fe_win::{openwith, sta};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -26,7 +26,7 @@ use crate::actions::{
     ViewAsPictures, ViewAsTreeDetails,
 };
 use crate::open_explorer_window;
-use crate::shell::{ExplorerShell, bgra_to_render_image};
+use crate::shell::{ExplorerShell, HomeMode, bgra_to_render_image};
 
 const ARCHIVE_EXTS: &[&str] = &[
     "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "txz", "zst", "tzst", "bz2", "tbz2", "tbz",
@@ -128,6 +128,7 @@ pub(crate) struct MenuViewState {
     pub show_hidden: bool,
     pub show_dotfiles: bool,
     pub show_extensions: bool,
+    pub is_home: bool,
 }
 
 pub(crate) fn populate_group_by_menu(
@@ -165,6 +166,19 @@ pub(crate) fn populate_sort_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    if state.is_home {
+        return menu
+            .action_context(focus)
+            .item(PopupMenuItem::new("Name").disabled(true))
+            .item(PopupMenuItem::new("Date").disabled(true))
+            .item(PopupMenuItem::new("Type").disabled(true))
+            .item(PopupMenuItem::new("More").disabled(true))
+            .separator()
+            .item(PopupMenuItem::new("Ascending").disabled(true))
+            .item(PopupMenuItem::new("Descending").disabled(true))
+            .separator()
+            .item(PopupMenuItem::new("Group by").disabled(true));
+    }
     let f_more = focus.clone();
     let f_group = focus.clone();
     menu.action_context(focus)
@@ -225,38 +239,72 @@ pub(crate) fn populate_view_menu(
                 .child(text)
         }
     };
-    let mut menu = menu
-        .action_context(focus)
-        .menu_element_with_check(
-            state.view_mode == ViewMode::Pictures,
-            Box::new(ViewAsPictures),
-            view_item(IconName::LayoutDashboard, "as Pictures"),
-        )
-        .menu_element_with_check(
-            state.view_mode == ViewMode::LargeIcons,
-            Box::new(ViewAsLargeIcons),
-            view_item(IconName::LayoutDashboard, "as Large Icons"),
-        )
-        .menu_element_with_check(
-            state.view_mode == ViewMode::Icons,
-            Box::new(ViewAsIcons),
-            view_item(IconName::Square, "as Icons"),
-        )
-        .menu_element_with_check(
-            state.view_mode == ViewMode::Details,
-            Box::new(ViewAsDetails),
-            view_item(IconName::Menu, "as Details"),
-        )
-        .menu_element_with_check(
-            state.view_mode == ViewMode::TreeDetails,
-            Box::new(ViewAsTreeDetails),
-            view_item(IconName::GalleryVerticalEnd, "as Tree Details"),
-        )
-        .menu_element_with_check(
-            state.view_mode == ViewMode::Columns,
-            Box::new(ViewAsColumns),
-            view_item(IconName::PanelLeft, "as Columns"),
-        );
+    let mut menu = menu.action_context(focus);
+    if state.is_home {
+        menu = menu
+            .item(
+                PopupMenuItem::new("as Pictures")
+                    .icon(Icon::new(IconName::LayoutDashboard).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("as Large Icons")
+                    .icon(Icon::new(IconName::LayoutDashboard).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("as Icons")
+                    .icon(Icon::new(IconName::Square).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("as Details")
+                    .icon(Icon::new(IconName::Menu).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("as Tree Details")
+                    .icon(Icon::new(IconName::GalleryVerticalEnd).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("as Columns")
+                    .icon(Icon::new(IconName::PanelLeft).size(px(14.0)))
+                    .disabled(true),
+            );
+    } else {
+        menu = menu
+            .menu_element_with_check(
+                state.view_mode == ViewMode::Pictures,
+                Box::new(ViewAsPictures),
+                view_item(IconName::LayoutDashboard, "as Pictures"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::LargeIcons,
+                Box::new(ViewAsLargeIcons),
+                view_item(IconName::LayoutDashboard, "as Large Icons"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::Icons,
+                Box::new(ViewAsIcons),
+                view_item(IconName::Square, "as Icons"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::Details,
+                Box::new(ViewAsDetails),
+                view_item(IconName::Menu, "as Details"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::TreeDetails,
+                Box::new(ViewAsTreeDetails),
+                view_item(IconName::GalleryVerticalEnd, "as Tree Details"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::Columns,
+                Box::new(ViewAsColumns),
+                view_item(IconName::PanelLeft, "as Columns"),
+            );
+    }
 
     if include_ui_toggles {
         menu = menu
@@ -275,17 +323,61 @@ pub(crate) fn populate_view_menu(
             .menu_element_with_check(
                 state.tab_bar_open,
                 Box::new(ToggleTabBar),
-                view_item(IconName::Frame, "Show Tab Bar"),
-            )
-            .menu_element_with_check(
+                |_, cx| {
+                    h_flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(
+                            Icon::new(AssetIcon::AppWindow)
+                                .size(px(14.0))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child("Show Tab Bar")
+                },
+            );
+        if state.is_home {
+            menu = menu.item(
+                PopupMenuItem::new("Show Path Bar")
+                    .icon(Icon::new(IconName::ChevronRight).size(px(14.0)))
+                    .disabled(true),
+            );
+        } else {
+            menu = menu.menu_element_with_check(
                 state.path_bar_open,
                 Box::new(TogglePathBar),
                 view_item(IconName::ChevronRight, "Show Path Bar"),
+            );
+        }
+        menu = menu.menu_element_with_check(
+            state.status_bar_open,
+            Box::new(ToggleStatusBar),
+            view_item(IconName::PanelBottom, "Show Status Bar"),
+        );
+    }
+
+    if state.is_home {
+        return menu
+            .separator()
+            .item(
+                PopupMenuItem::new("Show Hidden Files")
+                    .icon(Icon::new(IconName::Eye).size(px(14.0)))
+                    .disabled(true),
             )
-            .menu_element_with_check(
-                state.status_bar_open,
-                Box::new(ToggleStatusBar),
-                view_item(IconName::PanelBottom, "Show Status Bar"),
+            .item(
+                PopupMenuItem::new("Show Dotfiles")
+                    .icon(Icon::new(IconName::Asterisk).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("Show File Extensions")
+                    .icon(Icon::new(IconName::FileText).size(px(14.0)))
+                    .disabled(true),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Customize View…")
+                    .icon(Icon::new(IconName::Settings2).size(px(14.0)))
+                    .disabled(true),
             );
     }
 
@@ -560,6 +652,55 @@ fn extract_submenu(
     )
 }
 
+pub(crate) fn open_file_location_item(
+    shell: WeakEntity<ExplorerShell>,
+    pane_id: PaneId,
+    target: PathBuf,
+) -> Option<PopupMenuItem> {
+    let parent = target.parent()?.to_path_buf();
+    Some(
+        PopupMenuItem::new("Open file location")
+            .icon(Icon::new(AssetIcon::FolderSearch).size(px(14.0)))
+            .on_click(move |_, window, cx| {
+                let parent = parent.clone();
+                let target = target.clone();
+                let _ = shell.update(cx, |s, cx| {
+                    s.navigate_pane(pane_id, parent, window, cx);
+                    if let Some(pane) = s.workspace.pane_mut(pane_id) {
+                        pane.active_tab_mut().set_selected_path(Some(target));
+                    }
+                    cx.notify();
+                });
+            }),
+    )
+}
+
+fn favorites_menu_item(
+    all_favorited: bool,
+    shell: WeakEntity<ExplorerShell>,
+    paths: Vec<PathBuf>,
+) -> PopupMenuItem {
+    if all_favorited {
+        PopupMenuItem::new("Remove from Favorites")
+            .icon(Icon::new(AssetIcon::StarOff).size(px(14.0)))
+            .on_click(move |_, _, cx| {
+                let paths = paths.clone();
+                let _ = shell.update(cx, |s, cx| {
+                    s.remove_from_favorites(paths, cx);
+                });
+            })
+    } else {
+        PopupMenuItem::new("Add to Favorites")
+            .icon(Icon::new(AssetIcon::Star).size(px(14.0)))
+            .on_click(move |_, _, cx| {
+                let paths = paths.clone();
+                let _ = shell.update(cx, |s, cx| {
+                    s.add_to_favorites(paths, cx);
+                });
+            })
+    }
+}
+
 pub(crate) fn open_with_image_item(
     label: impl Into<SharedString>,
     image: Option<Arc<RenderImage>>,
@@ -616,7 +757,7 @@ impl ExplorerShell {
             sort_order: active_tab.sort_order(),
             group_by: active_tab.group_by(),
             view_mode: active_tab.view_mode(),
-            sidebar_open: self.workspace.left_sidebar_visible(),
+            sidebar_open: self.workspace.sidebar_expanded(),
             right_panel_open: self.workspace.right_panel_visible(),
             tab_bar_open: self.workspace.tab_bar_visible(),
             path_bar_open: self.workspace.path_bar_visible(),
@@ -624,6 +765,7 @@ impl ExplorerShell {
             show_hidden: self.show_hidden,
             show_dotfiles: self.show_dotfiles,
             show_extensions: self.show_file_extensions,
+            is_home: VirtualLocation::from_path(active_tab.path()) == Some(VirtualLocation::Home),
         }
     }
 
@@ -689,6 +831,330 @@ impl ExplorerShell {
             })
             .detach();
         }
+    }
+
+    pub(crate) fn open_sidebar_path_context_menu(
+        &mut self,
+        path: PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let dry_run = self.dry_run;
+        let is_pinned = self.is_pinned_to_quick_access(&path);
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |mut menu, _, _| {
+            let s_tab = shell.clone();
+            let s_right = shell.clone();
+            let s_below = shell.clone();
+            let s_qa = shell.clone();
+            let p_tab = path.clone();
+            let p_win = path.clone();
+            let p_right = path.clone();
+            let p_below = path.clone();
+            let p_qa = path.clone();
+
+            menu = menu
+                .action_context(focus.clone())
+                .min_w(px(200.0))
+                .item(
+                    PopupMenuItem::new("Open in new tab")
+                        .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_tab.clone();
+                            let _ = s_tab.update(cx, |s, cx| {
+                                s.workspace.open_new_tab(pane_id, p);
+                                s.reload_pane_and_watch(pane_id, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in new window")
+                        .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            open_explorer_window(Some(p_win.clone()), dry_run, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open to the Right")
+                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_right.clone();
+                            let _ = s_right.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Horizontal,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open Below")
+                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_below.clone();
+                            let _ = s_below.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Vertical,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .separator();
+
+            if is_pinned {
+                menu.item(
+                    PopupMenuItem::new("Remove from Quick Access")
+                        .icon(Icon::new(AssetIcon::PinOff).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_qa.clone();
+                            let _ = s_qa.update(cx, |s, cx| {
+                                s.remove_from_quick_access(&p, cx);
+                            });
+                        }),
+                )
+            } else {
+                menu.item(
+                    PopupMenuItem::new("Pin to Quick Access")
+                        .icon(Icon::new(AssetIcon::Pin).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_qa.clone();
+                            let _ = s_qa.update(cx, |s, cx| {
+                                s.pin_to_quick_access(vec![p], cx);
+                            });
+                        }),
+                )
+            }
+        });
+    }
+
+    pub(crate) fn open_sidebar_home_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let dry_run = self.dry_run;
+        let path = self.effective_home_path();
+        let home_mode = self.home_mode;
+        let custom_label = self.custom_home_dir.as_ref().map(|p| {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| p.to_string_lossy().to_string());
+            format!("User Location ({name})")
+        });
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |menu, _, _| {
+            let s_tab = shell.clone();
+            let s_right = shell.clone();
+            let s_below = shell.clone();
+            let s_dash = shell.clone();
+            let s_qa = shell.clone();
+            let s_custom = shell.clone();
+            let p_tab = path.clone();
+            let p_win = path.clone();
+            let p_right = path.clone();
+            let p_below = path.clone();
+
+            let custom_item = if let Some(lbl) = custom_label.clone() {
+                PopupMenuItem::new(lbl)
+                    .checked(home_mode == HomeMode::UserLocation)
+                    .on_click(move |_, window, cx| {
+                        let _ = s_custom.update(cx, |s, cx| {
+                            s.set_home_mode(HomeMode::UserLocation, window, cx);
+                        });
+                    })
+            } else {
+                PopupMenuItem::new("User Location (Not Set)").disabled(true)
+            };
+
+            menu.action_context(focus.clone())
+                .min_w(px(210.0))
+                .item(
+                    PopupMenuItem::new("Open in new tab")
+                        .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_tab.clone();
+                            let _ = s_tab.update(cx, |s, cx| {
+                                s.workspace.open_new_tab(pane_id, p);
+                                s.reload_pane_and_watch(pane_id, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in new window")
+                        .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            open_explorer_window(Some(p_win.clone()), dry_run, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open to the Right")
+                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_right.clone();
+                            let _ = s_right.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Horizontal,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open Below")
+                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_below.clone();
+                            let _ = s_below.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Vertical,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Dashboard Home")
+                        .checked(home_mode == HomeMode::Dashboard)
+                        .on_click(move |_, window, cx| {
+                            let _ = s_dash.update(cx, |s, cx| {
+                                s.set_home_mode(HomeMode::Dashboard, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Quick Access")
+                        .checked(home_mode == HomeMode::QuickAccess)
+                        .on_click(move |_, window, cx| {
+                            let _ = s_qa.update(cx, |s, cx| {
+                                s.set_home_mode(HomeMode::QuickAccess, window, cx);
+                            });
+                        }),
+                )
+                .item(custom_item)
+        });
+    }
+
+    pub(crate) fn open_sidebar_top_item_context_menu(
+        &mut self,
+        target: Option<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let dry_run = self.dry_run;
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |menu, _, _| {
+            let menu = menu.action_context(focus.clone()).min_w(px(200.0));
+            let Some(path) = target.clone() else {
+                return menu
+                    .item(item_with_icon("Open in new tab", AssetIcon::Plus, None, true))
+                    .item(item_with_icon(
+                        "Open in new window",
+                        AssetIcon::ExternalLink,
+                        None,
+                        true,
+                    ))
+                    .item(item_with_icon(
+                        "Open to the Right",
+                        AssetIcon::PanelRight,
+                        None,
+                        true,
+                    ))
+                    .item(item_with_icon(
+                        "Open Below",
+                        AssetIcon::PanelBottom,
+                        None,
+                        true,
+                    ));
+            };
+
+            let s_tab = shell.clone();
+            let s_right = shell.clone();
+            let s_below = shell.clone();
+            let p_tab = path.clone();
+            let p_win = path.clone();
+            let p_right = path.clone();
+            let p_below = path;
+
+            menu.item(
+                PopupMenuItem::new("Open in new tab")
+                    .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                    .on_click(move |_, _, cx| {
+                        let p = p_tab.clone();
+                        let _ = s_tab.update(cx, |s, cx| {
+                            s.workspace.open_new_tab(pane_id, p);
+                            s.reload_pane_and_watch(pane_id, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Open in new window")
+                    .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                    .on_click(move |_, _, cx| {
+                        open_explorer_window(Some(p_win.clone()), dry_run, cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Open to the Right")
+                    .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                    .on_click(move |_, _, cx| {
+                        let p = p_right.clone();
+                        let _ = s_right.update(cx, |s, cx| {
+                            s.split_pane_with_dir(
+                                pane_id,
+                                SplitDirection::Horizontal,
+                                false,
+                                p,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Open Below")
+                    .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                    .on_click(move |_, _, cx| {
+                        let p = p_below.clone();
+                        let _ = s_below.update(cx, |s, cx| {
+                            s.split_pane_with_dir(
+                                pane_id,
+                                SplitDirection::Vertical,
+                                false,
+                                p,
+                                cx,
+                            );
+                        });
+                    }),
+            )
+        });
     }
 
     pub(crate) fn open_background_context_menu(
@@ -882,6 +1348,19 @@ impl ExplorerShell {
         let in_archive = items
             .iter()
             .any(|p| crate::archive_view::split_inside(p).is_some());
+        let in_virtual = self
+            .workspace
+            .pane(pane_id)
+            .is_some_and(|p| VirtualLocation::from_path(p.active_tab().path()).is_some());
+        let all_pinned_to_qa = kind == MenuKind::Folders
+            && !in_archive
+            && items.iter().all(|p| self.is_pinned_to_quick_access(p));
+        let fav_files: Vec<PathBuf> = if !in_archive {
+            items.iter().filter(|p| !p.is_dir()).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let all_favorited = !fav_files.is_empty() && fav_files.iter().all(|p| self.is_favorite(p));
         let is_lnk = single && fe_win::is_shortcut(&first);
         let open_icon = if kind == MenuKind::Folders {
             None
@@ -1058,25 +1537,45 @@ impl ExplorerShell {
                                             );
                                         });
                                     }),
-                            )
-                            .separator();
+                            );
+                        if in_virtual
+                            && let Some(item) =
+                                open_file_location_item(shell.clone(), pane_id, first.clone())
+                        {
+                            menu = menu.item(item);
+                        }
+                        menu = menu.separator();
                     }
 
-                    menu = menu.item(item_with_icon(
-                        "Pin to Quick access",
-                        AssetIcon::Pin,
-                        None,
-                        true,
-                    ));
                     if !in_archive {
-                        menu = menu
-                            .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
-                            .item(item_with_icon(
-                                "Add to Favorites",
-                                AssetIcon::Star,
-                                None,
-                                true,
-                            ));
+                        let s_qa = shell.clone();
+                        let qa_paths = items_for_menu.clone();
+                        if all_pinned_to_qa {
+                            menu = menu.item(
+                                PopupMenuItem::new("Remove from Quick Access")
+                                    .icon(Icon::new(AssetIcon::PinOff).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = qa_paths.clone();
+                                        let _ = s_qa.update(cx, |s, cx| {
+                                            for p in &paths {
+                                                s.remove_from_quick_access(p, cx);
+                                            }
+                                        });
+                                    }),
+                            );
+                        } else {
+                            menu = menu.item(
+                                PopupMenuItem::new("Pin to Quick Access")
+                                    .icon(Icon::new(AssetIcon::Pin).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = qa_paths.clone();
+                                        let _ = s_qa.update(cx, |s, cx| {
+                                            s.pin_to_quick_access(paths, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        menu = menu.item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true));
                     }
                     menu = menu.separator();
 
@@ -1104,6 +1603,14 @@ impl ExplorerShell {
                         Some(Box::new(CopyAsPath)),
                         false,
                     ));
+
+                    if in_virtual
+                        && single
+                        && let Some(item) =
+                            open_file_location_item(shell.clone(), pane_id, first.clone())
+                    {
+                        menu = menu.item(item);
+                    }
 
                     if is_lnk {
                         let s_loc = shell.clone();
@@ -1209,13 +1716,12 @@ impl ExplorerShell {
                             .separator();
                     }
 
-                    if !in_archive {
+                    if !in_archive && !fav_files.is_empty() {
                         menu = menu
-                            .item(item_with_icon(
-                                "Add to Favorites",
-                                AssetIcon::Star,
-                                None,
-                                true,
+                            .item(favorites_menu_item(
+                                all_favorited,
+                                shell.clone(),
+                                fav_files.clone(),
                             ))
                             .separator();
                     }
@@ -1244,6 +1750,14 @@ impl ExplorerShell {
                         Some(Box::new(CopyAsPath)),
                         false,
                     ));
+
+                    if in_virtual
+                        && single
+                        && let Some(item) =
+                            open_file_location_item(shell.clone(), pane_id, first.clone())
+                    {
+                        menu = menu.item(item);
+                    }
 
                     if is_lnk {
                         let s_loc = shell.clone();
@@ -1298,11 +1812,10 @@ impl ExplorerShell {
                         menu = menu
                             .separator()
                             .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
-                            .item(item_with_icon(
-                                "Add to Favorites",
-                                AssetIcon::Star,
-                                None,
-                                true,
+                            .item(favorites_menu_item(
+                                all_favorited,
+                                shell.clone(),
+                                fav_files.clone(),
                             ))
                             .separator();
                     }
@@ -1325,6 +1838,14 @@ impl ExplorerShell {
                                 false,
                             ));
                     }
+                    if in_virtual
+                        && single
+                        && let Some(item) =
+                            open_file_location_item(shell.clone(), pane_id, first.clone())
+                    {
+                        menu = menu.item(item);
+                    }
+
                     menu = menu
                         .item(item_with_icon(
                             "Copy as path",
@@ -1341,13 +1862,12 @@ impl ExplorerShell {
                 }
 
                 MenuKind::Mixed => {
-                    if !in_archive {
+                    if !in_archive && !fav_files.is_empty() {
                         menu = menu
-                            .item(item_with_icon(
-                                "Add to Favorites",
-                                AssetIcon::Star,
-                                None,
-                                true,
+                            .item(favorites_menu_item(
+                                all_favorited,
+                                shell.clone(),
+                                fav_files.clone(),
                             ))
                             .separator();
                     }
@@ -1360,6 +1880,14 @@ impl ExplorerShell {
                     if !in_archive {
                         menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx);
                     }
+                    if in_virtual
+                        && single
+                        && let Some(item) =
+                            open_file_location_item(shell.clone(), pane_id, first.clone())
+                    {
+                        menu = menu.item(item);
+                    }
+
                     menu = menu
                         .item(item_with_icon(
                             "Copy as path",

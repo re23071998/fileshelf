@@ -10,6 +10,7 @@ mod context_menu;
 mod dialogs;
 mod dnd;
 mod file_ops;
+mod home;
 mod photos;
 mod progress_window;
 mod rename;

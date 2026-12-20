@@ -1,13 +1,28 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::{GroupBy, SortField, SortOrder, ViewMode};
+use crate::{GroupBy, SortField, SortOrder, ViewMode, VirtualLocation};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ActivitySection {
     #[default]
     Explorer,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SidebarMode {
+    #[default]
+    Expanded,
+    Rail,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StatusBarStyle {
+    Classic,
+    #[default]
+    Floating,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -248,6 +263,9 @@ impl PaneTab {
     }
 
     pub fn title(&self) -> String {
+        if let Some(virt) = VirtualLocation::from_path(&self.path) {
+            return virt.label().to_string();
+        }
         self.path
             .file_name()
             .and_then(|name| name.to_str())
@@ -265,7 +283,7 @@ impl PaneTab {
     }
 
     pub fn can_go_up(&self) -> bool {
-        self.path.parent().is_some()
+        VirtualLocation::from_path(&self.path).is_none() && self.path.parent().is_some()
     }
 
     pub fn selected_path(&self) -> Option<&Path> {
@@ -545,17 +563,19 @@ pub struct WorkspaceState {
     root: SplitNode,
     panes: HashMap<PaneId, PaneState>,
     active_pane: PaneId,
-    /// Toggles the entire left sidebar (Activity Bar + Sidebar Panel together).
-    left_sidebar_visible: bool,
-    /// Toggles only the Sidebar Panel (via Activity Bar icons).
-    sidebar_panel_visible: bool,
+    /// Left Explorer sidebar state (`Expanded`, `Rail`, or `Hidden`).
+    sidebar_mode: SidebarMode,
     right_panel_visible: bool,
     tab_bar_visible: bool,
     path_bar_visible: bool,
     status_bar_visible: bool,
+    status_bar_style: StatusBarStyle,
     bottom_panel_visible: bool,
-    activity: ActivitySection,
     bottom_tab: BottomTab,
+    explorer_show_home: bool,
+    explorer_show_favorites: bool,
+    explorer_show_recent: bool,
+    explorer_show_frequent: bool,
     explorer_show_quick_access: bool,
     explorer_show_this_pc: bool,
     explorer_quick_access_expanded: bool,
@@ -576,15 +596,18 @@ impl WorkspaceState {
             root: SplitNode::Leaf(initial_pane_id),
             panes,
             active_pane: initial_pane_id,
-            left_sidebar_visible: true,
-            sidebar_panel_visible: true,
+            sidebar_mode: SidebarMode::Expanded,
             right_panel_visible: false,
             tab_bar_visible: true,
             path_bar_visible: true,
             status_bar_visible: true,
+            status_bar_style: StatusBarStyle::Floating,
             bottom_panel_visible: false,
-            activity: ActivitySection::Explorer,
             bottom_tab: BottomTab::Operations,
+            explorer_show_home: true,
+            explorer_show_favorites: true,
+            explorer_show_recent: true,
+            explorer_show_frequent: true,
             explorer_show_quick_access: true,
             explorer_show_this_pc: true,
             explorer_quick_access_expanded: true,
@@ -749,22 +772,68 @@ impl WorkspaceState {
         }
     }
 
-    /// Whether the entire left sidebar (Activity Bar + Sidebar Panel) is visible.
-    pub fn left_sidebar_visible(&self) -> bool {
-        self.left_sidebar_visible
+    pub fn sidebar_mode(&self) -> SidebarMode {
+        self.sidebar_mode
     }
 
-    pub fn toggle_left_sidebar(&mut self) {
-        self.left_sidebar_visible = !self.left_sidebar_visible;
+    /// Whether the left Explorer panel is expanded (`true`) vs. collapsed/hidden (`false`).
+    pub fn sidebar_expanded(&self) -> bool {
+        self.sidebar_mode == SidebarMode::Expanded
     }
 
-    /// Whether the Sidebar Panel itself is currently rendered (requires the left sidebar to be visible).
-    pub fn sidebar_visible(&self) -> bool {
-        self.left_sidebar_visible && self.sidebar_panel_visible
+    pub fn sidebar_hidden(&self) -> bool {
+        self.sidebar_mode == SidebarMode::Hidden
+    }
+
+    pub fn set_sidebar_expanded(&mut self, expanded: bool) {
+        self.sidebar_mode = if expanded {
+            SidebarMode::Expanded
+        } else {
+            SidebarMode::Rail
+        };
+    }
+
+    pub fn hide_sidebar(&mut self) {
+        self.sidebar_mode = SidebarMode::Hidden;
     }
 
     pub fn toggle_sidebar(&mut self) {
-        self.toggle_left_sidebar();
+        self.sidebar_mode = match self.sidebar_mode {
+            SidebarMode::Expanded => SidebarMode::Rail,
+            SidebarMode::Rail | SidebarMode::Hidden => SidebarMode::Expanded,
+        };
+    }
+
+    pub fn explorer_show_home(&self) -> bool {
+        self.explorer_show_home
+    }
+
+    pub fn toggle_explorer_home(&mut self) {
+        self.explorer_show_home = !self.explorer_show_home;
+    }
+
+    pub fn explorer_show_favorites(&self) -> bool {
+        self.explorer_show_favorites
+    }
+
+    pub fn toggle_explorer_favorites(&mut self) {
+        self.explorer_show_favorites = !self.explorer_show_favorites;
+    }
+
+    pub fn explorer_show_recent(&self) -> bool {
+        self.explorer_show_recent
+    }
+
+    pub fn toggle_explorer_recent(&mut self) {
+        self.explorer_show_recent = !self.explorer_show_recent;
+    }
+
+    pub fn explorer_show_frequent(&self) -> bool {
+        self.explorer_show_frequent
+    }
+
+    pub fn toggle_explorer_frequent(&mut self) {
+        self.explorer_show_frequent = !self.explorer_show_frequent;
     }
 
     pub fn explorer_show_quick_access(&self) -> bool {
@@ -815,6 +884,14 @@ impl WorkspaceState {
         self.status_bar_visible = !self.status_bar_visible;
     }
 
+    pub fn status_bar_style(&self) -> StatusBarStyle {
+        self.status_bar_style
+    }
+
+    pub fn set_status_bar_style(&mut self, style: StatusBarStyle) {
+        self.status_bar_style = style;
+    }
+
     pub fn tab_bar_visible(&self) -> bool {
         self.tab_bar_visible
     }
@@ -837,20 +914,6 @@ impl WorkspaceState {
 
     pub fn toggle_bottom_panel(&mut self) {
         self.bottom_panel_visible = !self.bottom_panel_visible;
-    }
-
-    pub fn activity(&self) -> ActivitySection {
-        self.activity
-    }
-
-    pub fn select_activity(&mut self, section: ActivitySection) {
-        self.left_sidebar_visible = true;
-        if self.activity == section && self.sidebar_panel_visible {
-            self.sidebar_panel_visible = false;
-        } else {
-            self.activity = section;
-            self.sidebar_panel_visible = true;
-        }
     }
 
     pub fn bottom_tab(&self) -> BottomTab {
@@ -940,28 +1003,24 @@ mod tests {
     }
 
     #[test]
-    fn left_sidebar_toggle_hides_rail_and_panel_while_activity_toggles_panel() {
+    fn sidebar_toggle_switches_between_expanded_and_collapsed_rail() {
         let mut ws = WorkspaceState::new(PathBuf::from(r"C:\"));
-        assert!(ws.left_sidebar_visible());
-        assert!(ws.sidebar_visible());
+        assert_eq!(ws.sidebar_mode(), SidebarMode::Expanded);
+        assert!(ws.sidebar_expanded());
 
-        // Clicking active activity icon collapses just the panel; rail stays visible
-        ws.select_activity(ActivitySection::Explorer);
-        assert!(ws.left_sidebar_visible());
-        assert!(!ws.sidebar_visible());
+        ws.toggle_sidebar();
+        assert_eq!(ws.sidebar_mode(), SidebarMode::Rail);
+        assert!(!ws.sidebar_expanded());
 
-        // Clicking again restores the panel
-        ws.select_activity(ActivitySection::Explorer);
-        assert!(ws.left_sidebar_visible());
-        assert!(ws.sidebar_visible());
+        ws.toggle_sidebar();
+        assert_eq!(ws.sidebar_mode(), SidebarMode::Expanded);
 
-        // Toggling left sidebar hides both rail and panel, then restores both
-        ws.toggle_left_sidebar();
-        assert!(!ws.left_sidebar_visible());
-        assert!(!ws.sidebar_visible());
-        ws.toggle_left_sidebar();
-        assert!(ws.left_sidebar_visible());
-        assert!(ws.sidebar_visible());
+        ws.hide_sidebar();
+        assert!(ws.sidebar_hidden());
+        assert!(!ws.sidebar_expanded());
+
+        ws.toggle_sidebar();
+        assert_eq!(ws.sidebar_mode(), SidebarMode::Expanded);
     }
 
     #[test]

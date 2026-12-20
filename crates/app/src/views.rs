@@ -3,10 +3,11 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fe_core::{
-    ActivitySection, DisplayRow, EntryKind, FileEntry, NameFilter, PaneId, SortField,
-    SortOrder, SplitDirection, ViewMode, breadcrumb_segments, build_display_rows, expand_tree_rows,
+    DisplayRow, EntryKind, FileEntry, NameFilter, PaneId, SortField, SortOrder, SplitDirection,
+    ViewMode, VirtualLocation, breadcrumb_segments, build_display_rows, expand_tree_rows,
     format_bytes,
 };
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
@@ -21,7 +22,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::actions::{ToggleExplorerQuickAccess, ToggleExplorerThisPc};
+use crate::actions::{
+    ToggleExplorerFavorites, ToggleExplorerFrequent, ToggleExplorerHome, ToggleExplorerQuickAccess,
+    ToggleExplorerRecent, ToggleExplorerThisPc,
+};
 use crate::context_menu::{populate_sort_menu, populate_view_menu};
 use crate::dnd::{
     DragPreview, DraggedItems, can_drop_into_dir, can_drop_paths_into_dir, drop_target_style,
@@ -32,7 +36,9 @@ use crate::photos::{
     GAP as PHOTO_GAP, OTHER_W as PHOTO_OTHER_W, PhotoLayout, PhotoLineKind, PhotoSection,
     TARGET_ROW_H as PHOTO_TARGET_H, UNIT as PHOTO_UNIT,
 };
-use crate::shell::{ExplorerShell, icon_cache_key, image_cache_key};
+use crate::shell::{
+    DraggedQuickAccessItem, ExplorerShell, QuickAccessDragPreview, icon_cache_key, image_cache_key,
+};
 use crate::title_menus::{
     populate_edit_menu, populate_file_menu, populate_go_menu, populate_help_menu,
     populate_window_menu,
@@ -54,11 +60,9 @@ const TOOLBAR_ICON_SIZE: f32 = 16.0;
 const TOOLBAR_BUTTON_GAP: f32 = 4.0;
 const NAV_TO_SEARCH_GAP: f32 = 10.0;
 
-const ACTIVITY_BAR_WIDTH: f32 = 40.0;
-const ACTIVITY_BAR_PY: f32 = 1.0;
-const ACTIVITY_BAR_GAP: f32 = 4.0;
-const ACTIVITY_ITEM_BOX: f32 = 34.0;
-const ACTIVITY_ICON_SIZE: f32 = 20.0;
+const RAIL_ITEM_BOX: f32 = 34.0;
+const RAIL_ICON_SIZE: f32 = 18.0;
+const RAIL_GAP: f32 = 4.0;
 
 const TAB_STRIP_HEIGHT: f32 = 32.0;
 const TAB_FONT_SIZE: f32 = 13.0;
@@ -82,7 +86,7 @@ impl ExplorerShell {
     #[allow(clippy::too_many_arguments)]
     fn render_toolbar_icon_button(
         id: impl Into<ElementId>,
-        icon: IconName,
+        icon: impl Into<Icon>,
         selected: bool,
         disabled: bool,
         tooltip_text: &'static str,
@@ -120,7 +124,7 @@ impl ExplorerShell {
                     .on_click(cx.listener(on_click))
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
-            .child(Icon::new(icon).size(px(TOOLBAR_ICON_SIZE)).text_color(fg))
+            .child(icon.into().size(px(TOOLBAR_ICON_SIZE)).text_color(fg))
     }
 
     pub(crate) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -131,7 +135,7 @@ impl ExplorerShell {
         let can_up = active_tab.can_go_up();
         let menu_view_state = self.menu_view_state();
         let sidebar_open = menu_view_state.sidebar_open;
-        let status_bar_open = menu_view_state.status_bar_open;
+        let tab_bar_open = menu_view_state.tab_bar_open;
         let right_panel_open = menu_view_state.right_panel_open;
         let focus_for_menus = self.focus_handle.clone();
         let shell_for_menus = cx.entity().downgrade();
@@ -377,25 +381,25 @@ impl ExplorerShell {
                             },
                             sidebar_open,
                             false,
-                            "Toggle Left Sidebar (Ctrl+B)",
-                            |this, _, _, cx| {
-                                this.workspace.toggle_left_sidebar();
+                            "Toggle Left Sidebar (Ctrl+B, double-click to hide)",
+                            |this, ev, _, cx| {
+                                if ev.click_count() >= 2 {
+                                    this.workspace.hide_sidebar();
+                                } else {
+                                    this.workspace.toggle_sidebar();
+                                }
                                 cx.notify();
                             },
                             cx,
                         ))
                         .child(Self::render_toolbar_icon_button(
-                            "title-toggle-status-bar",
-                            if status_bar_open {
-                                IconName::PanelBottomOpen
-                            } else {
-                                IconName::PanelBottom
-                            },
-                            status_bar_open,
+                            "title-toggle-tab-bar",
+                            AssetIcon::AppWindow,
+                            tab_bar_open,
                             false,
-                            "Toggle Status Bar",
+                            "Toggle Tab Bar",
                             |this, _, _, cx| {
-                                this.workspace.toggle_status_bar();
+                                this.workspace.toggle_tab_bar();
                                 cx.notify();
                             },
                             cx,
@@ -421,137 +425,118 @@ impl ExplorerShell {
         )
     }
 
-    pub(crate) fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.workspace.activity();
-        let sidebar_open = self.workspace.sidebar_visible();
-
-        let items = [(
-            "activity-explorer",
-            ActivitySection::Explorer,
-            IconName::Folder,
-            "Explorer",
-        )];
-
-        let top_buttons: Vec<AnyElement> = items
-            .into_iter()
-            .map(|(id, section, icon, tip)| {
-                let is_selected = sidebar_open && active == section;
-                self.render_activity_button(id, section, icon, tip, is_selected, cx)
-                    .into_any_element()
-            })
-            .collect();
-
-        v_flex()
-            .w(px(ACTIVITY_BAR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .py(px(ACTIVITY_BAR_PY))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap(px(ACTIVITY_BAR_GAP))
-                    .children(top_buttons),
-            )
-            .child(
-                v_flex().items_center().child(self.render_activity_button(
-                    "activity-settings",
-                    ActivitySection::Settings,
-                    IconName::Settings,
-                    "Settings",
-                    sidebar_open && active == ActivitySection::Settings,
-                    cx,
-                )),
-            )
+    pub(crate) fn quick_access_icon(item: &fe_core::QuickAccessItem) -> AssetIcon {
+        if item.path().parent().is_none() {
+            return AssetIcon::HardDrive;
+        }
+        match item.name() {
+            "Home" => AssetIcon::House,
+            "Desktop" => AssetIcon::Dock,
+            "Downloads" => AssetIcon::FolderDown,
+            "Documents" => AssetIcon::FileText,
+            "Pictures" => AssetIcon::Image,
+            "Music" => AssetIcon::Music,
+            "Videos" => AssetIcon::Film,
+            _ => AssetIcon::Folder,
+        }
     }
 
-    fn render_activity_button(
-        &self,
-        id: &'static str,
-        section: ActivitySection,
-        icon: IconName,
-        tooltip_text: &'static str,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let fg = if selected {
-            cx.theme().foreground
+    fn drive_short_label(root: &std::path::Path) -> String {
+        let s = root.to_string_lossy();
+        let trimmed = s.trim_end_matches(['\\', '/']);
+        if trimmed.is_empty() {
+            s.into_owned()
         } else {
-            cx.theme().muted_foreground
-        };
+            trimmed.to_string()
+        }
+    }
 
-        div()
-            .id(id)
-            .size(px(ACTIVITY_ITEM_BOX))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .when(selected, |this| this.bg(cx.theme().secondary_hover))
-            .hover(|style| {
-                style
-                    .bg(cx.theme().secondary_hover)
-                    .text_color(cx.theme().foreground)
+    fn visible_explorer_top_items(
+        &self,
+    ) -> Vec<(&'static str, &'static str, AssetIcon, Option<VirtualLocation>)> {
+        let mut items = Vec::with_capacity(4);
+        if self.workspace.explorer_show_home() {
+            items.push((
+                "home",
+                "Home",
+                AssetIcon::House,
+                Some(VirtualLocation::Home),
+            ));
+        }
+        if self.workspace.explorer_show_favorites() {
+            items.push((
+                "favorites",
+                "Favorites",
+                AssetIcon::Star,
+                Some(VirtualLocation::Favorites),
+            ));
+        }
+        if self.workspace.explorer_show_recent() {
+            items.push((
+                "recent",
+                "Recent",
+                AssetIcon::Clock,
+                Some(VirtualLocation::Recent),
+            ));
+        }
+        if self.workspace.explorer_show_frequent() {
+            items.push((
+                "frequent",
+                "Frequent",
+                AssetIcon::CalendarClock,
+                Some(VirtualLocation::Frequent),
+            ));
+        }
+        items
+    }
+
+    fn render_explorer_more_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_home = self.workspace.explorer_show_home();
+        let show_favorites = self.workspace.explorer_show_favorites();
+        let show_recent = self.workspace.explorer_show_recent();
+        let show_frequent = self.workspace.explorer_show_frequent();
+        let show_qa = self.workspace.explorer_show_quick_access();
+        let show_pc = self.workspace.explorer_show_this_pc();
+        let focus = self.focus_handle.clone();
+        Button::new("sidebar-more")
+            .ghost()
+            .xsmall()
+            .compact()
+            .min_w(px(TOOLBAR_BUTTON_BOX))
+            .size(px(TOOLBAR_BUTTON_BOX))
+            .p_0()
+            .px_0()
+            .rounded(px(4.0))
+            .child(
+                Icon::new(IconName::Ellipsis)
+                    .size(px(TOOLBAR_ICON_SIZE))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .tooltip("Views and More Actions...")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.action_context(focus.clone())
+                    .menu_with_check("Home", show_home, Box::new(ToggleExplorerHome))
+                    .menu_with_check(
+                        "Favorites",
+                        show_favorites,
+                        Box::new(ToggleExplorerFavorites),
+                    )
+                    .menu_with_check("Recent", show_recent, Box::new(ToggleExplorerRecent))
+                    .menu_with_check("Frequent", show_frequent, Box::new(ToggleExplorerFrequent))
+                    .separator()
+                    .menu_with_check(
+                        "Quick Access",
+                        show_qa,
+                        Box::new(ToggleExplorerQuickAccess),
+                    )
+                    .menu_with_check("This PC", show_pc, Box::new(ToggleExplorerThisPc))
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_activity(section, cx);
-            }))
-            .child(Icon::new(icon).size(px(ACTIVITY_ICON_SIZE)).text_color(fg))
     }
 
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let activity = self.workspace.activity();
-        let heading = match activity {
-            ActivitySection::Explorer => "EXPLORER",
-            ActivitySection::Settings => "SETTINGS",
-        };
-
-        let more_button: AnyElement = if activity == ActivitySection::Explorer {
-            let show_qa = self.workspace.explorer_show_quick_access();
-            let show_pc = self.workspace.explorer_show_this_pc();
-            let focus = self.focus_handle.clone();
-            Button::new("sidebar-more")
-                .ghost()
-                .xsmall()
-                .compact()
-                .min_w(px(TOOLBAR_BUTTON_BOX))
-                .size(px(TOOLBAR_BUTTON_BOX))
-                .p_0()
-                .px_0()
-                .rounded(px(4.0))
-                .child(
-                    Icon::new(IconName::Ellipsis)
-                        .size(px(TOOLBAR_ICON_SIZE))
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .tooltip("Views and More Actions...")
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    menu.action_context(focus.clone())
-                        .menu_with_check(
-                            "Quick Access",
-                            show_qa,
-                            Box::new(ToggleExplorerQuickAccess),
-                        )
-                        .menu_with_check("This PC", show_pc, Box::new(ToggleExplorerThisPc))
-                })
-                .into_any_element()
-        } else {
-            Self::render_toolbar_icon_button(
-                "sidebar-more",
-                IconName::Ellipsis,
-                false,
-                false,
-                "More Actions",
-                |_, _, _, _| {},
-                cx,
-            )
-            .into_any_element()
-        };
+        if !self.workspace.sidebar_expanded() {
+            return self.render_sidebar_rail(cx).into_any_element();
+        }
 
         v_flex()
             .size_full()
@@ -573,9 +558,9 @@ impl ExplorerShell {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
-                            .child(heading),
+                            .child("EXPLORER"),
                     )
-                    .child(more_button),
+                    .child(self.render_explorer_more_button(cx)),
             )
             .child(
                 div()
@@ -584,14 +569,565 @@ impl ExplorerShell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .pb(px(8.0))
-                    .child(match activity {
-                        ActivitySection::Explorer => {
-                            self.render_sidebar_explorer(cx).into_any_element()
-                        }
-                        ActivitySection::Settings => {
-                            self.render_sidebar_settings(cx).into_any_element()
-                        }
-                    }),
+                    .child(self.render_sidebar_explorer(cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_quick_access_drop_slot(
+        &self,
+        slot: usize,
+        rail: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = ElementId::Name(
+            format!(
+                "{}-qa-slot-{slot}",
+                if rail { "rail" } else { "explorer" }
+            )
+            .into(),
+        );
+        div()
+            .id(id)
+            .h(px(6.0))
+            .my(px(-3.0))
+            .flex_shrink_0()
+            .when(rail, |el| el.w(px(28.0)))
+            .when(!rail, |el| el.mx(px(12.0)))
+            .drag_over::<DraggedQuickAccessItem>(move |style, dragged, _, cx| {
+                if dragged.index != slot && dragged.index + 1 != slot {
+                    style.border_t_2().border_color(cx.theme().primary)
+                } else {
+                    style
+                }
+            })
+            .drag_over::<DraggedItems>(|style, dragged, _, cx| {
+                if Self::can_pin_paths_to_quick_access(&dragged.paths) {
+                    style.border_t_2().border_color(cx.theme().primary)
+                } else {
+                    style
+                }
+            })
+            .drag_over::<ExternalPaths>(|style, external, _, cx| {
+                if Self::can_pin_paths_to_quick_access(external.paths()) {
+                    style.border_t_2().border_color(cx.theme().primary)
+                } else {
+                    style
+                }
+            })
+            .on_drop::<DraggedQuickAccessItem>(cx.listener(
+                move |this, dragged: &DraggedQuickAccessItem, _, cx| {
+                    cx.stop_propagation();
+                    this.reorder_quick_access(dragged.index, slot, cx);
+                },
+            ))
+            .on_drop::<DraggedItems>(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
+                cx.stop_propagation();
+                this.pin_to_quick_access_at(dragged.paths.clone(), slot, cx);
+            }))
+            .on_drop::<ExternalPaths>(cx.listener(move |this, external: &ExternalPaths, _, cx| {
+                cx.stop_propagation();
+                this.pin_to_quick_access_at(external.paths().to_vec(), slot, cx);
+            }))
+    }
+
+    fn render_sidebar_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_path = self.workspace.active_pane().active_tab().path().to_path_buf();
+        let top_items = self.visible_explorer_top_items();
+        let show_qa = self.workspace.explorer_show_quick_access();
+        let show_pc = self.workspace.explorer_show_this_pc();
+        let has_top = !top_items.is_empty();
+        let has_qa = show_qa && !self.quick_access.is_empty();
+        let has_pc = show_pc && !self.drives.is_empty();
+
+        v_flex()
+            .size_full()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().sidebar_foreground)
+            .child(
+                div()
+                    .h(px(TAB_STRIP_HEIGHT))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_b_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .child(self.render_explorer_more_button(cx)),
+            )
+            .child(
+                div()
+                    .id("sidebar-rail-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .py(px(6.0))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(RAIL_GAP))
+                            .when(has_top, |col| {
+                                col.children(top_items.into_iter().map(
+                                    |(key, label, icon, virt)| {
+                                        let id = ElementId::Name(format!("rail-top-{key}").into());
+                                        let is_home_item = virt == Some(VirtualLocation::Home);
+                                        let target_path = if is_home_item {
+                                            Some(self.effective_home_path())
+                                        } else {
+                                            virt.map(VirtualLocation::path)
+                                        };
+                                        let is_active = target_path
+                                            .as_ref()
+                                            .is_some_and(|p| active_path == *p);
+                                        let icon_color = if is_active {
+                                            cx.theme().sidebar_accent_foreground
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        };
+                                        let ctx_target = target_path.clone();
+
+                                        div()
+                                            .id(id)
+                                            .size(px(RAIL_ITEM_BOX))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(6.0))
+                                            .when(is_active, |btn| {
+                                                btn.bg(cx.theme().sidebar_accent)
+                                            })
+                                            .when(!is_active, |btn| {
+                                                btn.hover(|style| {
+                                                    style
+                                                        .bg(cx.theme().list_hover)
+                                                        .text_color(cx.theme().foreground)
+                                                })
+                                            })
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(label).build(window, cx)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Right,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        if is_home_item {
+                                                            this.open_sidebar_home_context_menu(
+                                                                ev.position,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            this.open_sidebar_top_item_context_menu(
+                                                                ctx_target.clone(),
+                                                                ev.position,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .when_some(target_path, |btn, path| {
+                                                btn.on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        let pane = this.workspace.active_pane_id();
+                                                        this.navigate_pane(
+                                                            pane,
+                                                            path.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            })
+                                            .child(
+                                                Icon::new(icon)
+                                                    .size(px(RAIL_ICON_SIZE))
+                                                    .text_color(icon_color),
+                                            )
+                                    },
+                                ))
+                            })
+                            .when(has_top && (has_qa || has_pc), |col| {
+                                col.child(
+                                    div()
+                                        .w(px(22.0))
+                                        .h(px(1.0))
+                                        .my(px(4.0))
+                                        .bg(cx.theme().sidebar_border),
+                                )
+                            })
+                            .when(has_qa, |col| {
+                                col.child(
+                                    v_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap(px(RAIL_GAP))
+                                        .drag_over::<DraggedItems>(|style, dragged, _, cx| {
+                                            if Self::can_pin_paths_to_quick_access(&dragged.paths) {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        })
+                                        .drag_over::<ExternalPaths>(|style, external, _, cx| {
+                                            if Self::can_pin_paths_to_quick_access(external.paths())
+                                            {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        })
+                                        .on_drop::<DraggedItems>(cx.listener(
+                                            |this, dragged: &DraggedItems, _, cx| {
+                                                cx.stop_propagation();
+                                                this.pin_to_quick_access(dragged.paths.clone(), cx);
+                                            },
+                                        ))
+                                        .on_drop::<ExternalPaths>(cx.listener(
+                                            |this, external: &ExternalPaths, _, cx| {
+                                                cx.stop_propagation();
+                                                this.pin_to_quick_access(
+                                                    external.paths().to_vec(),
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                        .child(self.render_quick_access_drop_slot(0, true, cx))
+                                        .children(self.quick_access.iter().enumerate().flat_map(
+                                            |(index, item)| {
+                                                let path = item.path().to_path_buf();
+                                                let name = item.name().to_string();
+                                                let is_active = active_path == path;
+                                                let id = ElementId::Name(
+                                                    format!("rail-qa-{}", path.to_string_lossy())
+                                                        .into(),
+                                                );
+                                                let tip = name.clone();
+                                                let icon_color = if is_active {
+                                                    cx.theme().sidebar_accent_foreground
+                                                } else {
+                                                    cx.theme().muted_foreground
+                                                };
+
+                                                let btn = div()
+                                                    .id(id)
+                                                    .size(px(RAIL_ITEM_BOX))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(6.0))
+                                                    .when(is_active, |btn| {
+                                                        btn.bg(cx.theme().sidebar_accent)
+                                                    })
+                                                    .when(!is_active, |btn| {
+                                                        btn.hover(|style| {
+                                                            style
+                                                                .bg(cx.theme().list_hover)
+                                                                .text_color(cx.theme().foreground)
+                                                        })
+                                                    })
+                                                    .on_drag(
+                                                        DraggedQuickAccessItem { index, name },
+                                                        |drag, _, _, cx| {
+                                                            cx.new(|_| {
+                                                                QuickAccessDragPreview::new(
+                                                                    drag.name.clone(),
+                                                                )
+                                                            })
+                                                        },
+                                                    )
+                                                    .drag_over::<DraggedQuickAccessItem>(
+                                                        move |style, dragged, _, cx| {
+                                                            if dragged.index == index {
+                                                                style
+                                                            } else if dragged.index < index {
+                                                                style
+                                                                    .border_b_2()
+                                                                    .border_color(cx.theme().primary)
+                                                            } else {
+                                                                style
+                                                                    .border_t_2()
+                                                                    .border_color(cx.theme().primary)
+                                                            }
+                                                        },
+                                                    )
+                                                    .on_drop::<DraggedQuickAccessItem>(cx.listener(
+                                                        move |this,
+                                                              dragged: &DraggedQuickAccessItem,
+                                                              _,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            let target_slot =
+                                                                if dragged.index < index {
+                                                                    index + 1
+                                                                } else {
+                                                                    index
+                                                                };
+                                                            this.reorder_quick_access(
+                                                                dragged.index,
+                                                                target_slot,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .drag_over::<DraggedItems>({
+                                                        let dest = path.clone();
+                                                        move |style, dragged, window, cx| {
+                                                            if can_drop_into_dir(
+                                                                dragged,
+                                                                &dest,
+                                                                window.modifiers(),
+                                                            ) {
+                                                                drop_target_style(style, cx)
+                                                            } else {
+                                                                style
+                                                            }
+                                                        }
+                                                    })
+                                                    .drag_over::<ExternalPaths>({
+                                                        let dest = path.clone();
+                                                        move |style, external, window, cx| {
+                                                            if can_drop_paths_into_dir(
+                                                                external.paths(),
+                                                                &dest,
+                                                                window.modifiers(),
+                                                            ) {
+                                                                drop_target_style(style, cx)
+                                                            } else {
+                                                                style
+                                                            }
+                                                        }
+                                                    })
+                                                    .on_drop::<DraggedItems>({
+                                                        let dest = path.clone();
+                                                        cx.listener(
+                                                            move |this,
+                                                                  dragged: &DraggedItems,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    dragged.paths.clone(),
+                                                                    dest.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )
+                                                    })
+                                                    .on_drop::<ExternalPaths>({
+                                                        let dest = path.clone();
+                                                        cx.listener(
+                                                            move |this,
+                                                                  external: &ExternalPaths,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    external.paths().to_vec(),
+                                                                    dest.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )
+                                                    })
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(tip.clone()).build(window, cx)
+                                                    })
+                                                    .on_mouse_down(MouseButton::Right, {
+                                                        let ctx_path = path.clone();
+                                                        cx.listener(
+                                                            move |this,
+                                                                  ev: &MouseDownEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.open_sidebar_path_context_menu(
+                                                                    ctx_path.clone(),
+                                                                    ev.position,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            let pane =
+                                                                this.workspace.active_pane_id();
+                                                            this.navigate_pane(
+                                                                pane,
+                                                                path.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        Icon::new(Self::quick_access_icon(item))
+                                                            .size(px(RAIL_ICON_SIZE))
+                                                            .text_color(icon_color),
+                                                    )
+                                                    .into_any_element();
+
+                                                let after_slot = self
+                                                    .render_quick_access_drop_slot(
+                                                        index + 1,
+                                                        true,
+                                                        cx,
+                                                    )
+                                                    .into_any_element();
+                                                [btn, after_slot]
+                                            },
+                                        )),
+                                )
+                            })
+                            .when(has_qa && has_pc, |col| {
+                                col.child(
+                                    div()
+                                        .w(px(22.0))
+                                        .h(px(1.0))
+                                        .my(px(4.0))
+                                        .bg(cx.theme().sidebar_border),
+                                )
+                            })
+                            .when(has_pc, |col| {
+                                col.children(self.drives.iter().map(|drive| {
+                                    let root = drive.root().to_path_buf();
+                                    let is_active = active_path == root;
+                                    let id = ElementId::Name(
+                                        format!("rail-drive-{}", root.to_string_lossy()).into(),
+                                    );
+                                    let short_label = Self::drive_short_label(&root);
+                                    let tip = if drive.total_bytes() > 0 {
+                                        format!(
+                                            "{} — {} free of {}",
+                                            drive.display_name(),
+                                            format_bytes(drive.free_bytes()),
+                                            format_bytes(drive.total_bytes())
+                                        )
+                                    } else {
+                                        format!("{} — Removable / Unready", drive.display_name())
+                                    };
+                                    let fg = if is_active {
+                                        cx.theme().sidebar_accent_foreground
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    };
+
+                                    v_flex()
+                                        .id(id)
+                                        .w(px(36.0))
+                                        .py(px(4.0))
+                                        .gap(px(1.0))
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(6.0))
+                                        .when(is_active, |btn| btn.bg(cx.theme().sidebar_accent))
+                                        .when(!is_active, |btn| {
+                                            btn.hover(|style| {
+                                                style
+                                                    .bg(cx.theme().list_hover)
+                                                    .text_color(cx.theme().foreground)
+                                            })
+                                        })
+                                        .drag_over::<DraggedItems>({
+                                            let dest = root.clone();
+                                            move |style, dragged, window, cx| {
+                                                if can_drop_into_dir(
+                                                    dragged,
+                                                    &dest,
+                                                    window.modifiers(),
+                                                ) {
+                                                    drop_target_style(style, cx)
+                                                } else {
+                                                    style
+                                                }
+                                            }
+                                        })
+                                        .drag_over::<ExternalPaths>({
+                                            let dest = root.clone();
+                                            move |style, external, window, cx| {
+                                                if can_drop_paths_into_dir(
+                                                    external.paths(),
+                                                    &dest,
+                                                    window.modifiers(),
+                                                ) {
+                                                    drop_target_style(style, cx)
+                                                } else {
+                                                    style
+                                                }
+                                            }
+                                        })
+                                        .on_drop::<DraggedItems>({
+                                            let dest = root.clone();
+                                            cx.listener(
+                                                move |this, dragged: &DraggedItems, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.handle_item_drop(
+                                                        dragged.paths.clone(),
+                                                        dest.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .on_drop::<ExternalPaths>({
+                                            let dest = root.clone();
+                                            cx.listener(
+                                                move |this, external: &ExternalPaths, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.handle_item_drop(
+                                                        external.paths().to_vec(),
+                                                        dest.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                        .on_mouse_down(MouseButton::Right, {
+                                            let ctx_path = root.clone();
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_sidebar_path_context_menu(
+                                                        ctx_path.clone(),
+                                                        ev.position,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let pane = this.workspace.active_pane_id();
+                                            this.navigate_pane(pane, root.clone(), window, cx);
+                                        }))
+                                        .child(
+                                            Icon::new(IconName::HardDrive)
+                                                .size(px(16.0))
+                                                .text_color(fg),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(fg)
+                                                .child(short_label),
+                                        )
+                                }))
+                            }),
+                    ),
             )
     }
 
@@ -642,18 +1178,19 @@ impl ExplorerShell {
 
     fn render_sidebar_explorer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_path = self.workspace.active_pane().active_tab().path().to_path_buf();
+        let top_items = self.visible_explorer_top_items();
         let show_qa = self.workspace.explorer_show_quick_access();
         let show_pc = self.workspace.explorer_show_this_pc();
         let qa_expanded = self.workspace.explorer_quick_access_expanded();
         let pc_expanded = self.workspace.explorer_this_pc_expanded();
 
-        if !show_qa && !show_pc {
+        if top_items.is_empty() && !show_qa && !show_pc {
             return div()
                 .px(px(12.0))
                 .py(px(8.0))
                 .text_size(px(12.0))
                 .text_color(cx.theme().muted_foreground)
-                .child("No sections visible. Use the ... menu to show Quick Access or This PC.")
+                .child("No sections visible. Use the ... menu to show items.")
                 .into_any_element();
         }
 
@@ -661,10 +1198,103 @@ impl ExplorerShell {
             .w_full()
             .pt(px(4.0))
             .gap(px(12.0))
+            .when(!top_items.is_empty(), |this| {
+                this.child(v_flex().w_full().children(top_items.into_iter().map(
+                    |(key, label, icon, virt)| {
+                        let id = ElementId::Name(format!("explorer-top-{key}").into());
+                        let is_home_item = virt == Some(VirtualLocation::Home);
+                        let target_path = if is_home_item {
+                            Some(self.effective_home_path())
+                        } else {
+                            virt.map(VirtualLocation::path)
+                        };
+                        let is_active = target_path
+                            .as_ref()
+                            .is_some_and(|p| active_path == *p);
+                        let ctx_target = target_path.clone();
+
+                        h_flex()
+                            .id(id)
+                            .h(px(ROW_HEIGHT))
+                            .mx(px(ROW_INSET_X))
+                            .pl(px(20.0))
+                            .pr(px(8.0))
+                            .gap(px(6.0))
+                            .rounded(px(4.0))
+                            .items_center()
+                            .text_size(px(ROW_FONT_SIZE))
+                            .when(is_active, |row| {
+                                row.bg(cx.theme().sidebar_accent)
+                                    .text_color(cx.theme().sidebar_accent_foreground)
+                            })
+                            .when(!is_active, |row| {
+                                row.hover(|style| style.bg(cx.theme().list_hover))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if is_home_item {
+                                        this.open_sidebar_home_context_menu(
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.open_sidebar_top_item_context_menu(
+                                            ctx_target.clone(),
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                            .when_some(target_path, |row, path| {
+                                row.on_click(cx.listener(move |this, _, window, cx| {
+                                    let pane = this.workspace.active_pane_id();
+                                    this.navigate_pane(pane, path.clone(), window, cx);
+                                }))
+                            })
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(ROW_ICON_SIZE))
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(div().min_w_0().truncate().child(label))
+                    },
+                )))
+            })
             .when(show_qa, |this| {
                 this.child(
                     v_flex()
                         .w_full()
+                        .drag_over::<DraggedItems>(|style, dragged, _, cx| {
+                            if Self::can_pin_paths_to_quick_access(&dragged.paths) {
+                                drop_target_style(style, cx)
+                            } else {
+                                style
+                            }
+                        })
+                        .drag_over::<ExternalPaths>(|style, external, _, cx| {
+                            if Self::can_pin_paths_to_quick_access(external.paths()) {
+                                drop_target_style(style, cx)
+                            } else {
+                                style
+                            }
+                        })
+                        .on_drop::<DraggedItems>(cx.listener(
+                            |this, dragged: &DraggedItems, _, cx| {
+                                cx.stop_propagation();
+                                this.pin_to_quick_access(dragged.paths.clone(), cx);
+                            },
+                        ))
+                        .on_drop::<ExternalPaths>(cx.listener(
+                            |this, external: &ExternalPaths, _, cx| {
+                                cx.stop_propagation();
+                                this.pin_to_quick_access(external.paths().to_vec(), cx);
+                            },
+                        ))
                         .child(Self::render_sidebar_section_header(
                             "section-quick-access",
                             "Quick Access",
@@ -675,88 +1305,188 @@ impl ExplorerShell {
                             },
                             cx,
                         ))
-                        .when(qa_expanded, |section| {
-                            section.children(self.quick_access.iter().map(|item| {
-                                let path = item.path().to_path_buf();
-                                let is_active = active_path == path;
-                                let id = ElementId::Name(format!("qa-{}", item.name()).into());
-                                h_flex()
-                                    .id(id)
-                                    .h(px(ROW_HEIGHT))
-                                    .mx(px(ROW_INSET_X))
+                        .when(qa_expanded && self.quick_access.is_empty(), |section| {
+                            section.child(
+                                div()
                                     .pl(px(20.0))
                                     .pr(px(8.0))
-                                    .gap(px(6.0))
-                                    .rounded(px(4.0))
-                                    .items_center()
-                                    .text_size(px(ROW_FONT_SIZE))
-                                    .when(is_active, |row| {
-                                        row.bg(cx.theme().sidebar_accent)
-                                            .text_color(cx.theme().sidebar_accent_foreground)
-                                    })
-                                    .when(!is_active, |row| {
-                                        row.hover(|style| style.bg(cx.theme().list_hover))
-                                    })
-                                    .drag_over::<DraggedItems>({
-                                        let dest = path.clone();
-                                        move |style, dragged, window, cx| {
-                                            if can_drop_into_dir(dragged, &dest, window.modifiers())
-                                            {
-                                                drop_target_style(style, cx)
-                                            } else {
-                                                style
-                                            }
-                                        }
-                                    })
-                                    .drag_over::<ExternalPaths>({
-                                        let dest = path.clone();
-                                        move |style, external, window, cx| {
-                                            if can_drop_paths_into_dir(
-                                                external.paths(),
-                                                &dest,
-                                                window.modifiers(),
-                                            ) {
-                                                drop_target_style(style, cx)
-                                            } else {
-                                                style
-                                            }
-                                        }
-                                    })
-                                    .on_drop::<DraggedItems>({
-                                        let dest = path.clone();
-                                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
-                                            cx.stop_propagation();
-                                            this.handle_item_drop(
-                                                dragged.paths.clone(),
-                                                dest.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    })
-                                    .on_drop::<ExternalPaths>({
-                                        let dest = path.clone();
-                                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
-                                            cx.stop_propagation();
-                                            this.handle_item_drop(
-                                                external.paths().to_vec(),
-                                                dest.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let pane = this.workspace.active_pane_id();
-                                        this.navigate_pane(pane, path.clone(), window, cx);
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::Folder)
-                                            .size(px(ROW_ICON_SIZE))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .child(div().min_w_0().truncate().child(item.name().to_string()))
-                            }))
+                                    .py(px(4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Drop folders here to pin"),
+                            )
+                        })
+                        .when(qa_expanded && !self.quick_access.is_empty(), |section| {
+                            section
+                                .child(self.render_quick_access_drop_slot(0, false, cx))
+                                .children(self.quick_access.iter().enumerate().flat_map(
+                                    |(index, item)| {
+                                        let path = item.path().to_path_buf();
+                                        let name = item.name().to_string();
+                                        let is_active = active_path == path;
+                                        let id = ElementId::Name(
+                                            format!("qa-{}", path.to_string_lossy()).into(),
+                                        );
+                                        let row = h_flex()
+                                            .id(id)
+                                            .h(px(ROW_HEIGHT))
+                                            .mx(px(ROW_INSET_X))
+                                            .pl(px(20.0))
+                                            .pr(px(8.0))
+                                            .gap(px(6.0))
+                                            .rounded(px(4.0))
+                                            .items_center()
+                                            .text_size(px(ROW_FONT_SIZE))
+                                            .when(is_active, |row| {
+                                                row.bg(cx.theme().sidebar_accent)
+                                                    .text_color(cx.theme().sidebar_accent_foreground)
+                                            })
+                                            .when(!is_active, |row| {
+                                                row.hover(|style| style.bg(cx.theme().list_hover))
+                                            })
+                                            .on_drag(
+                                                DraggedQuickAccessItem {
+                                                    index,
+                                                    name: name.clone(),
+                                                },
+                                                |drag, _, _, cx| {
+                                                    cx.new(|_| {
+                                                        QuickAccessDragPreview::new(
+                                                            drag.name.clone(),
+                                                        )
+                                                    })
+                                                },
+                                            )
+                                            .drag_over::<DraggedQuickAccessItem>(
+                                                move |style, dragged, _, cx| {
+                                                    if dragged.index == index {
+                                                        style
+                                                    } else if dragged.index < index {
+                                                        style
+                                                            .border_b_2()
+                                                            .border_color(cx.theme().primary)
+                                                    } else {
+                                                        style
+                                                            .border_t_2()
+                                                            .border_color(cx.theme().primary)
+                                                    }
+                                                },
+                                            )
+                                            .on_drop::<DraggedQuickAccessItem>(cx.listener(
+                                                move |this,
+                                                      dragged: &DraggedQuickAccessItem,
+                                                      _,
+                                                      cx| {
+                                                    cx.stop_propagation();
+                                                    let target_slot = if dragged.index < index {
+                                                        index + 1
+                                                    } else {
+                                                        index
+                                                    };
+                                                    this.reorder_quick_access(
+                                                        dragged.index,
+                                                        target_slot,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .drag_over::<DraggedItems>({
+                                                let dest = path.clone();
+                                                move |style, dragged, window, cx| {
+                                                    if can_drop_into_dir(
+                                                        dragged,
+                                                        &dest,
+                                                        window.modifiers(),
+                                                    ) {
+                                                        drop_target_style(style, cx)
+                                                    } else {
+                                                        style
+                                                    }
+                                                }
+                                            })
+                                            .drag_over::<ExternalPaths>({
+                                                let dest = path.clone();
+                                                move |style, external, window, cx| {
+                                                    if can_drop_paths_into_dir(
+                                                        external.paths(),
+                                                        &dest,
+                                                        window.modifiers(),
+                                                    ) {
+                                                        drop_target_style(style, cx)
+                                                    } else {
+                                                        style
+                                                    }
+                                                }
+                                            })
+                                            .on_drop::<DraggedItems>({
+                                                let dest = path.clone();
+                                                cx.listener(
+                                                    move |this,
+                                                          dragged: &DraggedItems,
+                                                          window,
+                                                          cx| {
+                                                        cx.stop_propagation();
+                                                        this.handle_item_drop(
+                                                            dragged.paths.clone(),
+                                                            dest.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )
+                                            })
+                                            .on_drop::<ExternalPaths>({
+                                                let dest = path.clone();
+                                                cx.listener(
+                                                    move |this,
+                                                          external: &ExternalPaths,
+                                                          window,
+                                                          cx| {
+                                                        cx.stop_propagation();
+                                                        this.handle_item_drop(
+                                                            external.paths().to_vec(),
+                                                            dest.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )
+                                            })
+                                            .on_mouse_down(MouseButton::Right, {
+                                                let ctx_path = path.clone();
+                                                cx.listener(
+                                                    move |this,
+                                                          ev: &MouseDownEvent,
+                                                          window,
+                                                          cx| {
+                                                        cx.stop_propagation();
+                                                        this.open_sidebar_path_context_menu(
+                                                            ctx_path.clone(),
+                                                            ev.position,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let pane = this.workspace.active_pane_id();
+                                                this.navigate_pane(pane, path.clone(), window, cx);
+                                            }))
+                                            .child(
+                                                Icon::new(Self::quick_access_icon(item))
+                                                    .size(px(ROW_ICON_SIZE))
+                                                    .text_color(cx.theme().muted_foreground),
+                                            )
+                                            .child(div().min_w_0().truncate().child(name))
+                                            .into_any_element();
+
+                                        let after_slot = self
+                                            .render_quick_access_drop_slot(index + 1, false, cx)
+                                            .into_any_element();
+                                        [row, after_slot]
+                                    },
+                                ))
                         }),
                 )
             })
@@ -855,6 +1585,20 @@ impl ExplorerShell {
                                             );
                                         })
                                     })
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let ctx_path = root.clone();
+                                        cx.listener(
+                                            move |this, ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_sidebar_path_context_menu(
+                                                    ctx_path.clone(),
+                                                    ev.position,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let pane = this.workspace.active_pane_id();
                                         this.navigate_pane(pane, root.clone(), window, cx);
@@ -893,16 +1637,23 @@ impl ExplorerShell {
             .into_any_element()
     }
 
-    fn render_sidebar_settings(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-    }
-
     pub(crate) fn render_pane(
         &mut self,
         pane_id: PaneId,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_home = self.workspace.pane(pane_id).is_some_and(|p| {
+            VirtualLocation::from_path(p.active_tab().path()) == Some(VirtualLocation::Home)
+        });
+        let home_el = is_home.then(|| self.render_home_view(pane_id, cx));
+        let home_width_cell = is_home.then(|| {
+            self.pane_widths
+                .entry(pane_id)
+                .or_insert_with(|| Rc::new(Cell::new(1024.0)))
+                .clone()
+        });
+
         let Some(pane) = self.workspace.pane(pane_id) else {
             return v_flex().size_full().into_any_element();
         };
@@ -923,7 +1674,8 @@ impl ExplorerShell {
         let is_active_pane = self.workspace.active_pane_id() == pane_id;
         let is_split = self.workspace.is_split();
         let tab_bar_visible = self.workspace.tab_bar_visible();
-        let path_bar_visible = self.workspace.path_bar_visible();
+        let is_virtual = VirtualLocation::from_path(&current_path).is_some();
+        let path_bar_visible = self.workspace.path_bar_visible() && !is_virtual;
         let show_extensions = self.show_file_extensions;
         let can_close_tab = tab_count > 1 || is_split;
 
@@ -1336,7 +2088,7 @@ impl ExplorerShell {
             })
             // 3. Column Header Bar (shown in Details and Tree Details views)
             .when(
-                matches!(view_mode, ViewMode::Details | ViewMode::TreeDetails),
+                !is_home && matches!(view_mode, ViewMode::Details | ViewMode::TreeDetails),
                 |this| {
                     this.child(
                 h_flex()
@@ -1400,8 +2152,38 @@ impl ExplorerShell {
                     )),
             )
             })
-            // 4. Active View Body (Details / Tree Details / Icons / Large Icons / Columns)
-            .child(
+            // 4. Active View Body (Home / Details / Tree Details / Icons / Large Icons / Columns)
+            .when_some(home_el, |this, home_el| {
+                let width_cell = home_width_cell
+                    .clone()
+                    .unwrap_or_else(|| Rc::new(Cell::new(1024.0)));
+                this.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .bg(cx.theme().background)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    let w: f32 = bounds.size.width.into();
+                                    if w > 0.0 {
+                                        width_cell.set(w);
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(home_el),
+                )
+            })
+            .when(!is_home, |this| {
+                this.child(
                 div()
                     .relative()
                     .flex_1()
@@ -1426,55 +2208,58 @@ impl ExplorerShell {
                             this.begin_marquee(pane_id, ev.position, ev.modifiers, cx);
                         }),
                     )
-                    .drag_over::<DraggedItems>({
-                        let dest = current_path.clone();
-                        move |style, dragged, window, cx| {
-                            let same_parent = dragged
-                                .paths
-                                .iter()
-                                .all(|p| p.parent() == Some(dest.as_path()));
-                            if !same_parent && can_drop_into_dir(dragged, &dest, window.modifiers())
-                            {
-                                pane_drop_target_style(style, cx)
-                            } else {
-                                style
+                    .when(!is_virtual, |body| {
+                        body.drag_over::<DraggedItems>({
+                            let dest = current_path.clone();
+                            move |style, dragged, window, cx| {
+                                let same_parent = dragged
+                                    .paths
+                                    .iter()
+                                    .all(|p| p.parent() == Some(dest.as_path()));
+                                if !same_parent
+                                    && can_drop_into_dir(dragged, &dest, window.modifiers())
+                                {
+                                    pane_drop_target_style(style, cx)
+                                } else {
+                                    style
+                                }
                             }
-                        }
-                    })
-                    .drag_over::<ExternalPaths>({
-                        let dest = current_path.clone();
-                        move |style, external, window, cx| {
-                            if can_drop_paths_into_dir(
-                                external.paths(),
-                                &dest,
-                                window.modifiers(),
-                            ) {
-                                pane_drop_target_style(style, cx)
-                            } else {
-                                style
-                            }
-                        }
-                    })
-                    .on_drop::<DraggedItems>({
-                        let dest = current_path.clone();
-                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
-                            this.handle_item_drop(
-                                dragged.paths.clone(),
-                                dest.clone(),
-                                window,
-                                cx,
-                            );
                         })
-                    })
-                    .on_drop::<ExternalPaths>({
-                        let dest = current_path.clone();
-                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
-                            this.handle_item_drop(
-                                external.paths().to_vec(),
-                                dest.clone(),
-                                window,
-                                cx,
-                            );
+                        .drag_over::<ExternalPaths>({
+                            let dest = current_path.clone();
+                            move |style, external, window, cx| {
+                                if can_drop_paths_into_dir(
+                                    external.paths(),
+                                    &dest,
+                                    window.modifiers(),
+                                ) {
+                                    pane_drop_target_style(style, cx)
+                                } else {
+                                    style
+                                }
+                            }
+                        })
+                        .on_drop::<DraggedItems>({
+                            let dest = current_path.clone();
+                            cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                                this.handle_item_drop(
+                                    dragged.paths.clone(),
+                                    dest.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                        })
+                        .on_drop::<ExternalPaths>({
+                            let dest = current_path.clone();
+                            cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                                this.handle_item_drop(
+                                    external.paths().to_vec(),
+                                    dest.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
                         })
                     })
                     .on_mouse_down(
@@ -3667,6 +4452,7 @@ impl ExplorerShell {
                     })
                     .when_some(marquee_overlay, |body, overlay| body.child(overlay)),
             )
+            })
             .into_any_element()
     }
 
@@ -3713,6 +4499,58 @@ impl ExplorerShell {
             .when(is_active, |this| {
                 this.child(Icon::new(sort_icon).size(px(12.0)).flex_shrink_0())
             })
+    }
+
+    /// GNOME Nautilus-style floating status pill overlaid on the bottom-right corner.
+    /// Auto-hides when there is no selection and stays visible while items are selected.
+    pub(crate) fn render_floating_status_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (sel_count, sel_bytes) = self.selected_summary();
+        if sel_count == 0 {
+            return None;
+        }
+
+        let text = if sel_count == 1 {
+            if let Some(entry) = self.selected_entry() {
+                let name = entry.display_name(self.show_file_extensions);
+                if let Some(size) = entry.size_bytes_value() {
+                    format!("“{name}” selected ({})", format_bytes(size))
+                } else {
+                    format!("“{name}” selected")
+                }
+            } else {
+                "1 item selected".to_string()
+            }
+        } else if sel_bytes > 0 {
+            format!("{sel_count} items selected ({})", format_bytes(sel_bytes))
+        } else {
+            format!("{sel_count} items selected")
+        };
+
+        let label = if self.dry_run {
+            format!("DRY RUN · {text}")
+        } else {
+            text
+        };
+
+        Some(
+            div()
+                .absolute()
+                .right(px(12.0))
+                .bottom(px(10.0))
+                .px(px(12.0))
+                .py(px(4.0))
+                .rounded_full()
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .shadow_sm()
+                .text_size(px(12.0))
+                .text_color(cx.theme().foreground)
+                .max_w(px(420.0))
+                .truncate()
+                .child(label)
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {

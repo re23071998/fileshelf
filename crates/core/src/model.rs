@@ -387,6 +387,297 @@ impl SortOrder {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub enum VirtualLocation {
+    Home,
+    QuickAccess,
+    Favorites,
+    Recent,
+    Frequent,
+}
+
+impl VirtualLocation {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path.to_str()? {
+            "shell:Home" => Some(Self::Home),
+            "shell:QuickAccess" => Some(Self::QuickAccess),
+            "shell:Favorites" => Some(Self::Favorites),
+            "shell:Recent" => Some(Self::Recent),
+            "shell:Frequent" => Some(Self::Frequent),
+            _ => None,
+        }
+    }
+
+    pub fn path(self) -> PathBuf {
+        match self {
+            Self::Home => PathBuf::from("shell:Home"),
+            Self::QuickAccess => PathBuf::from("shell:QuickAccess"),
+            Self::Favorites => PathBuf::from("shell:Favorites"),
+            Self::Recent => PathBuf::from("shell:Recent"),
+            Self::Frequent => PathBuf::from("shell:Frequent"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::QuickAccess => "Quick Access",
+            Self::Favorites => "Favorites",
+            Self::Recent => "Recent",
+            Self::Frequent => "Frequent",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct HomeWidgetId(pub u64);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HomeWidgetSource {
+    QuickAccess,
+    ThisPc,
+    Favorites,
+    Recent,
+    Frequent,
+    Folder(PathBuf),
+}
+
+impl HomeWidgetSource {
+    pub fn title(&self) -> String {
+        match self {
+            Self::QuickAccess => "Quick Access".to_string(),
+            Self::ThisPc => "This PC".to_string(),
+            Self::Favorites => "Favorites".to_string(),
+            Self::Recent => "Recent".to_string(),
+            Self::Frequent => "Frequent".to_string(),
+            Self::Folder(path) => path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| path.to_string_lossy().to_string()),
+        }
+    }
+
+    pub fn open_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::QuickAccess | Self::ThisPc => None,
+            Self::Favorites => Some(VirtualLocation::Favorites.path()),
+            Self::Recent => Some(VirtualLocation::Recent.path()),
+            Self::Frequent => Some(VirtualLocation::Frequent.path()),
+            Self::Folder(path) => Some(path.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HomeViewMode {
+    #[default]
+    Details,
+    SmallIcons,
+    Icons,
+    LargeIcons,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeWidget {
+    pub id: HomeWidgetId,
+    pub source: HomeWidgetSource,
+    pub col_span: u8,
+    pub row_span: u8,
+    pub view_mode: HomeViewMode,
+    pub sort_field: SortField,
+    pub sort_order: SortOrder,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacedHomeWidget {
+    pub id: HomeWidgetId,
+    pub index: usize,
+    pub col: usize,
+    pub row: usize,
+    pub col_span: usize,
+    pub row_span: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HomeLayout {
+    next_id: u64,
+    widgets: Vec<HomeWidget>,
+}
+
+impl Default for HomeLayout {
+    fn default() -> Self {
+        Self {
+            next_id: 5,
+            widgets: vec![
+                HomeWidget {
+                    id: HomeWidgetId(1),
+                    source: HomeWidgetSource::QuickAccess,
+                    col_span: 2,
+                    row_span: 2,
+                    view_mode: HomeViewMode::Icons,
+                    sort_field: SortField::Name,
+                    sort_order: SortOrder::Asc,
+                },
+                HomeWidget {
+                    id: HomeWidgetId(2),
+                    source: HomeWidgetSource::ThisPc,
+                    col_span: 2,
+                    row_span: 2,
+                    view_mode: HomeViewMode::Details,
+                    sort_field: SortField::Name,
+                    sort_order: SortOrder::Asc,
+                },
+                HomeWidget {
+                    id: HomeWidgetId(3),
+                    source: HomeWidgetSource::Favorites,
+                    col_span: 2,
+                    row_span: 2,
+                    view_mode: HomeViewMode::Details,
+                    sort_field: SortField::Modified,
+                    sort_order: SortOrder::Desc,
+                },
+                HomeWidget {
+                    id: HomeWidgetId(4),
+                    source: HomeWidgetSource::Recent,
+                    col_span: 2,
+                    row_span: 2,
+                    view_mode: HomeViewMode::Details,
+                    sort_field: SortField::Modified,
+                    sort_order: SortOrder::Desc,
+                },
+            ],
+        }
+    }
+}
+
+impl HomeLayout {
+    pub fn widgets(&self) -> &[HomeWidget] {
+        &self.widgets
+    }
+
+    pub fn widget(&self, id: HomeWidgetId) -> Option<&HomeWidget> {
+        self.widgets.iter().find(|w| w.id == id)
+    }
+
+    pub fn widget_mut(&mut self, id: HomeWidgetId) -> Option<&mut HomeWidget> {
+        self.widgets.iter_mut().find(|w| w.id == id)
+    }
+
+    pub fn add_widget(&mut self, source: HomeWidgetSource) -> HomeWidgetId {
+        let id = HomeWidgetId(self.next_id);
+        self.next_id += 1;
+        let view_mode = match source {
+            HomeWidgetSource::QuickAccess => HomeViewMode::Icons,
+            _ => HomeViewMode::Details,
+        };
+        let (sort_field, sort_order) = match source {
+            HomeWidgetSource::Recent | HomeWidgetSource::Favorites => {
+                (SortField::Modified, SortOrder::Desc)
+            }
+            _ => (SortField::Name, SortOrder::Asc),
+        };
+        self.widgets.push(HomeWidget {
+            id,
+            source,
+            col_span: 2,
+            row_span: 2,
+            view_mode,
+            sort_field,
+            sort_order,
+        });
+        id
+    }
+
+    pub fn remove_widget(&mut self, id: HomeWidgetId) -> bool {
+        let before = self.widgets.len();
+        self.widgets.retain(|w| w.id != id);
+        self.widgets.len() != before
+    }
+
+    pub fn reorder_widget(&mut self, from_id: HomeWidgetId, to_id: HomeWidgetId) -> bool {
+        if from_id == to_id {
+            return false;
+        }
+        let Some(from_ix) = self.widgets.iter().position(|w| w.id == from_id) else {
+            return false;
+        };
+        let Some(to_ix) = self.widgets.iter().position(|w| w.id == to_id) else {
+            return false;
+        };
+        let widget = self.widgets.remove(from_ix);
+        self.widgets.insert(to_ix, widget);
+        true
+    }
+
+    pub fn resize_widget(&mut self, id: HomeWidgetId, col_span: u8, row_span: u8) -> bool {
+        let Some(w) = self.widget_mut(id) else {
+            return false;
+        };
+        let new_c = col_span.clamp(1, 4);
+        let new_r = row_span.clamp(1, 4);
+        if w.col_span == new_c && w.row_span == new_r {
+            return false;
+        }
+        w.col_span = new_c;
+        w.row_span = new_r;
+        true
+    }
+
+    /// Pack widgets into a responsive `cols`-column bento grid, returning each widget's
+    /// grid coordinates and the total number of occupied rows.
+    pub fn pack(&self, cols: usize) -> (Vec<PlacedHomeWidget>, usize) {
+        let cols = cols.max(1);
+        let mut occupied: Vec<Vec<bool>> = Vec::new();
+        let mut placed = Vec::with_capacity(self.widgets.len());
+
+        for (index, widget) in self.widgets.iter().enumerate() {
+            let w = (widget.col_span as usize).clamp(1, cols);
+            let h = (widget.row_span as usize).clamp(1, 4);
+
+            let mut row = 0usize;
+            let found = 'search: loop {
+                while occupied.len() < row + h {
+                    occupied.push(vec![false; cols]);
+                }
+                for col in 0..=(cols - w) {
+                    let mut fits = true;
+                    'check: for r in row..(row + h) {
+                        for c in col..(col + w) {
+                            if occupied[r][c] {
+                                fits = false;
+                                break 'check;
+                            }
+                        }
+                    }
+                    if fits {
+                        break 'search (row, col);
+                    }
+                }
+                row += 1;
+            };
+
+            let (r0, c0) = found;
+            for r in r0..(r0 + h) {
+                for c in c0..(c0 + w) {
+                    occupied[r][c] = true;
+                }
+            }
+            placed.push(PlacedHomeWidget {
+                id: widget.id,
+                index,
+                col: c0,
+                row: r0,
+                col_span: w,
+                row_span: h,
+            });
+        }
+
+        (placed, occupied.len())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BreadcrumbSegment {
     label: String,
@@ -412,6 +703,9 @@ impl BreadcrumbSegment {
 
 /// Split a Windows filesystem path into clickable breadcrumb segments.
 pub fn breadcrumb_segments(path: &Path) -> Vec<BreadcrumbSegment> {
+    if let Some(virt) = VirtualLocation::from_path(path) {
+        return vec![BreadcrumbSegment::new(virt.label(), virt.path())];
+    }
     let mut segments = Vec::new();
     let mut current = PathBuf::new();
 
@@ -488,6 +782,23 @@ mod tests {
         let low = (epoch_ticks & 0xFFFF_FFFF) as u32;
         let high = (epoch_ticks >> 32) as u32;
         assert_eq!(filetime_to_unix_ms(low, high), 0);
+    }
+
+    #[test]
+    fn home_layout_packs_bento_grid_without_overlap() {
+        let mut layout = HomeLayout::default();
+        let (placed, rows) = layout.pack(4);
+        assert_eq!(placed.len(), 4);
+        assert_eq!(rows, 4);
+        assert_eq!((placed[0].col, placed[0].row), (0, 0));
+        assert_eq!((placed[1].col, placed[1].row), (2, 0));
+        assert_eq!((placed[2].col, placed[2].row), (0, 2));
+        assert_eq!((placed[3].col, placed[3].row), (2, 2));
+
+        // Resize first widget to 2x1 and second to 2x2 -> third (2x2) slides into row 1, col 0
+        layout.resize_widget(HomeWidgetId(1), 2, 1);
+        let (placed2, _) = layout.pack(4);
+        assert_eq!((placed2[2].col, placed2[2].row), (0, 1));
     }
 
     #[test]
