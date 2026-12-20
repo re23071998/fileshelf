@@ -75,6 +75,49 @@ impl DraggedItems {
     }
 }
 
+/// Drag payload for reordering tabs within a pane, moving tabs across split panes, or tearing off
+/// a tab into a new window.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedTab {
+    pub pane_id: PaneId,
+    pub tab_id: u64,
+    pub title: String,
+}
+
+/// Floating pill rendered near the cursor while dragging a tab.
+pub(crate) struct TabDragPreview {
+    title: String,
+}
+
+impl TabDragPreview {
+    pub(crate) fn new(title: String) -> Self {
+        Self { title }
+    }
+}
+
+impl Render for TabDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px(px(10.0))
+            .py(px(5.0))
+            .gap(px(6.0))
+            .items_center()
+            .rounded(px(6.0))
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().primary)
+            .shadow_md()
+            .text_size(px(12.0))
+            .text_color(cx.theme().popover_foreground)
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(px(13.0))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(self.title.clone())
+    }
+}
+
 /// Floating preview badge rendered close to the cursor while dragging items.
 pub(crate) struct DragPreview {
     primary_name: String,
@@ -381,6 +424,7 @@ impl ExplorerShell {
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             pane.active_tab_mut().set_selected_paths(selected, primary);
         }
+        self.update_edge_autoscroll(pane_id, position, cx);
         self.schedule_preview_upgrade(cx);
         cx.notify();
     }
@@ -388,6 +432,7 @@ impl ExplorerShell {
     /// Finalize a marquee gesture on mouse-up. If the pointer never moved past the drag threshold,
     /// clears the selection (standard empty-space click behavior).
     pub(crate) fn finish_marquee(&mut self, cx: &mut Context<Self>) {
+        self.auto_scroll_state = None;
         let Some(marquee) = self.marquee.take() else {
             return;
         };
@@ -404,6 +449,7 @@ impl ExplorerShell {
 
     /// Cancel an active marquee gesture (e.g. on Escape) and restore the initial selection.
     pub(crate) fn cancel_marquee(&mut self, cx: &mut Context<Self>) -> bool {
+        self.auto_scroll_state = None;
         let Some(marquee) = self.marquee.take() else {
             return false;
         };
@@ -459,6 +505,235 @@ impl ExplorerShell {
         self.drag_tab_hover = Some((pane_id, tab_ix, task));
     }
 
+    /// Nudge the active scrollable container of `pane_id` vertically by `dy` pixels
+    /// (`dy > 0` scrolls down, `dy < 0` scrolls up).
+    pub(crate) fn nudge_pane_scroll(&self, pane_id: PaneId, dy: f32) -> bool {
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return false;
+        };
+        let tab = pane.active_tab();
+        let mode = tab.view_mode();
+        let handle_opt = match mode {
+            fe_core::ViewMode::Icons | fe_core::ViewMode::LargeIcons => {
+                self.grid_scroll_handles.get(&pane_id)
+            }
+            fe_core::ViewMode::Columns => {
+                let col_ix = tab.column_chain().len();
+                self.col_scroll_handles.get(&(pane_id, col_ix))
+            }
+            _ => self.scroll_handles.get(&pane_id),
+        };
+        let Some(list_handle) = handle_opt else {
+            return false;
+        };
+        let base = list_handle.0.borrow().base_handle.clone();
+        let off = base.offset();
+        let max_y = f32::from(base.max_offset().y).max(0.0);
+        if max_y <= 0.0 {
+            return false;
+        }
+        let next_y = (f32::from(off.y) - dy).clamp(-max_y, 0.0);
+        if (next_y - f32::from(off.y)).abs() < 0.5 {
+            return false;
+        }
+        base.set_offset(point(off.x, px(next_y)));
+        true
+    }
+
+    /// Auto-scroll `pane_id` when dragging items or marquee-selecting near the top/bottom edge.
+    pub(crate) fn update_edge_autoscroll(
+        &mut self,
+        pane_id: PaneId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bounds_cell) = self.pane_body_bounds.get(&pane_id) else {
+            self.auto_scroll_state = None;
+            return;
+        };
+        let bounds = bounds_cell.get();
+        let top = f32::from(bounds.top());
+        let bottom = f32::from(bounds.bottom());
+        let y = f32::from(position.y);
+        const EDGE_PX: f32 = 36.0;
+
+        let speed = if bottom - top <= EDGE_PX * 2.0 {
+            0.0
+        } else if y < top + EDGE_PX {
+            let ratio = ((top + EDGE_PX - y) / EDGE_PX).clamp(0.0, 1.5);
+            -(4.0 + ratio * 14.0)
+        } else if y > bottom - EDGE_PX {
+            let ratio = ((y - (bottom - EDGE_PX)) / EDGE_PX).clamp(0.0, 1.5);
+            4.0 + ratio * 14.0
+        } else {
+            0.0
+        };
+
+        if speed.abs() < 0.1 {
+            self.auto_scroll_state = None;
+            return;
+        }
+
+        if let Some((cur_pane, cur_speed, _)) = self.auto_scroll_state.as_ref() {
+            if *cur_pane == pane_id {
+                cur_speed.set(speed);
+                return;
+            }
+        }
+
+        let speed_cell = std::rc::Rc::new(std::cell::Cell::new(speed));
+        let speed_for_task = speed_cell.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+                let keep_going = this
+                    .update(cx, |shell, cx| {
+                        let active = cx.has_active_drag()
+                            || shell.marquee.as_ref().is_some_and(|m| m.active);
+                        if !active {
+                            shell.auto_scroll_state = None;
+                            return false;
+                        }
+                        let dy = speed_for_task.get();
+                        if shell.nudge_pane_scroll(pane_id, dy) {
+                            if let Some(pos) = shell.marquee.as_ref().map(|m| m.current) {
+                                shell.update_marquee(pos, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        self.auto_scroll_state = Some((pane_id, speed_cell, task));
+    }
+
+    /// Spring-loaded folder hover: after holding a drag over `folder_path` for ~900ms, expand it
+    /// in Tree Details, open it as the next column in Columns view, or navigate into it in other views.
+    pub(crate) fn handle_drag_move_over_folder(
+        &mut self,
+        pane_id: PaneId,
+        folder_path: PathBuf,
+        inside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !inside {
+            if self
+                .drag_folder_hover
+                .as_ref()
+                .is_some_and(|(p, path, _)| *p == pane_id && path == &folder_path)
+            {
+                self.drag_folder_hover = None;
+            }
+            return;
+        }
+        if self
+            .drag_folder_hover
+            .as_ref()
+            .is_some_and(|(p, path, _)| *p == pane_id && path == &folder_path)
+        {
+            return;
+        }
+        let target = folder_path.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(900))
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.drag_folder_hover = None;
+                if !cx.has_active_drag() {
+                    return;
+                }
+                let Some(pane) = shell.workspace.pane(pane_id) else {
+                    return;
+                };
+                let tab = pane.active_tab();
+                match tab.view_mode() {
+                    fe_core::ViewMode::TreeDetails => {
+                        if !tab.expanded_dirs().contains(&target) {
+                            shell.toggle_tree_dir(pane_id, target, cx);
+                        }
+                    }
+                    fe_core::ViewMode::Columns => {
+                        let chain = tab.column_chain();
+                        if !chain.contains(&target) {
+                            let col_ix = chain
+                                .iter()
+                                .position(|p| target.parent() == Some(p.as_path()))
+                                .map(|i| i + 1)
+                                .unwrap_or(0);
+                            if let Some(pane) = shell.workspace.pane_mut(pane_id) {
+                                pane.active_tab_mut()
+                                    .set_column_selection(col_ix, Some(target.clone()));
+                            }
+                            shell.ensure_subdir_loaded(pane_id, target, cx);
+                            shell.scroll_miller_to_right(pane_id, window);
+                        }
+                    }
+                    _ => {
+                        shell.navigate_pane(pane_id, target, window, cx);
+                    }
+                }
+            });
+        });
+        self.drag_folder_hover = Some((pane_id, folder_path, task));
+    }
+
+    /// Handle dropping a dragged tab onto a tab or tab strip (reorder within pane or move across panes).
+    pub(crate) fn handle_tab_drop(
+        &mut self,
+        dragged: &DraggedTab,
+        target_pane: PaneId,
+        target_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, _, _, dropped)) = self.dragging_tab.as_mut() {
+            *dropped = true;
+        }
+        if self
+            .workspace
+            .move_tab_to_pane(dragged.pane_id, dragged.tab_id, target_pane, target_index)
+        {
+            self.reload_pane_and_watch(target_pane, cx);
+            if dragged.pane_id != target_pane && self.workspace.pane(dragged.pane_id).is_some() {
+                self.reload_pane_and_watch(dragged.pane_id, cx);
+            }
+            self.schedule_preview_upgrade(cx);
+            cx.notify();
+        }
+    }
+
+    /// Finalize a tab drag on mouse-up: if released well outside the tab strip without dropping onto
+    /// a tab bar, tear the tab off into a new explorer window.
+    pub(crate) fn finish_tab_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((pane_id, tab_id, start_pos, dropped)) = self.dragging_tab.take() else {
+            return;
+        };
+        if dropped {
+            return;
+        }
+        let dy = f32::from(position.y - start_pos.y).abs();
+        if dy > 36.0 {
+            if let Some(tab) = self.workspace.extract_tab(pane_id, tab_id) {
+                let path = tab.path().to_path_buf();
+                if self.workspace.pane(pane_id).is_some() {
+                    self.reload_pane_and_watch(pane_id, cx);
+                }
+                crate::open_explorer_window(Some(path), self.dry_run, cx);
+                self.schedule_preview_upgrade(cx);
+                cx.notify();
+            }
+        }
+    }
+
     /// Execute a drop of `sources` (from an in-app drag or external OS drag) into `dest_dir`.
     /// Uses Explorer's default rules (Move on same drive, Copy across drives; Ctrl=Copy) and
     /// routes through `run_transfer` (conflict dialogs, progress window, undo, and Dry-Run mode).
@@ -470,6 +745,8 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         self.drag_tab_hover = None;
+        self.drag_folder_hover = None;
+        self.auto_scroll_state = None;
         let modifiers = window.modifiers();
         if !can_drop_paths_into_dir(&sources, &dest_dir, modifiers) {
             return;

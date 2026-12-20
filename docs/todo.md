@@ -53,6 +53,14 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [x] **Column View & Tree View Polish**
   - Column view file operations (`Paste`, `New Folder`, `New File`, `Open in Terminal`, `Properties`), empty-space context menus, and drag-and-drop now target the active column's directory instead of the root parent folder.
   - Reloading panes after file operations, DnD, or watcher events refreshes expanded Tree Details folders and open Column view subdirs in-place without collapsing them or flashing empty, and prunes deleted folders cleanly.
+- [x] **Full Keyboard Navigation Across All View Modes**
+  - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Icons, Large Icons, and Pictures views (geometric row-neighbor lookup for variable-width Pictures rows).
+  - `Home`, `End`, `PageUp`, `PageDown`, `Shift+Arrow`/`Shift+Home`/`Shift+End`/`Shift+PageUp`/`Shift+PageDown` range selection, and `Ctrl+Arrow` + `Space` non-contiguous focus/toggle selection with keyboard focus ring.
+  - `Left`/`Right` expand/collapse & parent jump in Tree Details and column traversal in Columns view.
+- [x] **Drag-and-Drop & Marquee Polish**
+  - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
+  - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
+  - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
 - [ ] **Recycle Bin Support (`fe-win::recycle`)**
   - Browse `shell:RecycleBinFolder` (showing original location & date deleted).
   - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete permanently** from Recycle Bin.
@@ -93,15 +101,6 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [ ] **Type-Ahead Jump-to-Item**
   - Typing characters while the file list has focus jumps selection to the first item starting with that prefix (with ~700 ms reset timeout), matching File Explorer.
-- [ ] **Full Keyboard Navigation Across All View Modes**
-  - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Icons, Large Icons, and Pictures views.
-  - `Home`, `End`, `PageUp`, `PageDown`, `Shift+Arrow` range selection, `Ctrl+Arrow` + `Space` non-contiguous focus/toggle selection.
-  - `Left`/`Right` expand/collapse in Tree Details and column traversal in Columns view.
-- [ ] **Drag-and-Drop & Marquee Polish**
-  - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
-  - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~1s opens it or expands it in Tree Details).
-  - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
-  - **Right-click drag**: show a drop menu (`Copy here` / `Move here` / `Create shortcuts here` / `Cancel`).
 - [ ] **Left Sidebar Tree & Special Views**
   - **This PC overview page**: clicking "This PC" opens a drive-card grid (used/free bars, drive types, quick folders) instead of only individual drive roots.
   - **Expandable folder tree** in the sidebar under Quick Access / Drives (`rf-core::navtree` + `rf-win::tree_watch`).
