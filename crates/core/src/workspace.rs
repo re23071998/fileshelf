@@ -337,6 +337,13 @@ impl PaneTab {
         }
     }
 
+    pub fn set_selected_paths(&mut self, paths: HashSet<PathBuf>, primary: Option<PathBuf>) {
+        let primary = primary.or_else(|| paths.iter().next().cloned());
+        self.selected_paths = paths;
+        self.selected_path = primary.clone();
+        self.anchor_path = primary;
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected_paths.clear();
         self.selected_path = None;

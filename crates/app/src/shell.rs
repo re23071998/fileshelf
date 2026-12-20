@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -87,6 +87,10 @@ pub struct ExplorerShell {
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
     pub(crate) inline_rename: Option<crate::rename::InlineRename>,
+    pub(crate) drag_tab_hover: Option<(PaneId, usize, Task<()>)>,
+    pub(crate) marquee: Option<crate::dnd::MarqueeState>,
+    pub(crate) pane_body_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
+    pub(crate) pane_item_bounds: HashMap<PaneId, Rc<RefCell<Vec<(PathBuf, Bounds<Pixels>)>>>>,
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
@@ -296,6 +300,29 @@ impl ExplorerShell {
         let mut pane_widths = HashMap::new();
         pane_widths.insert(initial_pane, Rc::new(Cell::new(1024.0)));
 
+        let shell_weak = cx.weak_entity();
+        let drag_esc_sub = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key.as_str() == "escape" {
+                if cx.has_active_drag() {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let _ = shell_weak.update(cx, |shell, _| {
+                        shell.drag_tab_hover = None;
+                    });
+                    cx.stop_active_drag(window);
+                    window.refresh();
+                } else {
+                    let cancelled = shell_weak
+                        .update(cx, |shell, cx| shell.cancel_marquee(cx))
+                        .unwrap_or(false);
+                    if cancelled {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    }
+                }
+            }
+        });
+
         let mut shell = Self {
             workspace,
             drives,
@@ -324,6 +351,10 @@ impl ExplorerShell {
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
             inline_rename: None,
+            drag_tab_hover: None,
+            marquee: None,
+            pane_body_bounds: HashMap::new(),
+            pane_item_bounds: HashMap::new(),
             context_menu: None,
             open_icon_cache: HashMap::new(),
             open_with_cache: HashMap::new(),
@@ -341,7 +372,7 @@ impl ExplorerShell {
             _subdir_tasks: HashMap::new(),
             last_selection_at: Instant::now() - Duration::from_secs(1),
             _preview_upgrade_task: None,
-            _subscriptions: vec![search_sub],
+            _subscriptions: vec![search_sub, drag_esc_sub],
         };
 
         shell.reload_pane_and_watch(initial_pane, cx);
@@ -1450,6 +1481,32 @@ impl Render for ExplorerShell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_modifiers_changed(|_, window, cx| {
+                if cx.has_active_drag() {
+                    window.refresh();
+                }
+            })
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.marquee.is_some() {
+                    this.update_marquee(ev.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.marquee.is_some() {
+                        this.finish_marquee(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.marquee.is_some() {
+                        this.finish_marquee(cx);
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.inline_rename.is_none() {
                     return;

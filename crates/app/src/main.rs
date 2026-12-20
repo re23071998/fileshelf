@@ -8,6 +8,7 @@ mod archive_view;
 mod batch_rename_window;
 mod context_menu;
 mod dialogs;
+mod dnd;
 mod file_ops;
 mod photos;
 mod progress_window;

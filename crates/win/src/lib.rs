@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod collate;
+pub mod dnd;
 pub mod drives;
 pub mod fileops;
 pub mod icons;

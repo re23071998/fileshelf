@@ -1,3 +1,5 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fe_core::{
@@ -21,6 +23,10 @@ use gpui_kit::*;
 
 use crate::actions::{ToggleExplorerQuickAccess, ToggleExplorerThisPc};
 use crate::context_menu::{populate_sort_menu, populate_view_menu};
+use crate::dnd::{
+    DragPreview, DraggedItems, can_drop_into_dir, can_drop_paths_into_dir, drop_target_style,
+    pane_drop_target_style, record_item_bounds,
+};
 use fe_win::ImageKind;
 use crate::photos::{
     GAP as PHOTO_GAP, OTHER_W as PHOTO_OTHER_W, PhotoLayout, PhotoLineKind, PhotoSection,
@@ -691,6 +697,55 @@ impl ExplorerShell {
                                     .when(!is_active, |row| {
                                         row.hover(|style| style.bg(cx.theme().list_hover))
                                     })
+                                    .drag_over::<DraggedItems>({
+                                        let dest = path.clone();
+                                        move |style, dragged, window, cx| {
+                                            if can_drop_into_dir(dragged, &dest, window.modifiers())
+                                            {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .drag_over::<ExternalPaths>({
+                                        let dest = path.clone();
+                                        move |style, external, window, cx| {
+                                            if can_drop_paths_into_dir(
+                                                external.paths(),
+                                                &dest,
+                                                window.modifiers(),
+                                            ) {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .on_drop::<DraggedItems>({
+                                        let dest = path.clone();
+                                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                dragged.paths.clone(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    })
+                                    .on_drop::<ExternalPaths>({
+                                        let dest = path.clone();
+                                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                external.paths().to_vec(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let pane = this.workspace.active_pane_id();
                                         this.navigate_pane(pane, path.clone(), window, cx);
@@ -750,6 +805,55 @@ impl ExplorerShell {
                                     })
                                     .when(!is_active, |row| {
                                         row.hover(|style| style.bg(cx.theme().list_hover))
+                                    })
+                                    .drag_over::<DraggedItems>({
+                                        let dest = root.clone();
+                                        move |style, dragged, window, cx| {
+                                            if can_drop_into_dir(dragged, &dest, window.modifiers())
+                                            {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .drag_over::<ExternalPaths>({
+                                        let dest = root.clone();
+                                        move |style, external, window, cx| {
+                                            if can_drop_paths_into_dir(
+                                                external.paths(),
+                                                &dest,
+                                                window.modifiers(),
+                                            ) {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .on_drop::<DraggedItems>({
+                                        let dest = root.clone();
+                                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                dragged.paths.clone(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    })
+                                    .on_drop::<ExternalPaths>({
+                                        let dest = root.clone();
+                                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                external.paths().to_vec(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let pane = this.workspace.active_pane_id();
@@ -851,6 +955,49 @@ impl ExplorerShell {
         let pane_key = pane_id.0;
         let scroll_handle = self.scroll_handles.get(&pane_id).cloned();
         let grid_scroll_handle = self.grid_scroll_handles.get(&pane_id).cloned();
+
+        let body_bounds = self
+            .pane_body_bounds
+            .entry(pane_id)
+            .or_insert_with(|| Rc::new(Cell::new(Bounds::default())))
+            .clone();
+        let item_bounds = self
+            .pane_item_bounds
+            .entry(pane_id)
+            .or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+            .clone();
+        item_bounds.borrow_mut().clear();
+
+        let marquee_overlay: Option<AnyElement> = self
+            .marquee
+            .as_ref()
+            .filter(|m| m.active && m.pane_id == pane_id)
+            .map(|m| {
+                let b = body_bounds.get();
+                let rect = m.rect();
+                let bw: f32 = b.size.width.into();
+                let bh: f32 = b.size.height.into();
+                let x1: f32 = (rect.origin.x - b.origin.x).into();
+                let y1: f32 = (rect.origin.y - b.origin.y).into();
+                let x2: f32 = (rect.origin.x + rect.size.width - b.origin.x).into();
+                let y2: f32 = (rect.origin.y + rect.size.height - b.origin.y).into();
+                let cx1 = x1.clamp(0.0, bw.max(0.0));
+                let cy1 = y1.clamp(0.0, bh.max(0.0));
+                let cx2 = x2.clamp(0.0, bw.max(0.0));
+                let cy2 = y2.clamp(0.0, bh.max(0.0));
+                div()
+                    .absolute()
+                    .left(px(cx1))
+                    .top(px(cy1))
+                    .w(px((cx2 - cx1).max(0.0)))
+                    .h(px((cy2 - cy1).max(0.0)))
+                    .rounded(px(2.0))
+                    .bg(cx.theme().primary.opacity(0.14))
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.75))
+                    .into_any_element()
+            });
+        let body_bounds_for_canvas = body_bounds.clone();
         let miller_scroll_handle = self.miller_scroll_handles.get(&pane_id).cloned();
 
         v_flex()
@@ -886,6 +1033,7 @@ impl ExplorerShell {
                             .children(pane.tabs().iter().enumerate().map(|(ix, tab)| {
                                 let is_selected = ix == active_tab_index;
                                 let tab_id = tab.id();
+                                let tab_path = tab.path().to_path_buf();
                                 h_flex()
                                     .id(ElementId::Name(format!("tab-{pane_key}-{tab_id}").into()))
                                     .h_full()
@@ -911,6 +1059,83 @@ impl ExplorerShell {
                                                     .bg(cx.theme().secondary_hover)
                                                     .text_color(cx.theme().foreground)
                                             })
+                                            .on_drag_move::<DraggedItems>(cx.listener(
+                                                move |this,
+                                                      ev: &DragMoveEvent<DraggedItems>,
+                                                      window,
+                                                      cx| {
+                                                    this.handle_drag_move_over_tab(
+                                                        pane_id,
+                                                        ix,
+                                                        ev.bounds.contains(&ev.event.position),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .on_drag_move::<ExternalPaths>(cx.listener(
+                                                move |this,
+                                                      ev: &DragMoveEvent<ExternalPaths>,
+                                                      window,
+                                                      cx| {
+                                                    this.handle_drag_move_over_tab(
+                                                        pane_id,
+                                                        ix,
+                                                        ev.bounds.contains(&ev.event.position),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                    })
+                                    .drag_over::<DraggedItems>({
+                                        let dest = tab_path.clone();
+                                        move |style, dragged, window, cx| {
+                                            if can_drop_into_dir(dragged, &dest, window.modifiers())
+                                            {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .drag_over::<ExternalPaths>({
+                                        let dest = tab_path.clone();
+                                        move |style, external, window, cx| {
+                                            if can_drop_paths_into_dir(
+                                                external.paths(),
+                                                &dest,
+                                                window.modifiers(),
+                                            ) {
+                                                drop_target_style(style, cx)
+                                            } else {
+                                                style
+                                            }
+                                        }
+                                    })
+                                    .on_drop::<DraggedItems>({
+                                        let dest = tab_path.clone();
+                                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                dragged.paths.clone(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    })
+                                    .on_drop::<ExternalPaths>({
+                                        let dest = tab_path.clone();
+                                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                                            cx.stop_propagation();
+                                            this.handle_item_drop(
+                                                external.paths().to_vec(),
+                                                dest.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.select_tab(pane_id, ix, window, cx);
@@ -1051,6 +1276,54 @@ impl ExplorerShell {
                                         .bg(cx.theme().list_hover)
                                         .text_color(cx.theme().foreground)
                                 })
+                                .drag_over::<DraggedItems>({
+                                    let dest = seg_path.clone();
+                                    move |style, dragged, window, cx| {
+                                        if can_drop_into_dir(dragged, &dest, window.modifiers()) {
+                                            drop_target_style(style, cx)
+                                        } else {
+                                            style
+                                        }
+                                    }
+                                })
+                                .drag_over::<ExternalPaths>({
+                                    let dest = seg_path.clone();
+                                    move |style, external, window, cx| {
+                                        if can_drop_paths_into_dir(
+                                            external.paths(),
+                                            &dest,
+                                            window.modifiers(),
+                                        ) {
+                                            drop_target_style(style, cx)
+                                        } else {
+                                            style
+                                        }
+                                    }
+                                })
+                                .on_drop::<DraggedItems>({
+                                    let dest = seg_path.clone();
+                                    cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                                        cx.stop_propagation();
+                                        this.handle_item_drop(
+                                            dragged.paths.clone(),
+                                            dest.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                })
+                                .on_drop::<ExternalPaths>({
+                                    let dest = seg_path.clone();
+                                    cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                                        cx.stop_propagation();
+                                        this.handle_item_drop(
+                                            external.paths().to_vec(),
+                                            dest.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.navigate_pane(pane_id, seg_path.clone(), window, cx);
                                 }))
@@ -1130,12 +1403,80 @@ impl ExplorerShell {
             // 4. Active View Body (Details / Tree Details / Icons / Large Icons / Columns)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .w_full()
                     .overflow_hidden()
                     .bg(cx.theme().table)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                body_bounds_for_canvas.set(bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.begin_marquee(pane_id, ev.position, ev.modifiers, cx);
+                        }),
+                    )
+                    .drag_over::<DraggedItems>({
+                        let dest = current_path.clone();
+                        move |style, dragged, window, cx| {
+                            let same_parent = dragged
+                                .paths
+                                .iter()
+                                .all(|p| p.parent() == Some(dest.as_path()));
+                            if !same_parent && can_drop_into_dir(dragged, &dest, window.modifiers())
+                            {
+                                pane_drop_target_style(style, cx)
+                            } else {
+                                style
+                            }
+                        }
+                    })
+                    .drag_over::<ExternalPaths>({
+                        let dest = current_path.clone();
+                        move |style, external, window, cx| {
+                            if can_drop_paths_into_dir(
+                                external.paths(),
+                                &dest,
+                                window.modifiers(),
+                            ) {
+                                pane_drop_target_style(style, cx)
+                            } else {
+                                style
+                            }
+                        }
+                    })
+                    .on_drop::<DraggedItems>({
+                        let dest = current_path.clone();
+                        cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                            this.handle_item_drop(
+                                dragged.paths.clone(),
+                                dest.clone(),
+                                window,
+                                cx,
+                            );
+                        })
+                    })
+                    .on_drop::<ExternalPaths>({
+                        let dest = current_path.clone();
+                        cx.listener(move |this, external: &ExternalPaths, window, cx| {
+                            this.handle_item_drop(
+                                external.paths().to_vec(),
+                                dest.clone(),
+                                window,
+                                cx,
+                            );
+                        })
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -1231,6 +1572,7 @@ impl ExplorerShell {
                         let unit = px(PHOTO_UNIT);
                         let total_units = layout.total_units;
                         let selected_for_pics = selected_paths.clone();
+                        let item_bounds_for_pics = item_bounds.clone();
                         let mut list = uniform_list(
                             ElementId::Name(format!("pictures-grid-{pane_key}").into()),
                             total_units,
@@ -1356,6 +1698,18 @@ impl ExplorerShell {
                                                         }
                                                     };
 
+                                                let drag_icon = shell_icon.clone();
+                                                let drag_name = entry
+                                                    .display_name(show_extensions)
+                                                    .to_string();
+                                                let is_renaming = this
+                                                    .inline_rename
+                                                    .as_ref()
+                                                    .is_some_and(|r| {
+                                                        r.pane_id == pane_id
+                                                            && r.path == entry_path
+                                                    });
+
                                                 let visual: AnyElement =
                                                     if let Some(render_img) = shell_icon {
                                                         img(render_img)
@@ -1456,6 +1810,28 @@ impl ExplorerShell {
                                                             )
                                                         },
                                                     )
+                                                    .child(record_item_bounds(
+                                                        item_bounds_for_pics.clone(),
+                                                        entry_path.clone(),
+                                                    ))
+                                                    .when(!is_renaming, |t| {
+                                                        let payload = DraggedItems::from_selection(
+                                                            &selected_for_pics,
+                                                            &entry_path,
+                                                            drag_name,
+                                                            false,
+                                                            pane_id,
+                                                            drag_icon,
+                                                        );
+                                                        t.on_drag(payload, |d, offset, _, cx| {
+                                                            cx.new(|_| {
+                                                                DragPreview::from_dragged(d, offset)
+                                                            })
+                                                        })
+                                                        .external_drag_payload::<DraggedItems>(
+                                                            |d, _, _| d.to_external_payload(),
+                                                        )
+                                                    })
                                                     .on_mouse_down(
                                                         MouseButton::Right,
                                                         {
@@ -1532,6 +1908,17 @@ impl ExplorerShell {
                                                             None
                                                         }
                                                     };
+                                                let drag_icon = shell_icon.clone();
+                                                let drag_name = entry
+                                                    .display_name(show_extensions)
+                                                    .to_string();
+                                                let is_renaming = this
+                                                    .inline_rename
+                                                    .as_ref()
+                                                    .is_some_and(|r| {
+                                                        r.pane_id == pane_id
+                                                            && r.path == entry_path
+                                                    });
                                                 let icon_el: AnyElement =
                                                     if let Some(render_img) = shell_icon {
                                                         img(render_img)
@@ -1579,6 +1966,88 @@ impl ExplorerShell {
                                                     })
                                                     .when(!is_selected, |t| {
                                                         t.hover(|s| s.bg(cx.theme().table_hover))
+                                                    })
+                                                    .child(record_item_bounds(
+                                                        item_bounds_for_pics.clone(),
+                                                        entry_path.clone(),
+                                                    ))
+                                                    .when(!is_renaming, |t| {
+                                                        let payload = DraggedItems::from_selection(
+                                                            &selected_for_pics,
+                                                            &entry_path,
+                                                            drag_name,
+                                                            is_dir,
+                                                            pane_id,
+                                                            drag_icon,
+                                                        );
+                                                        t.on_drag(payload, |d, offset, _, cx| {
+                                                            cx.new(|_| {
+                                                                DragPreview::from_dragged(d, offset)
+                                                            })
+                                                        })
+                                                        .external_drag_payload::<DraggedItems>(
+                                                            |d, _, _| d.to_external_payload(),
+                                                        )
+                                                    })
+                                                    .when(is_dir, |t| {
+                                                        let dest_over = entry_path.clone();
+                                                        let dest_ext_over = entry_path.clone();
+                                                        let dest_drop = entry_path.clone();
+                                                        let dest_ext = entry_path.clone();
+                                                        t.drag_over::<DraggedItems>(
+                                                            move |style, dragged, window, cx| {
+                                                                if can_drop_into_dir(
+                                                                    dragged,
+                                                                    &dest_over,
+                                                                    window.modifiers(),
+                                                                ) {
+                                                                    drop_target_style(style, cx)
+                                                                } else {
+                                                                    style
+                                                                }
+                                                            },
+                                                        )
+                                                        .drag_over::<ExternalPaths>(
+                                                            move |style, external, window, cx| {
+                                                                if can_drop_paths_into_dir(
+                                                                    external.paths(),
+                                                                    &dest_ext_over,
+                                                                    window.modifiers(),
+                                                                ) {
+                                                                    drop_target_style(style, cx)
+                                                                } else {
+                                                                    style
+                                                                }
+                                                            },
+                                                        )
+                                                        .on_drop::<DraggedItems>(cx.listener(
+                                                            move |this,
+                                                                  dragged: &DraggedItems,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    dragged.paths.clone(),
+                                                                    dest_drop.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .on_drop::<ExternalPaths>(cx.listener(
+                                                            move |this,
+                                                                  external: &ExternalPaths,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    external.paths().to_vec(),
+                                                                    dest_ext.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
                                                     })
                                                     .on_mouse_down(
                                                         MouseButton::Right,
@@ -1825,6 +2294,7 @@ impl ExplorerShell {
 
                         let unit = px(GRID_UNIT);
                         let selected_for_grid = selected_paths.clone();
+                        let item_bounds_for_grid = item_bounds.clone();
                         let mut list = uniform_list(
                             ElementId::Name(format!("icon-grid-{pane_key}").into()),
                             total_units,
@@ -1946,6 +2416,17 @@ impl ExplorerShell {
                                                             None
                                                         }
                                                     };
+                                                let drag_icon = shell_icon.clone();
+                                                let drag_name = entry
+                                                    .display_name(show_extensions)
+                                                    .to_string();
+                                                let is_renaming = this
+                                                    .inline_rename
+                                                    .as_ref()
+                                                    .is_some_and(|r| {
+                                                        r.pane_id == pane_id
+                                                            && r.path == entry_path
+                                                    });
                                                 let is_video =
                                                     !is_dir && fe_win::is_video_ext(entry.extension());
                                                 let has_thumb =
@@ -2048,7 +2529,12 @@ impl ExplorerShell {
                                                         )
                                                         .into(),
                                                     ))
+                                                    .relative()
                                                     .w(tile_w)
+                                                    .child(record_item_bounds(
+                                                        item_bounds_for_grid.clone(),
+                                                        entry_path.clone(),
+                                                    ))
                                                     .flex_shrink_0()
                                                     .p(px(6.0))
                                                     .gap(px(4.0))
@@ -2061,6 +2547,84 @@ impl ExplorerShell {
                                                         tile.hover(|style| {
                                                             style.bg(cx.theme().table_hover)
                                                         })
+                                                    })
+                                                    .when(!is_renaming, |tile| {
+                                                        let payload = DraggedItems::from_selection(
+                                                            &selected_for_grid,
+                                                            &entry_path,
+                                                            drag_name,
+                                                            is_dir,
+                                                            pane_id,
+                                                            drag_icon,
+                                                        );
+                                                        tile.on_drag(payload, |d, offset, _, cx| {
+                                                            cx.new(|_| {
+                                                                DragPreview::from_dragged(d, offset)
+                                                            })
+                                                        })
+                                                        .external_drag_payload::<DraggedItems>(
+                                                            |d, _, _| d.to_external_payload(),
+                                                        )
+                                                    })
+                                                    .when(is_dir, |tile| {
+                                                        let dest_over = entry_path.clone();
+                                                        let dest_ext_over = entry_path.clone();
+                                                        let dest_drop = entry_path.clone();
+                                                        let dest_ext = entry_path.clone();
+                                                        tile.drag_over::<DraggedItems>(
+                                                            move |style, dragged, window, cx| {
+                                                                if can_drop_into_dir(
+                                                                    dragged,
+                                                                    &dest_over,
+                                                                    window.modifiers(),
+                                                                ) {
+                                                                    drop_target_style(style, cx)
+                                                                } else {
+                                                                    style
+                                                                }
+                                                            },
+                                                        )
+                                                        .drag_over::<ExternalPaths>(
+                                                            move |style, external, window, cx| {
+                                                                if can_drop_paths_into_dir(
+                                                                    external.paths(),
+                                                                    &dest_ext_over,
+                                                                    window.modifiers(),
+                                                                ) {
+                                                                    drop_target_style(style, cx)
+                                                                } else {
+                                                                    style
+                                                                }
+                                                            },
+                                                        )
+                                                        .on_drop::<DraggedItems>(cx.listener(
+                                                            move |this,
+                                                                  dragged: &DraggedItems,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    dragged.paths.clone(),
+                                                                    dest_drop.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .on_drop::<ExternalPaths>(cx.listener(
+                                                            move |this,
+                                                                  external: &ExternalPaths,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.handle_item_drop(
+                                                                    external.paths().to_vec(),
+                                                                    dest_ext.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
                                                     })
                                                     .on_mouse_down(
                                                         MouseButton::Right,
@@ -2227,6 +2791,7 @@ impl ExplorerShell {
                                 .clone();
                             let col_count = col_rows.len();
                             let selected_for_col = selected_paths.clone();
+                            let item_bounds_for_col = item_bounds.clone();
 
                             let show_col_vscroll = !col_loading && !col_rows.is_empty();
 
@@ -2344,6 +2909,17 @@ impl ExplorerShell {
                                                                         None
                                                                     }
                                                                 };
+                                                            let drag_icon = shell_icon.clone();
+                                                            let drag_name = entry
+                                                                .display_name(show_extensions)
+                                                                .to_string();
+                                                            let is_renaming = this
+                                                                .inline_rename
+                                                                .as_ref()
+                                                                .is_some_and(|r| {
+                                                                    r.pane_id == pane_id
+                                                                        && r.path == entry_path
+                                                                });
                                                             let icon_el: AnyElement =
                                                                 if let Some(img_ref) = shell_icon {
                                                                     img(img_ref)
@@ -2377,7 +2953,13 @@ impl ExplorerShell {
                                                                             )
                                                                             .into(),
                                                                         ))
+                                                                        .relative()
                                                                         .h(px(ROW_HEIGHT))
+                                                                        .child(record_item_bounds(
+                                                                            item_bounds_for_col
+                                                                                .clone(),
+                                                                            entry_path.clone(),
+                                                                        ))
                                                                         .w_full()
                                                                         .px(px(8.0))
                                                                         .gap(px(6.0))
@@ -2394,6 +2976,82 @@ impl ExplorerShell {
                                                                                     cx.theme().table_hover,
                                                                                 )
                                                                             })
+                                                                        })
+                                                                        .when(!is_renaming, |row| {
+                                                                            let payload = DraggedItems::from_selection(
+                                                                                &selected_for_col,
+                                                                                &entry_path,
+                                                                                drag_name,
+                                                                                is_dir,
+                                                                                pane_id,
+                                                                                drag_icon,
+                                                                            );
+                                                                            row.on_drag(payload, |d, offset, _, cx| {
+                                                                                cx.new(|_| DragPreview::from_dragged(d, offset))
+                                                                            })
+                                                                            .external_drag_payload::<DraggedItems>(|d, _, _| {
+                                                                                d.to_external_payload()
+                                                                            })
+                                                                        })
+                                                                        .when(is_dir, |row| {
+                                                                            let dest_over = entry_path.clone();
+                                                                            let dest_ext_over = entry_path.clone();
+                                                                            let dest_drop = entry_path.clone();
+                                                                            let dest_ext = entry_path.clone();
+                                                                            row.drag_over::<DraggedItems>(
+                                                                                move |style, dragged, window, cx| {
+                                                                                    if can_drop_into_dir(
+                                                                                        dragged,
+                                                                                        &dest_over,
+                                                                                        window.modifiers(),
+                                                                                    ) {
+                                                                                        drop_target_style(style, cx)
+                                                                                    } else {
+                                                                                        style
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .drag_over::<ExternalPaths>(
+                                                                                move |style, external, window, cx| {
+                                                                                    if can_drop_paths_into_dir(
+                                                                                        external.paths(),
+                                                                                        &dest_ext_over,
+                                                                                        window.modifiers(),
+                                                                                    ) {
+                                                                                        drop_target_style(style, cx)
+                                                                                    } else {
+                                                                                        style
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .on_drop::<DraggedItems>(cx.listener(
+                                                                                move |this,
+                                                                                      dragged: &DraggedItems,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    this.handle_item_drop(
+                                                                                        dragged.paths.clone(),
+                                                                                        dest_drop.clone(),
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            ))
+                                                                            .on_drop::<ExternalPaths>(cx.listener(
+                                                                                move |this,
+                                                                                      external: &ExternalPaths,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    this.handle_item_drop(
+                                                                                        external.paths().to_vec(),
+                                                                                        dest_ext.clone(),
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            ))
                                                                         })
                                                                         .on_mouse_down(
                                                                             MouseButton::Right,
@@ -2540,6 +3198,7 @@ impl ExplorerShell {
                         let count = rows_for_list.len();
                         let expanded_for_list = expanded_dirs;
                         let selected_for_list = selected_paths;
+                        let item_bounds_for_list = item_bounds;
                         let mut list = uniform_list(
                             ElementId::Name(format!("file-list-{pane_key}").into()),
                             count,
@@ -2634,6 +3293,13 @@ impl ExplorerShell {
                                             }
                                         };
 
+                                        let drag_icon = shell_icon.clone();
+                                        let drag_name =
+                                            entry.display_name(show_extensions).to_string();
+                                        let is_renaming =
+                                            this.inline_rename.as_ref().is_some_and(|r| {
+                                                r.pane_id == pane_id && r.path == entry_path
+                                            });
                                         let icon_el: AnyElement = if let Some(render_img) =
                                             shell_icon
                                         {
@@ -2672,7 +3338,12 @@ impl ExplorerShell {
                                         div().w_full().px(px(ROW_INSET_X)).child(
                                             h_flex()
                                                 .id(row_id)
+                                                .relative()
                                                 .h(px(ROW_HEIGHT))
+                                                .child(record_item_bounds(
+                                                    item_bounds_for_list.clone(),
+                                                    entry_path.clone(),
+                                                ))
                                                 .w_full()
                                                 .px(px(4.0))
                                                 .rounded(px(4.0))
@@ -2689,6 +3360,82 @@ impl ExplorerShell {
                                                     .hover(|style| {
                                                         style.bg(cx.theme().table_hover)
                                                     })
+                                                })
+                                                .when(!is_renaming, |row| {
+                                                    let payload = DraggedItems::from_selection(
+                                                        &selected_for_list,
+                                                        &entry_path,
+                                                        drag_name,
+                                                        is_dir,
+                                                        pane_id,
+                                                        drag_icon,
+                                                    );
+                                                    row.on_drag(payload, |d, offset, _, cx| {
+                                                        cx.new(|_| DragPreview::from_dragged(d, offset))
+                                                    })
+                                                    .external_drag_payload::<DraggedItems>(|d, _, _| {
+                                                        d.to_external_payload()
+                                                    })
+                                                })
+                                                .when(is_dir, |row| {
+                                                    let dest_over = entry_path.clone();
+                                                    let dest_ext_over = entry_path.clone();
+                                                    let dest_drop = entry_path.clone();
+                                                    let dest_ext = entry_path.clone();
+                                                    row.drag_over::<DraggedItems>(
+                                                        move |style, dragged, window, cx| {
+                                                            if can_drop_into_dir(
+                                                                dragged,
+                                                                &dest_over,
+                                                                window.modifiers(),
+                                                            ) {
+                                                                drop_target_style(style, cx)
+                                                            } else {
+                                                                style
+                                                            }
+                                                        },
+                                                    )
+                                                    .drag_over::<ExternalPaths>(
+                                                        move |style, external, window, cx| {
+                                                            if can_drop_paths_into_dir(
+                                                                external.paths(),
+                                                                &dest_ext_over,
+                                                                window.modifiers(),
+                                                            ) {
+                                                                drop_target_style(style, cx)
+                                                            } else {
+                                                                style
+                                                            }
+                                                        },
+                                                    )
+                                                    .on_drop::<DraggedItems>(cx.listener(
+                                                        move |this,
+                                                              dragged: &DraggedItems,
+                                                              window,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            this.handle_item_drop(
+                                                                dragged.paths.clone(),
+                                                                dest_drop.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .on_drop::<ExternalPaths>(cx.listener(
+                                                        move |this,
+                                                              external: &ExternalPaths,
+                                                              window,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            this.handle_item_drop(
+                                                                external.paths().to_vec(),
+                                                                dest_ext.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
                                                 })
                                                 .on_mouse_down(
                                                     MouseButton::Right,
@@ -2917,7 +3664,8 @@ impl ExplorerShell {
                                 )
                             })
                             .into_any_element()
-                    }),
+                    })
+                    .when_some(marquee_overlay, |body, overlay| body.child(overlay)),
             )
             .into_any_element()
     }
