@@ -1,0 +1,131 @@
+# `file-explorer-re` — Progress Summary & Roadmap TODO
+
+This document tracks what is currently implemented across `fe-core`, `fe-win`, `fe-archive`, and `fe-app`, and catalogs what is still missing compared to **Windows File Explorer** and **rustyfiles**.
+
+> **Scope note:** Native Windows Open/Save dialog replacement (`IFileOpenDialog` / `IFileSaveDialog`) and Default File Explorer replacement (`Win+E` / HKCU shell verbs) are intentionally deferred until core file management, navigation, and operations are rock-solid.
+
+---
+
+## 1. What We Have Implemented (Phases 0–2)
+
+### Workspace & Architecture
+- **4-crate Rust 2024 workspace**: `fe-core` (pure state/models), `fe-win` (Windows 11 24H2 Win32/COM plumbing), `fe-archive` (multi-format archive engine), `fe-app` (`gpui-kit` UI).
+- **Multi-window & recursive split workspace**: multiple explorer windows, tabs per pane, recursive horizontal/vertical splits (`Ctrl+\`, `Ctrl+Shift+\`), resizable splitters, window registry (`Bring All to Front`, `Cycle Windows`, `Move Tab to New Window`, `Merge All Windows`).
+- **Dry-Run simulation mode** (`--dry-run` / `FE_DRY_RUN=1` / toggle): exercises file ops, conflicts, rename, and archive ops safely without touching disk.
+
+### Browsing, Views & Visuals
+- **6 view modes**: Details, Tree Details (inline expandable subfolders), Icons, Large Icons, Pictures (aspect-ratio justified photo grid with EXIF/thumbnail aspect tracking), and Columns (Miller columns).
+- **Sorting, grouping & live filtering**: natural Windows NLS collation (`CompareStringOrdinal` / `CompareStringEx`), sort by Name/Modified/Type/Size, Group by Name/Modified/Type/Size with collapsible groups, in-folder filter bar (`*`, `ext:png`, `-ext:lnk`, `re:...`).
+- **Async streaming & icons**: streamed directory enumeration with cancellation, live `notify` directory watching, background `IconPool` for shell icons and thumbnails (with byte-budgeted LRU cache and desktop.ini custom folder icon awareness).
+- **Navigation chrome**: Back/Forward/Up history per tab, clickable breadcrumb bar, Quick Access & This PC drives sidebar (with localized folder names via `desktop.ini` and SMB reachability probing).
+
+### File Operations & Dialogs
+- **Core Win32 file ops (`fe-win::fileops`)**: `IFileOperation`-backed Copy, Move, Recycle, Permanent Delete, Rename (`MoveFileExW` no-replace), New Folder, New Empty File, Create Shortcut (`.lnk` via `IShellLinkW`), Copy as Path, Open in Terminal, Run as Administrator, native Properties sheet, and Open With (`SHAssocEnumHandlers` + `SHOpenWithDialog`).
+- **Isolated OLE STA lanes (`fe-win::sta`)**: separate STA worker threads for shell, drag, preview, clipboard, and self-healing menu sessions.
+- **Win32 clipboard (`fe-win::clipboard`)**: `CF_HDROP`, `Preferred DropEffect`, CIDA (`Shell IDList Array`), DIB/PNG helpers.
+- **Confirmations, conflicts & progress**: WinUI 3–ordered confirmation and conflict dialogs (File: `Replace` / `Keep Both` / `Cancel`; Folder: `Merge` / `Cancel`, plus `Apply to All`), input dialogs, and a separate macOS Finder–inspired stacked **Progress Window** (current file icon / action icon, progress bar, speed, Pause/Resume, Cancel).
+- **Undo / Redo stack**: tracks copy, move, rename, recycle, and creation operations.
+
+### Rename, Menus, Right Panel, Archives & Drag-and-Drop
+- **Rename**: inline rename across all view modes (smart stem selection, `Tab`/`Shift+Tab` to next/prev item, `Up`/`Down` cursor jump, `Enter`/`Esc`, filename validation) + standalone **Batch Rename** window (find/replace, pattern numbering, case, preview & safe swap planning).
+- **Custom menus**: full context menus (empty space, clipboard-aware paste strip, folder, file, exe, archive, mixed) with default-app icons on `Open` and top quick-action icon strip `[Cut | Copy | Rename | Delete]`; complete title-bar menus (`File`, `Edit`, `Go`, `Window`, `Help`).
+- **Right panel**: adaptive `9:16`–`21:9` media thumbnail preview (shell icon for non-media files) + single-line `IPropertyStore` metadata (`Type`, `Size`, media fields, `Modified`, `Created`, `Location`, `Attributes`).
+- **Archives (`fe-archive` + seamless browsing)**: read/extract `.zip`, `.7z`, `.rar` (incl. multi-volume & encrypted), `.tar`/`.gz`/`.zst`/`.xz`/`.bz2`, `.iso`/`.udf`, split volumes; create `.zip`, `.7z`, `.rar` (via WinRAR), `.tar.zst`, `.tar.gz`, `.tar`; seamless in-app archive navigation, member open-via-temp, password prompt, `Extract…` & `Compress to…` submenus.
+- **Drag & Drop + Marquee Selection**:
+  - `fe-win::dnd` OLE drag-out plumbing (`SHDoDragDrop`, `DeferredDrop`, `AttachThreadInput` key-state sync, swapped-button fix, `SysDragImage` cleanup).
+  - In-app & external (`ExternalPaths`) drag-and-drop onto folders, tabs (with 1-second spring-loaded auto-switch), breadcrumbs, sidebar items, and panes; outbound drag to Explorer/Desktop via `ExternalDragPayload::Files`; cursor-anchored preview badge with live `Move`/`Copy` indicator and `Esc` cancel.
+  - Marquee drag-rectangle selection across all view modes (plain = replace, `Shift` = add, `Ctrl` = toggle/remove, `Esc` = cancel).
+
+---
+
+## 2. Core File Management & Operations TODO (Missing vs. File Explorer / `rustyfiles`)
+
+### Priority 1 — Essential Everyday File Manager Gaps
+
+- [ ] **Editable Address Bar (`Ctrl+L` / `Alt+D`)**
+  - Clicking empty space in the breadcrumb strip or pressing `Ctrl+L` / `Alt+D` turns breadcrumbs into a text path bar.
+  - Support path autocomplete, environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, and quick shell commands (`cmd`, `wt`, `powershell`) like File Explorer / `rustyfiles`.
+- [ ] **Recycle Bin Support (`fe-win::recycle`)**
+  - Browse `shell:RecycleBinFolder` (showing original location & date deleted).
+  - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete permanently** from Recycle Bin.
+  - Surface Recycle Bin entry in sidebar / Go menu.
+- [ ] **Recursive Search (Beyond Current-Folder Filter)**
+  - Add recursive subfolder search (name, extension, size, date modified) with async streaming results and "Open file location" on results.
+  - Optional fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
+- [ ] **Settings Persistence & Session Restore**
+  - Persist user preferences (theme, view mode, sort/group defaults, show hidden/dotfiles/extensions, pane/sidebar widths, confirm-delete toggle, plain-drag copy/move policy) to a JSON config file in `%APPDATA%\file-explorer-re\`.
+  - Restore last open windows, tabs, and split layouts on startup.
+  - Populate the currently empty **Settings** sidebar panel (`render_sidebar_settings` in `views.rs`).
+- [ ] **Favorites / Bookmarks (Sidebar & Context Menu)**
+  - Implement persistent Favorites list in the Explorer sidebar (pin/unpin, drag-to-reorder, remove).
+  - Wire the existing disabled `Add to Favorites` placeholder items in `context_menu.rs`.
+- [ ] **Single-Instance & CLI Path Arguments**
+  - Accept folder/file paths and `--select <path>` on the command line.
+  - Forward subsequent launches to an existing instance (new tab or focused window) via named pipe + mutex (`rf-win::single_instance`).
+
+### Priority 2 — File Operations & Archive Hardening
+
+- [ ] **In-Archive Editing & Deferred Drag-Out**
+  - `fe-archive::edit` and `fe-archive::convert` are already ported — wire them into `fe-app`:
+    - Paste or drag-and-drop files into an open editable archive (`.zip`, `.7z`, `.tar*`).
+    - Delete, rename, and create folders inside editable archives.
+    - Dragging items *out* of an open archive using `fe_win::dnd::drag_out_deferred` (extract on demand when dropped).
+    - "Convert archive…" dialog (e.g., `.rar` → `.zip` / `.7z` / `.tar.zst`).
+- [ ] **Clipboard Polish**
+  - **Paste clipboard image / text as file** (e.g. `Ctrl+V` when clipboard has a screenshot or text saves `Clipboard Image.png` / `Clipboard Text.txt` — `fe_win::clipboard::get_content` is already implemented!).
+  - **Cut item visual dimming**: render entries in `self.cut_paths` at reduced opacity (`~0.5`) across all views until pasted or clipboard changes.
+  - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
+- [ ] **File-Op Resilience & Edge Cases**
+  - **"File in use" / Locked-file handling** (`rf-win::holders` / `lockers`): detect which process holds a file lock during delete/move and offer Retry / Skip / Cancel.
+  - **Low disk space check** (`NoRoom` callback already exists in `fe_win::fileops::Tracker` — wire UI dialog before/during large copies).
+  - **Optional fast copy / fast delete engine** (`rf-win::fastcopy` / `fastdelete`) for large multi-file trees with accurate per-byte progress and Pause/Resume.
+  - **Undo/Redo completeness**: verify undo for batch rename, `New Folder from Selection`, and Recycle Bin restore accuracy.
+- [ ] **Native Windows Context Menu ("Show more options")**
+  - Add a "Show more options" (`Shift+F10` / `Shift+Right-Click`) entry that opens the native Win32 `IContextMenu2`/`IContextMenu3` shell menu (for 3rd-party extensions like Git, 7-Zip, antivirus, Dropbox, TortoiseGit) with `uxtheme` dark menu theming (`rf-win::ctxmenu` + `menu_theme`).
+
+### Priority 3 — Navigation, Selection & Drag-and-Drop Polish
+
+- [ ] **Type-Ahead Jump-to-Item**
+  - Typing characters while the file list has focus jumps selection to the first item starting with that prefix (with ~700 ms reset timeout), matching File Explorer.
+- [ ] **Full Keyboard Navigation Across All View Modes**
+  - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Icons, Large Icons, and Pictures views.
+  - `Home`, `End`, `PageUp`, `PageDown`, `Shift+Arrow` range selection, `Ctrl+Arrow` + `Space` non-contiguous focus/toggle selection.
+  - `Left`/`Right` expand/collapse in Tree Details and column traversal in Columns view.
+- [ ] **Drag-and-Drop & Marquee Polish**
+  - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
+  - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~1s opens it or expands it in Tree Details).
+  - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
+  - **Right-click drag**: show a drop menu (`Copy here` / `Move here` / `Create shortcuts here` / `Cancel`).
+- [ ] **Left Sidebar Tree & Special Views**
+  - **This PC overview page**: clicking "This PC" opens a drive-card grid (used/free bars, drive types, quick folders) instead of only individual drive roots.
+  - **Expandable folder tree** in the sidebar under Quick Access / Drives (`rf-core::navtree` + `rf-win::tree_watch`).
+  - **Network / SMB discovery** (`rf-win::network` / `neighbours`) and mapped network drives.
+  - **Safely Eject / Remove** action on removable USB drives (`rf-win::device_eject`) + capacity bar on drive rows.
+
+### Priority 4 — UI Completeness & Customization
+
+- [ ] **Wire Remaining UI Placeholders**
+  - `Customize View…` (currently shows "not implemented yet" notification): column visibility, widths, and ordering in Details/Tree Details, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
+  - `More Pane Actions` (`...` button on tab strip in `views.rs`, currently no-op): Close Pane, Close Other Tabs, Duplicate Tab, View/Sort shortcuts.
+  - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog) and `Help → About` dialog.
+  - `Pin to Start` (or remove if not needed).
+- [ ] **Status Bar Enhancements**
+  - Show total size of selected files, item count vs. filtered count, and free disk space for the current volume.
+  - Optional quick view-mode buttons / icon-size zoom slider.
+- [ ] **Quick Look / Rich Preview (Optional)**
+  - Spacebar Quick Look floating preview (images, videos, text/code, PDF, archives) without cluttering the right panel.
+  - Optional `ITaskbarList3` Windows taskbar progress indicator during long file/archive operations (`rf-win::taskbar_progress`).
+
+### Priority 5 — Power-User Extras from `rustyfiles` (Optional / Post-Core)
+
+- [ ] **File & Folder Tools**: Duplicate file finder (`duplicates`), Disk space treemap analyzer (`diskusage` / `treemap`), Folder/File diff & compare (`panecompare` / `treecompare` / `filediff`), On-demand file hash (`hash`) & folder size (`foldersize`).
+- [ ] **Developer & Cloud Integrations**: Git status indicators (`rf-win::git`), Cloud sync-state badges (`syncroots` / `overlays`), SFTP / FTP remote browsing (`sftp` / `ftp`).
+- [ ] **Productivity**: Expanded Command Palette (`Ctrl+Shift+P` / `Ctrl+K`), File tags / color labels (`tags`), Bulk media/document conversion (`convert_*`), Localization (`locales`).
+
+---
+
+## 3. Deferred Until Core Is Solid (Already Specced)
+
+Tracked in [`docs/porting-win11-hooks.md`](porting-win11-hooks.md):
+- [ ] **Open / Save File Dialog COM Server** (`fe-dialog` cdylib + `dialog_reg.rs` + `--pick <pipe>` mode in `fe-app`).
+- [ ] **Default Windows File Explorer Replacement** (`default_fm.rs`, `default_fm_undo.rs`, `Win+E`, HKCU `Folder\shell` verbs, optional `explorer_catch.rs`).
