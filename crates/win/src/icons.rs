@@ -228,14 +228,41 @@ pub fn is_video_ext(ext: Option<&str>) -> bool {
     )
 }
 
+/// Whether `ext` is an audio format that can carry embedded album art thumbnails.
+pub fn is_audio_ext(ext: Option<&str>) -> bool {
+    matches!(
+        ext,
+        Some(
+            "mp3"
+                | "m4a"
+                | "flac"
+                | "ogg"
+                | "oga"
+                | "opus"
+                | "wav"
+                | "wma"
+                | "aac"
+                | "aif"
+                | "aiff"
+                | "alac"
+                | "wv"
+                | "ape"
+                | "mka"
+                | "dsf"
+                | "dff"
+        )
+    )
+}
+
 /// Whether `ext` is displayed as a full-bleed tile in Pictures view (images and videos).
 pub fn is_picture_media(ext: Option<&str>) -> bool {
     is_image_ext(ext) || is_video_ext(ext)
 }
 
-/// Whether `ext` typically provides a rich Windows shell thumbnail (photos, videos, PDFs, etc.).
+/// Whether `ext` typically provides a rich Windows shell thumbnail (photos, videos, audio album art, PDFs, etc.).
 pub fn supports_thumbnail(ext: Option<&str>) -> bool {
     is_picture_media(ext)
+        || is_audio_ext(ext)
         || matches!(
             ext,
             Some("pdf" | "docx" | "xlsx" | "pptx" | "ttf" | "otf")

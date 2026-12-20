@@ -7,66 +7,82 @@ use std::path::Path;
 
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{
-    PKEY_Audio_ChannelCount, PKEY_Audio_EncodingBitrate, PKEY_Audio_SampleRate, PKEY_Author,
-    PKEY_Comment, PKEY_Document_PageCount, PKEY_Image_BitDepth, PKEY_Image_Dimensions,
-    PKEY_Keywords, PKEY_Media_Duration, PKEY_Media_Year, PKEY_Music_AlbumTitle, PKEY_Music_Artist,
-    PKEY_Photo_CameraModel, PKEY_Photo_DateTaken, PKEY_Subject, PKEY_Title,
-    PKEY_Video_EncodingBitrate, PKEY_Video_FrameHeight, PKEY_Video_FrameRate,
-    PKEY_Video_FrameWidth, PKEY_Video_TotalBitrate,
+    PKEY_Author, PKEY_Comment, PKEY_DateCreated, PKEY_DateModified, PKEY_ItemFolderPathDisplay,
+    PKEY_ItemNameDisplay, PKEY_ItemPathDisplay, PKEY_ItemType, PKEY_ItemTypeText, PKEY_Keywords,
+    PKEY_PropList_PreviewDetails, PKEY_Rating, PKEY_Size, PKEY_Subject, PKEY_Title,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{
     InitPropVariantFromStringAsVector, PROPVARIANT,
 };
+use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
 use windows::Win32::UI::Shell::PropertiesSystem::{
-    GPS_BESTEFFORT, GPS_OPENSLOWITEM, GPS_READWRITE, IPropertyStore, IPropertyStoreCapabilities,
-    PDFF_DEFAULT, PSCoerceToCanonicalValue, PSFormatForDisplayAlloc,
-    SHGetPropertyStoreFromParsingName,
+    GPS_BESTEFFORT, GPS_OPENSLOWITEM, GPS_READWRITE, IPropertyDescription,
+    IPropertyDescriptionList, IPropertyStore, IPropertyStoreCapabilities, PDFF_DEFAULT,
+    PSCoerceToCanonicalValue, PSFormatForDisplayAlloc, SHGetPropertyStoreFromParsingName,
 };
 use windows::core::{Interface, PCWSTR};
 
 use crate::shell::ensure_com;
 use crate::wide::{shell_name, wide};
 
-fn wanted() -> Vec<(&'static str, PROPERTYKEY)> {
-    vec![
-        ("Duration", PKEY_Media_Duration),
-        ("Resolution", PKEY_Video_FrameWidth), // merged with height below
-        ("Frame rate", PKEY_Video_FrameRate),
-        ("Video bitrate", PKEY_Video_EncodingBitrate),
-        ("Total bitrate", PKEY_Video_TotalBitrate),
-        ("Audio bitrate", PKEY_Audio_EncodingBitrate),
-        ("Sample rate", PKEY_Audio_SampleRate),
-        ("Channels", PKEY_Audio_ChannelCount),
-        ("Dimensions", PKEY_Image_Dimensions),
-        ("Bit depth", PKEY_Image_BitDepth),
-        ("Camera", PKEY_Photo_CameraModel),
-        ("Date taken", PKEY_Photo_DateTaken),
-        ("Artist", PKEY_Music_Artist),
-        ("Album", PKEY_Music_AlbumTitle),
-        ("Year", PKEY_Media_Year),
-        ("Title", PKEY_Title),
-        ("Pages", PKEY_Document_PageCount),
-        ("Author", PKEY_Author),
-        ("Comments", PKEY_Comment),
-    ]
+/// Strip invisible Unicode bidi marks that Windows `FormatForDisplay` embeds around dates/dimensions.
+fn clean_prop_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Properties already rendered in the fixed top section (Type, Size, File location, Date modified)
+/// or omitted by Windows 11 File Explorer's Details pane.
+fn is_excluded_preview_key(key: &PROPERTYKEY) -> bool {
+    *key == PKEY_ItemType
+        || *key == PKEY_ItemTypeText
+        || *key == PKEY_Size
+        || *key == PKEY_ItemFolderPathDisplay
+        || *key == PKEY_ItemPathDisplay
+        || *key == PKEY_ItemNameDisplay
+        || *key == PKEY_DateModified
+        || *key == PKEY_DateCreated
 }
 
 fn display(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let pv = store.GetValue(key).ok()?;
+        if pv.is_empty() {
+            return None;
+        }
         let s = PSFormatForDisplayAlloc(key, &pv, PDFF_DEFAULT).ok()?;
         let out = s.to_string().ok();
         CoTaskMemFree(Some(s.0 as *const _));
-        out.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        out.map(|v| clean_prop_text(&v)).filter(|v| !v.is_empty())
     }
 }
 
-/// Read non-empty formatted Windows property-store metadata for `path`.
+/// Read non-empty formatted Windows property-store metadata for `path` using the exact
+/// `System.PropList.PreviewDetails` property list and ordering that Windows File Explorer uses
+/// in its Details pane (including third-party shell property handlers like Icaros).
 /// Uses `GPS_BESTEFFORT | GPS_OPENSLOWITEM` so OneDrive cloud placeholders are not hydrated.
-pub fn media_props(path: &Path) -> Vec<(&'static str, String)> {
+pub fn media_props(path: &Path) -> Vec<(String, String)> {
     ensure_com();
     let w = shell_name(path);
+    let item: IShellItem2 =
+        match unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) } {
+            Ok(i) => i,
+            Err(_) => return Vec::new(),
+        };
+    let list: IPropertyDescriptionList =
+        match unsafe { item.GetPropertyDescriptionList(&PKEY_PropList_PreviewDetails) } {
+            Ok(l) => l,
+            Err(_) => return Vec::new(),
+        };
     let store: IPropertyStore = match unsafe {
         SHGetPropertyStoreFromParsingName(
             PCWSTR(w.as_ptr()),
@@ -78,20 +94,53 @@ pub fn media_props(path: &Path) -> Vec<(&'static str, String)> {
         Err(_) => return Vec::new(),
     };
 
+    let count = unsafe { list.GetCount() }.unwrap_or(0);
     let mut out = Vec::new();
-    for (label, key) in wanted() {
-        if key == PKEY_Video_FrameWidth {
-            if let (Some(wd), Some(h)) = (
-                display(&store, &PKEY_Video_FrameWidth),
-                display(&store, &PKEY_Video_FrameHeight),
-            ) {
-                out.push((label, format!("{wd} × {h}")));
-            }
+    let mut seen: Vec<PROPERTYKEY> = Vec::new();
+
+    for i in 0..count {
+        let desc: IPropertyDescription = match unsafe { list.GetAt(i) } {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let mut key = PROPERTYKEY::default();
+        if unsafe { desc.GetPropertyKey(&mut key) }.is_err() {
             continue;
         }
-        if let Some(v) = display(&store, &key) {
-            out.push((label, v));
+        if is_excluded_preview_key(&key) || seen.contains(&key) {
+            continue;
         }
+        let pv = match unsafe { store.GetValue(&key) } {
+            Ok(v) if !v.is_empty() => v,
+            _ => continue,
+        };
+        let formatted = unsafe {
+            let Ok(s) = desc.FormatForDisplay(&pv, PDFF_DEFAULT) else {
+                continue;
+            };
+            let text = s.to_string().ok();
+            CoTaskMemFree(Some(s.0 as *const _));
+            text.map(|v| clean_prop_text(&v))
+        };
+        let Some(value) = formatted.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if key == PKEY_Rating && value.eq_ignore_ascii_case("Unrated") {
+            continue;
+        }
+        let label = unsafe {
+            let Ok(s) = desc.GetDisplayName() else {
+                continue;
+            };
+            let text = s.to_string().ok();
+            CoTaskMemFree(Some(s.0 as *const _));
+            text.map(|v| clean_prop_text(&v))
+        };
+        let Some(label) = label.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        seen.push(key);
+        out.push((label, value));
     }
     out
 }
@@ -191,5 +240,27 @@ mod tests {
         std::fs::write(&txt, b"hello").unwrap();
         assert_eq!(editable(&txt), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_details_reads_image_dimensions_without_excluded_keys() {
+        let img = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("left-panel-images.png")
+            .canonicalize()
+            .unwrap();
+        let props = media_props(&img);
+        assert!(
+            props.iter().any(|(k, v)| k == "Dimensions" && v.contains('x')),
+            "expected Dimensions in preview details, got: {props:?}"
+        );
+        for excluded in ["Size", "Date modified", "Date created", "Type", "File location"] {
+            assert!(
+                !props.iter().any(|(k, _)| k == excluded),
+                "did not expect {excluded} in media_props, got: {props:?}"
+            );
+        }
     }
 }

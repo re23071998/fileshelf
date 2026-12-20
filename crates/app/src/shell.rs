@@ -417,7 +417,7 @@ impl ExplorerShell {
             col_scroll_handles: HashMap::new(),
             miller_scroll_handles,
             pane_widths,
-            preview_width: Rc::new(Cell::new(258.0)),
+            preview_width: Rc::new(Cell::new(274.0)),
             show_hidden: false,
             show_dotfiles: false,
             show_file_extensions: true,
@@ -1253,8 +1253,9 @@ impl ExplorerShell {
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
-        let is_media =
-            fe_win::is_image_ext(entry.extension()) || fe_win::is_video_ext(entry.extension());
+        let is_media = fe_win::is_image_ext(entry.extension())
+            || fe_win::is_video_ext(entry.extension())
+            || fe_win::is_audio_ext(entry.extension());
         let thumb_req = if is_media { 384 } else { 256 };
         let (preview_key, preview_kind) = image_cache_key(&entry, thumb_req, is_media);
         if self.icon_cache.contains_key(&preview_key) {

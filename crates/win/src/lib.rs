@@ -19,8 +19,8 @@ pub mod wide;
 pub use drives::{drive_mask, visible_drives as list_drives};
 pub use fileops::{ByteProgress, Held, HeldSkipped, InUse, IntoOwnFolder, NoRoom, Tracker, Transfer};
 pub use icons::{
-    BgraImage, IconPool, IconResult, ImageKind, has_unique_icon, is_image_ext, is_picture_media,
-    is_video_ext, supports_thumbnail,
+    BgraImage, IconPool, IconResult, ImageKind, has_unique_icon, is_audio_ext, is_image_ext,
+    is_picture_media, is_video_ext, supports_thumbnail,
 };
 pub use known::{
     add_to_favorites, fallback_quick_access_items, list_virtual_location, pin_to_quick_access,
