@@ -30,7 +30,8 @@ use gpui_kit::*;
 
 use crate::actions::{
     BringAllToFront, ClearSelection, CloseTab, CopyAsPath, CopySelection, CreateShortcut,
-    CustomizeView, CutSelection, CycleWindows, DeleteSelection, FocusSearch, GoBack, GoForward,
+    CustomizeView, CutSelection, CycleWindows, DeleteSelection, FocusAddressBar, FocusSearch,
+    GoBack, GoForward,
     GoUp, GroupByCreated, GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType,
     InvertSelection, MergeAllWindows, MoveTabToNewWindow, NewEmptyFile, NewFolder,
     NewFolderFromSelection, NewTab, NewWindow, NextTab, OpenCommandPalette, OpenInTerminal,
@@ -155,6 +156,7 @@ pub struct ExplorerShell {
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
     pub(crate) inline_rename: Option<crate::rename::InlineRename>,
+    pub(crate) address_bar: Option<crate::address_bar::AddressBarState>,
     pub(crate) drag_tab_hover: Option<(PaneId, usize, Task<()>)>,
     pub(crate) marquee: Option<crate::dnd::MarqueeState>,
     pub(crate) pane_body_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
@@ -328,6 +330,7 @@ impl ExplorerShell {
                     WakeEvent::DirChanged(pane_id) => {
                         if shell.workspace.pane(pane_id).is_some() {
                             shell.reload_pane(pane_id, cx);
+                            shell.refresh_open_subdirs(pane_id, cx);
                         }
                     }
                 });
@@ -429,6 +432,7 @@ impl ExplorerShell {
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
             inline_rename: None,
+            address_bar: None,
             drag_tab_hover: None,
             marquee: None,
             pane_body_bounds: HashMap::new(),
@@ -765,11 +769,46 @@ impl ExplorerShell {
     }
 
     pub(crate) fn reload_all_panes(&mut self, cx: &mut Context<Self>) {
-        self.subdir_cache.clear();
-        self.subdir_loading.clear();
-        self._subdir_tasks.clear();
+        let mut active_subdirs: HashSet<PathBuf> = HashSet::new();
+        for pane_id in self.workspace.pane_ids() {
+            if let Some(pane) = self.workspace.pane(pane_id) {
+                let tab = pane.active_tab();
+                active_subdirs.extend(tab.expanded_dirs().iter().cloned());
+                active_subdirs.extend(tab.column_chain().iter().cloned());
+            }
+        }
+        self.subdir_cache.retain(|p, _| active_subdirs.contains(p));
+        self.subdir_loading.retain(|p| active_subdirs.contains(p));
+        self._subdir_tasks.retain(|p, _| active_subdirs.contains(p));
+
         for pane_id in self.workspace.pane_ids() {
             self.reload_pane_and_watch(pane_id, cx);
+            self.refresh_open_subdirs(pane_id, cx);
+        }
+    }
+
+    pub(crate) fn refresh_open_subdirs(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        let dirs: Vec<PathBuf> = self
+            .workspace
+            .pane(pane_id)
+            .map(|pane| {
+                let tab = pane.active_tab();
+                let mut seen: HashSet<PathBuf> = HashSet::new();
+                let mut out = Vec::new();
+                for p in tab
+                    .expanded_dirs()
+                    .iter()
+                    .chain(tab.column_chain().iter())
+                {
+                    if seen.insert(p.clone()) {
+                        out.push(p.clone());
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+        for dir in dirs {
+            self.load_subdir(pane_id, dir, true, cx);
         }
     }
 
@@ -779,7 +818,17 @@ impl ExplorerShell {
         dir: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        if self.subdir_cache.contains_key(&dir) || self.subdir_loading.contains(&dir) {
+        self.load_subdir(pane_id, dir, false, cx);
+    }
+
+    fn load_subdir(
+        &mut self,
+        pane_id: PaneId,
+        dir: PathBuf,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !force && (self.subdir_cache.contains_key(&dir) || self.subdir_loading.contains(&dir)) {
             return;
         }
         let Some(pane) = self.workspace.pane(pane_id) else {
@@ -791,7 +840,9 @@ impl ExplorerShell {
         let show_dotfiles = self.show_dotfiles;
 
         self.subdir_loading.insert(dir.clone());
-        cx.notify();
+        if !force {
+            cx.notify();
+        }
 
         let dir_for_task = dir.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -823,7 +874,18 @@ impl ExplorerShell {
                         shell.subdir_cache.insert(dir_for_task, entries);
                     }
                     Err(_) => {
-                        shell.subdir_cache.insert(dir_for_task, Vec::new());
+                        if !dir_for_task.exists()
+                            && crate::archive_view::split(&dir_for_task).is_none()
+                        {
+                            shell.subdir_cache.remove(&dir_for_task);
+                            for pid in shell.workspace.pane_ids() {
+                                if let Some(pane) = shell.workspace.pane_mut(pid) {
+                                    pane.active_tab_mut().prune_subdir(&dir_for_task);
+                                }
+                            }
+                        } else {
+                            shell.subdir_cache.entry(dir_for_task).or_default();
+                        }
                     }
                 }
                 cx.notify();
@@ -1400,10 +1462,20 @@ impl ExplorerShell {
             return (0, 0);
         }
         let mut total_bytes = 0u64;
+        let mut seen: HashSet<&Path> = HashSet::new();
         if let Some(listing) = self.listings.get(&pane_id) {
             for entry in &listing.entries {
-                if selected.contains(entry.path()) {
+                if selected.contains(entry.path()) && seen.insert(entry.path()) {
                     total_bytes += entry.size_bytes_value().unwrap_or(0);
+                }
+            }
+        }
+        if seen.len() < count {
+            for entries in self.subdir_cache.values() {
+                for entry in entries {
+                    if selected.contains(entry.path()) && seen.insert(entry.path()) {
+                        total_bytes += entry.size_bytes_value().unwrap_or(0);
+                    }
                 }
             }
         }
@@ -2256,6 +2328,10 @@ impl Render for ExplorerShell {
                 this.refresh_favorites(cx);
                 this.refresh_home_widgets(cx);
                 this.reload_all_panes(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
+                let pane_id = this.workspace.active_pane_id();
+                this.open_address_bar(pane_id, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.activate_search(window, cx);

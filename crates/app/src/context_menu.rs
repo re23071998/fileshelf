@@ -938,6 +938,151 @@ impl ExplorerShell {
         });
     }
 
+    /// Context menu for a folder/location segment in the path breadcrumb bar.
+    pub(crate) fn open_breadcrumb_context_menu(
+        &mut self,
+        pane_id: PaneId,
+        path: PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        let dry_run = self.dry_run;
+        let is_in_archive = crate::archive_view::split(&path).is_some();
+        let is_pinned = !is_in_archive && self.is_pinned_to_quick_access(&path);
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |mut menu, _, _| {
+            let s_tab = shell.clone();
+            let s_right = shell.clone();
+            let s_below = shell.clone();
+            let s_qa = shell.clone();
+            let s_term = shell.clone();
+            let p_tab = path.clone();
+            let p_win = path.clone();
+            let p_right = path.clone();
+            let p_below = path.clone();
+            let p_copy = path.clone();
+            let p_term = path.clone();
+            let p_qa = path.clone();
+            let p_props = path.clone();
+
+            menu = menu
+                .action_context(focus.clone())
+                .min_w(px(200.0))
+                .item(
+                    PopupMenuItem::new("Open in new tab")
+                        .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_tab.clone();
+                            let _ = s_tab.update(cx, |s, cx| {
+                                s.workspace.open_new_tab(pane_id, p);
+                                s.reload_pane_and_watch(pane_id, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in new window")
+                        .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            open_explorer_window(Some(p_win.clone()), dry_run, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open to the Right")
+                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_right.clone();
+                            let _ = s_right.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Horizontal,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open Below")
+                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_below.clone();
+                            let _ = s_below.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Vertical,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Copy as path")
+                        .icon(Icon::new(AssetIcon::Copy).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let quoted = format!("\"{}\"", p_copy.to_string_lossy());
+                            cx.write_to_clipboard(ClipboardItem::new_string(quoted));
+                        }),
+                );
+
+            if !is_in_archive {
+                menu = menu.item(
+                    PopupMenuItem::new("Open in Terminal")
+                        .icon(Icon::new(AssetIcon::SquareTerminal).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_term.clone();
+                            if let Err(err) = fe_win::open_in_terminal(&p) {
+                                let _ = s_term.update(cx, |s, cx| {
+                                    s.note_dry_run(format!("Open in Terminal failed: {err}"), cx);
+                                });
+                            }
+                        }),
+                );
+
+                menu = if is_pinned {
+                    menu.item(
+                        PopupMenuItem::new("Remove from Quick Access")
+                            .icon(Icon::new(AssetIcon::PinOff).size(px(14.0)))
+                            .on_click(move |_, _, cx| {
+                                let p = p_qa.clone();
+                                let _ = s_qa.update(cx, |s, cx| {
+                                    s.remove_from_quick_access(&p, cx);
+                                });
+                            }),
+                    )
+                } else {
+                    menu.item(
+                        PopupMenuItem::new("Pin to Quick Access")
+                            .icon(Icon::new(AssetIcon::Pin).size(px(14.0)))
+                            .on_click(move |_, _, cx| {
+                                let p = p_qa.clone();
+                                let _ = s_qa.update(cx, |s, cx| {
+                                    s.pin_to_quick_access(vec![p], cx);
+                                });
+                            }),
+                    )
+                };
+
+                menu = menu.separator().item(
+                    PopupMenuItem::new("Properties")
+                        .icon(Icon::new(AssetIcon::Info).size(px(14.0)))
+                        .on_click(move |_, _, _| {
+                            fe_win::properties(&p_props);
+                        }),
+                );
+            }
+
+            menu
+        });
+    }
+
     pub(crate) fn open_sidebar_home_context_menu(
         &mut self,
         position: Point<Pixels>,
@@ -1174,11 +1319,7 @@ impl ExplorerShell {
         };
         let undo_label = self.undo_stack.peek_undo().map(|op| op.label());
         let view_state = self.menu_view_state();
-        let pane_dir = self
-            .workspace
-            .pane(pane_id)
-            .map(|p| p.active_tab().path().to_path_buf())
-            .unwrap_or_else(|| self.active_dir());
+        let pane_dir = self.pane_active_dir(pane_id);
         let dir_props = pane_dir.clone();
         let dir_term = pane_dir;
         let focus = self.focus_handle.clone();

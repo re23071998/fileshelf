@@ -1675,7 +1675,11 @@ impl ExplorerShell {
         let is_split = self.workspace.is_split();
         let tab_bar_visible = self.workspace.tab_bar_visible();
         let is_virtual = VirtualLocation::from_path(&current_path).is_some();
-        let path_bar_visible = self.workspace.path_bar_visible() && !is_virtual;
+        let editing_address = self
+            .address_bar
+            .as_ref()
+            .is_some_and(|b| b.pane_id == pane_id);
+        let path_bar_visible = (self.workspace.path_bar_visible() && !is_virtual) || editing_address;
         let show_extensions = self.show_file_extensions;
         let can_close_tab = tab_count > 1 || is_split;
 
@@ -1988,8 +1992,11 @@ impl ExplorerShell {
                     ),
             )
             })
-            // 2. Breadcrumb Strip (22px height, matching rscode BREADCRUMBS_HEIGHT)
+            // 2. Breadcrumb Strip / Editable Address Bar (22px height, matching rscode BREADCRUMBS_HEIGHT)
             .when(path_bar_visible, |this| {
+                if let Some(address_el) = self.render_address_bar_input(pane_id, cx) {
+                    return this.child(address_el);
+                }
                 this.child(
                 h_flex()
                     .h(px(BREADCRUMBS_HEIGHT))
@@ -2001,8 +2008,16 @@ impl ExplorerShell {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_address_bar(pane_id, window, cx);
+                        }),
+                    )
                     .children(breadcrumbs.into_iter().enumerate().flat_map(|(ix, seg)| {
                         let seg_path = seg.path().to_path_buf();
+                        let seg_path_ctx = seg_path.clone();
                         let label = seg.label().to_string();
                         let mut parts: Vec<AnyElement> = Vec::new();
                         if ix > 0 {
@@ -2076,6 +2091,22 @@ impl ExplorerShell {
                                         );
                                     })
                                 })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_breadcrumb_context_menu(
+                                            pane_id,
+                                            seg_path_ctx.clone(),
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.navigate_pane(pane_id, seg_path.clone(), window, cx);
                                 }))
@@ -3538,8 +3569,8 @@ impl ExplorerShell {
                         // Columns start at the current folder (no ancestor columns);
                         // clicking a subfolder opens it as the next column on the right.
                         // Selecting a file highlights it without opening a preview column.
-                        let mut columns: Vec<(usize, Vec<DisplayRow>, bool)> = Vec::new();
-                        columns.push((0, display_rows, false));
+                        let mut columns: Vec<(usize, std::path::PathBuf, Vec<DisplayRow>, bool)> = Vec::new();
+                        columns.push((0, current_path.clone(), display_rows, false));
                         for (idx, sub_dir) in column_chain.iter().enumerate() {
                             let is_loading = self.subdir_loading.contains(sub_dir);
                             let sub_entries = self
@@ -3554,7 +3585,7 @@ impl ExplorerShell {
                                 now_ms,
                                 &collapsed_groups,
                             );
-                            columns.push((idx + 1, sub_rows, is_loading));
+                            columns.push((idx + 1, sub_dir.clone(), sub_rows, is_loading));
                         }
 
                         let mut miller_strip = h_flex()
@@ -3567,7 +3598,7 @@ impl ExplorerShell {
                             miller_strip = miller_strip.track_scroll(handle);
                         }
 
-                        for (col_ix, col_rows, col_loading) in columns {
+                        for (col_ix, col_dir, col_rows, col_loading) in columns {
                             let active_sub = column_chain.get(col_ix).cloned();
                             let col_handle = self
                                 .col_scroll_handles
@@ -3579,6 +3610,10 @@ impl ExplorerShell {
                             let item_bounds_for_col = item_bounds.clone();
 
                             let show_col_vscroll = !col_loading && !col_rows.is_empty();
+                            let col_drop_over = col_dir.clone();
+                            let col_ext_over = col_dir.clone();
+                            let col_drop = col_dir.clone();
+                            let col_ext_drop = col_dir.clone();
 
                             let col_el = div()
                                 .id(ElementId::Name(
@@ -3588,6 +3623,76 @@ impl ExplorerShell {
                                 .border_r_1()
                                 .border_color(cx.theme().border)
                                 .py(px(4.0))
+                                .drag_over::<DraggedItems>(move |style, dragged, window, cx| {
+                                    if can_drop_into_dir(dragged, &col_drop_over, window.modifiers()) {
+                                        drop_target_style(style, cx)
+                                    } else {
+                                        style
+                                    }
+                                })
+                                .drag_over::<ExternalPaths>(move |style, external, window, cx| {
+                                    if can_drop_paths_into_dir(
+                                        external.paths(),
+                                        &col_ext_over,
+                                        window.modifiers(),
+                                    ) {
+                                        drop_target_style(style, cx)
+                                    } else {
+                                        style
+                                    }
+                                })
+                                .on_drop::<DraggedItems>(cx.listener(
+                                    move |this, dragged: &DraggedItems, window, cx| {
+                                        cx.stop_propagation();
+                                        this.handle_item_drop(
+                                            dragged.paths.clone(),
+                                            col_drop.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .on_drop::<ExternalPaths>(cx.listener(
+                                    move |this, external: &ExternalPaths, window, cx| {
+                                        cx.stop_propagation();
+                                        this.handle_item_drop(
+                                            external.paths().to_vec(),
+                                            col_ext_drop.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.workspace.set_active_pane(pane_id);
+                                        if let Some(pane) = this.workspace.pane_mut(pane_id) {
+                                            let tab = pane.active_tab_mut();
+                                            tab.set_column_selection(col_ix, None);
+                                            tab.clear_selection();
+                                        }
+                                        this.schedule_preview_upgrade(cx);
+                                        this.open_background_context_menu(
+                                            pane_id,
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.workspace.set_active_pane(pane_id);
+                                    if let Some(pane) = this.workspace.pane_mut(pane_id) {
+                                        let tab = pane.active_tab_mut();
+                                        tab.set_column_selection(col_ix, None);
+                                        tab.clear_selection();
+                                    }
+                                    window.focus(&this.focus_handle, cx);
+                                    this.schedule_preview_upgrade(cx);
+                                    cx.notify();
+                                }))
                                 .child(if col_loading && col_rows.is_empty() {
                                     div()
                                         .p(px(12.0))
@@ -3864,6 +3969,7 @@ impl ExplorerShell {
                                                                                   event: &ClickEvent,
                                                                                   window,
                                                                                   cx| {
+                                                                                cx.stop_propagation();
                                                                                 if event.click_count() >= 2
                                                                                 {
                                                                                     this.open_item(

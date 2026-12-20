@@ -54,8 +54,21 @@ impl ExplorerShell {
         tab.selected_paths().iter().cloned().collect()
     }
 
-    pub(crate) fn active_dir(&self) -> PathBuf {
+    pub(crate) fn pane_active_dir(&self, pane_id: fe_core::PaneId) -> PathBuf {
+        if let Some(pane) = self.workspace.pane(pane_id) {
+            let tab = pane.active_tab();
+            if tab.view_mode() == fe_core::ViewMode::Columns {
+                if let Some(last) = tab.column_chain().last() {
+                    return last.clone();
+                }
+            }
+            return tab.path().to_path_buf();
+        }
         self.workspace.active_pane().active_tab().path().to_path_buf()
+    }
+
+    pub(crate) fn active_dir(&self) -> PathBuf {
+        self.pane_active_dir(self.workspace.active_pane_id())
     }
 
     pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {

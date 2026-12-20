@@ -47,9 +47,12 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 ### Priority 1 — Essential Everyday File Manager Gaps
 
-- [ ] **Editable Address Bar (`Ctrl+L` / `Alt+D`)**
+- [x] **Editable Address Bar (`Ctrl+L` / `Alt+D`)**
   - Clicking empty space in the breadcrumb strip or pressing `Ctrl+L` / `Alt+D` turns breadcrumbs into a text path bar.
-  - Support path autocomplete, environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, and quick shell commands (`cmd`, `wt`, `powershell`) like File Explorer / `rustyfiles`.
+  - Supports path autocomplete (`Tab` / `Up` / `Down` / click), environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, archives, virtual locations, and quick shell commands (`cmd`, `wt`, `powershell`, `explorer`), plus per-breadcrumb context menus (`Open in new tab`, `Open in new window`, `Open to the Right`, `Open Below`, `Copy as path`, `Open in Terminal`, `Pin/Remove Quick Access`, `Properties`).
+- [x] **Column View & Tree View Polish**
+  - Column view file operations (`Paste`, `New Folder`, `New File`, `Open in Terminal`, `Properties`), empty-space context menus, and drag-and-drop now target the active column's directory instead of the root parent folder.
+  - Reloading panes after file operations, DnD, or watcher events refreshes expanded Tree Details folders and open Column view subdirs in-place without collapsing them or flashing empty, and prunes deleted folders cleanly.
 - [ ] **Recycle Bin Support (`fe-win::recycle`)**
   - Browse `shell:RecycleBinFolder` (showing original location & date deleted).
   - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete permanently** from Recycle Bin.

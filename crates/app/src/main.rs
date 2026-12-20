@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 mod actions;
+mod address_bar;
 mod archive_ops;
 mod archive_view;
 mod batch_rename_window;

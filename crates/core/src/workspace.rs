@@ -416,6 +416,13 @@ impl PaneTab {
         }
     }
 
+    pub fn prune_subdir(&mut self, dir: &Path) {
+        self.expanded_dirs.remove(dir);
+        if let Some(ix) = self.column_chain.iter().position(|p| p == dir) {
+            self.column_chain.truncate(ix);
+        }
+    }
+
     pub fn set_sort_field(&mut self, field: SortField) {
         self.sort_field = field;
     }
