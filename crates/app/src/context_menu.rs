@@ -879,6 +879,9 @@ impl ExplorerShell {
 
         let single = items.len() == 1;
         let first = items[0].clone();
+        let in_archive = items
+            .iter()
+            .any(|p| crate::archive_view::split_inside(p).is_some());
         let is_lnk = single && fe_win::is_shortcut(&first);
         let open_icon = if kind == MenuKind::Folders {
             None
@@ -1059,21 +1062,23 @@ impl ExplorerShell {
                             .separator();
                     }
 
-                    menu = menu
-                        .item(item_with_icon(
-                            "Pin to Quick access",
-                            AssetIcon::Pin,
-                            None,
-                            true,
-                        ))
-                        .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
-                        .item(item_with_icon(
-                            "Add to Favorites",
-                            AssetIcon::Star,
-                            None,
-                            true,
-                        ))
-                        .separator();
+                    menu = menu.item(item_with_icon(
+                        "Pin to Quick access",
+                        AssetIcon::Pin,
+                        None,
+                        true,
+                    ));
+                    if !in_archive {
+                        menu = menu
+                            .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
+                            .item(item_with_icon(
+                                "Add to Favorites",
+                                AssetIcon::Star,
+                                None,
+                                true,
+                            ));
+                    }
+                    menu = menu.separator();
 
                     if !single {
                         menu = menu.item(item_with_icon(
@@ -1084,19 +1089,21 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
-                        .item(item_with_icon(
-                            "Create shortcut",
-                            AssetIcon::Link2,
-                            Some(Box::new(CreateShortcut)),
-                            false,
-                        ))
-                        .item(item_with_icon(
-                            "Copy as path",
-                            AssetIcon::Copy,
-                            Some(Box::new(CopyAsPath)),
-                            false,
-                        ));
+                    if !in_archive {
+                        menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
+                            .item(item_with_icon(
+                                "Create shortcut",
+                                AssetIcon::Link2,
+                                Some(Box::new(CreateShortcut)),
+                                false,
+                            ));
+                    }
+                    menu = menu.item(item_with_icon(
+                        "Copy as path",
+                        AssetIcon::Copy,
+                        Some(Box::new(CopyAsPath)),
+                        false,
+                    ));
 
                     if is_lnk {
                         let s_loc = shell.clone();
@@ -1202,14 +1209,16 @@ impl ExplorerShell {
                             .separator();
                     }
 
-                    menu = menu
-                        .item(item_with_icon(
-                            "Add to Favorites",
-                            AssetIcon::Star,
-                            None,
-                            true,
-                        ))
-                        .separator();
+                    if !in_archive {
+                        menu = menu
+                            .item(item_with_icon(
+                                "Add to Favorites",
+                                AssetIcon::Star,
+                                None,
+                                true,
+                            ))
+                            .separator();
+                    }
 
                     if !single {
                         menu = menu.item(item_with_icon(
@@ -1220,19 +1229,21 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
-                        .item(item_with_icon(
-                            "Create shortcut",
-                            AssetIcon::Link2,
-                            Some(Box::new(CreateShortcut)),
-                            false,
-                        ))
-                        .item(item_with_icon(
-                            "Copy as path",
-                            AssetIcon::Copy,
-                            Some(Box::new(CopyAsPath)),
-                            false,
-                        ));
+                    if !in_archive {
+                        menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
+                            .item(item_with_icon(
+                                "Create shortcut",
+                                AssetIcon::Link2,
+                                Some(Box::new(CreateShortcut)),
+                                false,
+                            ));
+                    }
+                    menu = menu.item(item_with_icon(
+                        "Copy as path",
+                        AssetIcon::Copy,
+                        Some(Box::new(CopyAsPath)),
+                        false,
+                    ));
 
                     if is_lnk {
                         let s_loc = shell.clone();
@@ -1261,38 +1272,40 @@ impl ExplorerShell {
                 }
 
                 MenuKind::Exe => {
-                    let s_open = shell.clone();
-                    menu = menu.item(open_with_image_item(
-                        "Open",
-                        open_icon,
-                        AssetIcon::AppWindow,
-                        Some(Box::new(OpenSelected)),
-                        move |_, window, cx| {
-                            let _ = s_open.update(cx, |s, cx| s.open_selected(window, cx));
-                        },
-                    ));
+                    if !in_archive {
+                        let s_open = shell.clone();
+                        menu = menu.item(open_with_image_item(
+                            "Open",
+                            open_icon,
+                            AssetIcon::AppWindow,
+                            Some(Box::new(OpenSelected)),
+                            move |_, window, cx| {
+                                let _ = s_open.update(cx, |s, cx| s.open_selected(window, cx));
+                            },
+                        ));
 
-                    if single {
-                        let exe_path = first.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Run as administrator")
-                                .icon(Icon::new(AssetIcon::Shield).size(px(14.0)))
-                                .on_click(move |_, _, _| {
-                                    fe_win::run_as_admin(&exe_path);
-                                }),
-                        );
+                        if single {
+                            let exe_path = first.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Run as administrator")
+                                    .icon(Icon::new(AssetIcon::Shield).size(px(14.0)))
+                                    .on_click(move |_, _, _| {
+                                        fe_win::run_as_admin(&exe_path);
+                                    }),
+                            );
+                        }
+
+                        menu = menu
+                            .separator()
+                            .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
+                            .item(item_with_icon(
+                                "Add to Favorites",
+                                AssetIcon::Star,
+                                None,
+                                true,
+                            ))
+                            .separator();
                     }
-
-                    menu = menu
-                        .separator()
-                        .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
-                        .item(item_with_icon(
-                            "Add to Favorites",
-                            AssetIcon::Star,
-                            None,
-                            true,
-                        ))
-                        .separator();
 
                     if !single {
                         menu = menu.item(item_with_icon(
@@ -1303,13 +1316,16 @@ impl ExplorerShell {
                         ));
                     }
 
-                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
-                        .item(item_with_icon(
-                            "Create shortcut",
-                            AssetIcon::Link2,
-                            Some(Box::new(CreateShortcut)),
-                            false,
-                        ))
+                    if !in_archive {
+                        menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
+                            .item(item_with_icon(
+                                "Create shortcut",
+                                AssetIcon::Link2,
+                                Some(Box::new(CreateShortcut)),
+                                false,
+                            ));
+                    }
+                    menu = menu
                         .item(item_with_icon(
                             "Copy as path",
                             AssetIcon::Copy,
@@ -1322,55 +1338,29 @@ impl ExplorerShell {
                             Some(Box::new(ShowProperties)),
                             false,
                         ));
-
-                    if single {
-                        let s_loc = shell.clone();
-                        let exe_loc = first.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Open file location")
-                                .icon(Icon::new(AssetIcon::FolderOpen).size(px(14.0)))
-                                .on_click(move |_, window, cx| {
-                                    if is_lnk {
-                                        reveal_shortcut_target(
-                                            s_loc.clone(),
-                                            pane_id,
-                                            exe_loc.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    } else if let Some(parent) = exe_loc.parent() {
-                                        let parent = parent.to_path_buf();
-                                        let target = exe_loc.clone();
-                                        let _ = s_loc.update(cx, |s, cx| {
-                                            s.navigate_pane(pane_id, parent, window, cx);
-                                            if let Some(pane) = s.workspace.pane_mut(pane_id) {
-                                                pane.active_tab_mut()
-                                                    .select_all(std::slice::from_ref(&target));
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
-                        );
-                    }
                 }
 
                 MenuKind::Mixed => {
+                    if !in_archive {
+                        menu = menu
+                            .item(item_with_icon(
+                                "Add to Favorites",
+                                AssetIcon::Star,
+                                None,
+                                true,
+                            ))
+                            .separator();
+                    }
+                    menu = menu.item(item_with_icon(
+                        "New Folder from Selection",
+                        AssetIcon::FolderPlus,
+                        Some(Box::new(NewFolderFromSelection)),
+                        false,
+                    ));
+                    if !in_archive {
+                        menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx);
+                    }
                     menu = menu
-                        .item(item_with_icon(
-                            "Add to Favorites",
-                            AssetIcon::Star,
-                            None,
-                            true,
-                        ))
-                        .separator()
-                        .item(item_with_icon(
-                            "New Folder from Selection",
-                            AssetIcon::FolderPlus,
-                            Some(Box::new(NewFolderFromSelection)),
-                            false,
-                        ));
-                    menu = compress_submenu(menu, shell.clone(), &items_for_menu, window, cx)
                         .item(item_with_icon(
                             "Copy as path",
                             AssetIcon::Copy,
