@@ -12,8 +12,9 @@ use fe_win::{Transfer, clipboard, fileops, shortcut, sta};
 use gpui_kit::*;
 
 use crate::dialogs::{
-    ConflictAction, ConflictItem, ConflictKind, open_conflict_dialog, open_delete_confirm_dialog,
-    open_error_dialog, open_name_input_dialog,
+    ConflictAction, ConflictItem, ConflictKind, open_confirm_dialog, open_conflict_dialog,
+    open_delete_confirm_dialog, open_error_dialog, open_in_use_dialog, open_low_disk_dialog,
+    open_name_input_dialog,
 };
 use crate::progress_window::{ProgressIconKind, open_progress_window};
 use crate::shell::ExplorerShell;
@@ -118,6 +119,7 @@ impl ExplorerShell {
             return;
         }
         self.cut_paths.clear();
+        self.cut_clipboard_seq = None;
         if self.dry_run {
             let count = paths.len();
             self.dry_run_clipboard = Some((paths, Transfer::Copy));
@@ -135,19 +137,30 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<anyhow::Result<()>>(1);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<anyhow::Result<u32>>(1);
         sta::run_clipboard(move |owner| {
-            let _ = tx.send(clipboard::set_files(owner, &paths, kind));
+            let res = clipboard::set_files(owner, &paths, kind).map(|()| clipboard::sequence());
+            let _ = tx.send(res);
         });
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { rx.recv().unwrap_or_else(|e| Err(e.into())) })
                 .await;
-            if let Err(err) = res {
-                let _ = cx.update(|window, cx| {
-                    open_error_dialog(window, cx, "Clipboard Error", err.to_string());
-                });
+            match res {
+                Ok(seq) if kind == Transfer::Move => {
+                    let _ = this.update(cx, |shell, _| {
+                        if !shell.cut_paths.is_empty() {
+                            shell.cut_clipboard_seq = Some(seq);
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let _ = cx.update(|window, cx| {
+                        open_error_dialog(window, cx, "Clipboard Error", err.to_string());
+                    });
+                }
             }
         })
         .detach();
@@ -208,7 +221,8 @@ impl ExplorerShell {
                         .await;
                     let _ = this.update_in(cx, |shell, window, cx| match created {
                         Ok(path) => {
-                            shell.undo_stack.push(UndoOp::NewItem { path });
+                            shell.undo_stack.push(UndoOp::NewItem { path: path.clone() });
+                            shell.select_paths_in_dir(&dest_dir, vec![path], cx);
                             shell.reload_all_panes(cx);
                         }
                         Err(err) => {
@@ -235,6 +249,116 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 1. Adding disk files into an open editable archive (paste or DnD).
+        if let Some((archive, inner_dir)) = crate::archive_view::split(&dest_dir) {
+            if !fe_archive::edit::is_editable(&archive) {
+                open_error_dialog(
+                    window,
+                    cx,
+                    "Read-Only Archive",
+                    "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
+                );
+                return;
+            }
+            let inner_str = inner_dir.to_string_lossy().replace('\\', "/");
+            let count = sources.len();
+            let title = format!("Adding {count} item(s) to archive");
+            let progress = open_progress_window(
+                ProgressIconKind::Copy,
+                Some(archive.clone()),
+                title,
+                "Updating archive…",
+                cx,
+            );
+            let cancel = progress.into_tracker().cancel.clone();
+            let added_paths: Vec<PathBuf> = sources
+                .iter()
+                .filter_map(|s| s.file_name().map(|n| dest_dir.join(n)))
+                .collect();
+            let dest_for_sel = dest_dir.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let archive_bg = archive.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let opts = crate::archive_view::options(&archive_bg);
+                        let out = fe_archive::edit::add(
+                            &archive_bg,
+                            &sources,
+                            &inner_str,
+                            &opts,
+                            &mut |_| {},
+                            &|| cancel.load(Ordering::Relaxed),
+                        );
+                        crate::archive_view::forget(&archive_bg);
+                        out
+                    })
+                    .await;
+                progress.finish();
+                let _ = this.update_in(cx, |shell, window, cx| match res {
+                    Ok(_) => {
+                        shell.select_paths_in_dir(&dest_for_sel, added_paths, cx);
+                        shell.reload_all_panes(cx);
+                    }
+                    Err(err) => {
+                        shell.reload_all_panes(cx);
+                        open_error_dialog(window, cx, "Archive Edit Failed", err.to_string());
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        // 2. Extracting archive members out to a disk folder (always Copy).
+        let archive_members: Vec<(PathBuf, PathBuf)> = sources
+            .iter()
+            .filter_map(|p| crate::archive_view::split_inside(p))
+            .collect();
+        if !archive_members.is_empty() && archive_members.len() == sources.len() {
+            let archive = archive_members[0].0.clone();
+            if archive_members.iter().all(|(a, _)| a == &archive) {
+                let inners: Vec<PathBuf> = archive_members.into_iter().map(|(_, i)| i).collect();
+                let count = inners.len();
+                let progress = open_progress_window(
+                    ProgressIconKind::Copy,
+                    Some(archive.clone()),
+                    format!("Extracting {count} item(s)"),
+                    "Extracting from archive…",
+                    cx,
+                );
+                let dest_for_sel = dest_dir.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::archive_view::extract_members_to_dir(
+                                &archive, &inners, &dest_dir,
+                            )
+                        })
+                        .await;
+                    progress.finish();
+                    let _ = this.update_in(cx, |shell, window, cx| match res {
+                        Ok(created) => {
+                            if !created.is_empty() {
+                                shell.undo_stack.push(UndoOp::Copy {
+                                    created: created.clone(),
+                                });
+                                shell.select_paths_in_dir(&dest_for_sel, created, cx);
+                            }
+                            shell.reload_all_panes(cx);
+                        }
+                        Err(err) => {
+                            shell.reload_all_panes(cx);
+                            open_error_dialog(window, cx, "Extract Failed", err.to_string());
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
+
         if let Err(err) = fileops::refuse_into_own_folder(&sources, &dest_dir) {
             open_error_dialog(window, cx, "Cannot Complete Transfer", err.to_string());
             return;
@@ -428,7 +552,12 @@ impl ExplorerShell {
         let icon_path = (count == 1).then(|| sources[0].clone());
         let subtitle = "Calculating…".to_string();
         let progress = open_progress_window(icon_kind, icon_path, title, subtitle, cx);
-        let tracker = progress.into_tracker();
+        let mut tracker = progress.into_tracker();
+        if !self.dry_run {
+            if let Some(t) = std::sync::Arc::get_mut(&mut tracker) {
+                attach_resilience_callbacks(t, window, cx);
+            }
+        }
         let tracker_for_results = tracker.clone();
 
         if self.dry_run {
@@ -443,6 +572,7 @@ impl ExplorerShell {
                 let _ = this.update_in(cx, |shell, _, cx| {
                     if kind == Transfer::Move {
                         shell.cut_paths.clear();
+                    shell.cut_clipboard_seq = None;
                     }
                     let summary = if completed {
                         if renamed_count > 0 {
@@ -466,6 +596,7 @@ impl ExplorerShell {
             return;
         }
 
+        let dest_for_sel = dest_dir.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -484,19 +615,26 @@ impl ExplorerShell {
             let _ = this.update_in(cx, |shell, window, cx| {
                 if kind == Transfer::Move {
                     shell.cut_paths.clear();
+                    shell.cut_clipboard_seq = None;
                 }
                 match result {
                     Ok(_) => {
+                        let created_paths: Vec<PathBuf> =
+                            pairs.iter().map(|(_, dst)| dst.clone()).collect();
                         if !pairs.is_empty() {
                             match kind {
                                 Transfer::Copy => {
-                                    let created = pairs.into_iter().map(|(_, dst)| dst).collect();
-                                    shell.undo_stack.push(UndoOp::Copy { created });
+                                    shell.undo_stack.push(UndoOp::Copy {
+                                        created: created_paths.clone(),
+                                    });
                                 }
                                 Transfer::Move => {
                                     shell.undo_stack.push(UndoOp::Move { pairs });
                                 }
                             }
+                        }
+                        if !created_paths.is_empty() {
+                            shell.select_paths_in_dir(&dest_for_sel, created_paths, cx);
                         }
                         shell.reload_all_panes(cx);
                     }
@@ -520,6 +658,87 @@ impl ExplorerShell {
         if paths.is_empty() {
             return;
         }
+        if fe_core::VirtualLocation::from_path(
+            self.workspace.active_pane().active_tab().path(),
+        ) == Some(fe_core::VirtualLocation::RecycleBin)
+        {
+            let keys: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            self.delete_recycle_items_permanently(keys, window, cx);
+            return;
+        }
+        // Deleting items inside an editable archive.
+        let archive_members: Vec<(PathBuf, PathBuf)> = paths
+            .iter()
+            .filter_map(|p| crate::archive_view::split_inside(p))
+            .collect();
+        if !archive_members.is_empty() && archive_members.len() == paths.len() {
+            let archive = archive_members[0].0.clone();
+            if archive_members.iter().all(|(a, _)| a == &archive) {
+                if !fe_archive::edit::is_editable(&archive) {
+                    open_error_dialog(
+                        window,
+                        cx,
+                        "Read-Only Archive",
+                        "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
+                    );
+                    return;
+                }
+                let inners: Vec<String> = archive_members
+                    .into_iter()
+                    .map(|(_, i)| i.to_string_lossy().replace('\\', "/"))
+                    .collect();
+                let count = inners.len();
+                let shell_entity = cx.entity().clone();
+                open_confirm_dialog(
+                    window,
+                    cx,
+                    "Delete from Archive",
+                    format!("Permanently remove {count} item(s) from this archive?"),
+                    "Delete",
+                    true,
+                    move |window, cx| {
+                        let archive = archive.clone();
+                        let inners = inners.clone();
+                        let shell = shell_entity.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let opts = crate::archive_view::options(&archive);
+                                        let out = fe_archive::edit::delete(
+                                            &archive,
+                                            &inners,
+                                            &opts,
+                                            &mut |_| {},
+                                            &|| false,
+                                        );
+                                        crate::archive_view::forget(&archive);
+                                        out
+                                    })
+                                    .await;
+                                let _ = shell.update_in(cx, |s, window, cx| match res {
+                                    Ok(_) => s.reload_all_panes(cx),
+                                    Err(err) => {
+                                        s.reload_all_panes(cx);
+                                        open_error_dialog(
+                                            window,
+                                            cx,
+                                            "Archive Delete Failed",
+                                            err.to_string(),
+                                        );
+                                    }
+                                });
+                            })
+                            .detach();
+                    },
+                );
+                return;
+            }
+        }
         let shell_entity = cx.entity().clone();
         let paths_for_op = paths.clone();
         open_delete_confirm_dialog(window, cx, paths, permanent, move |window, cx| {
@@ -528,6 +747,152 @@ impl ExplorerShell {
                 shell.execute_delete(paths, permanent, window, cx);
             });
         });
+    }
+
+    pub(crate) fn restore_recycle_items(
+        &mut self,
+        keys: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        if self.dry_run {
+            let n = keys.len();
+            self.note_dry_run(format!("Would restore {n} item(s) from Recycle Bin"), cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fe_win::recycle::restore_by_keys(&keys) })
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| match res {
+                Ok(()) => shell.reload_all_panes(cx),
+                Err(err) => {
+                    shell.reload_all_panes(cx);
+                    open_error_dialog(window, cx, "Restore Failed", err.to_string());
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn restore_all_recycle_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dry_run {
+            self.note_dry_run("Would restore all items from Recycle Bin", cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fe_win::recycle::restore_all() })
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| match res {
+                Ok(()) => shell.reload_all_panes(cx),
+                Err(err) => {
+                    shell.reload_all_panes(cx);
+                    open_error_dialog(window, cx, "Restore All Failed", err.to_string());
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn empty_recycle_bin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dry_run {
+            self.note_dry_run("Would empty the Recycle Bin", cx);
+            return;
+        }
+        let shell_entity = cx.entity().clone();
+        open_confirm_dialog(
+            window,
+            cx,
+            "Empty Recycle Bin",
+            "Are you sure you want to permanently delete all items in the Recycle Bin?",
+            "Empty Recycle Bin",
+            true,
+            move |window, cx| {
+                let shell = shell_entity.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move { fe_win::recycle::empty(false) })
+                            .await;
+                        let _ = shell.update_in(cx, |s, window, cx| match res {
+                            Ok(()) => s.reload_all_panes(cx),
+                            Err(err) => {
+                                s.reload_all_panes(cx);
+                                open_error_dialog(
+                                    window,
+                                    cx,
+                                    "Empty Recycle Bin Failed",
+                                    err.to_string(),
+                                );
+                            }
+                        });
+                    })
+                    .detach();
+            },
+        );
+    }
+
+    pub(crate) fn delete_recycle_items_permanently(
+        &mut self,
+        keys: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        if self.dry_run {
+            let n = keys.len();
+            self.note_dry_run(
+                format!("Would permanently delete {n} item(s) from Recycle Bin"),
+                cx,
+            );
+            return;
+        }
+        let count = keys.len();
+        let message = if count == 1 {
+            "Are you sure you want to permanently delete this item from the Recycle Bin?"
+                .to_string()
+        } else {
+            format!(
+                "Are you sure you want to permanently delete these {count} items from the Recycle Bin?"
+            )
+        };
+        let shell_entity = cx.entity().clone();
+        open_confirm_dialog(
+            window,
+            cx,
+            "Delete Permanently",
+            message,
+            "Delete",
+            true,
+            move |window, cx| {
+                let keys = keys.clone();
+                let shell = shell_entity.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move { fe_win::recycle::delete_by_keys(&keys) })
+                            .await;
+                        let _ = shell.update_in(cx, |s, window, cx| match res {
+                            Ok(()) => s.reload_all_panes(cx),
+                            Err(err) => {
+                                s.reload_all_panes(cx);
+                                open_error_dialog(window, cx, "Delete Failed", err.to_string());
+                            }
+                        });
+                    })
+                    .detach();
+            },
+        );
     }
 
     fn execute_delete(
@@ -564,7 +929,12 @@ impl ExplorerShell {
         };
         let icon_path = (count == 1).then(|| paths[0].clone());
         let progress = open_progress_window(icon_kind, icon_path, title, "Preparing…", cx);
-        let tracker = progress.into_tracker();
+        let mut tracker = progress.into_tracker();
+        if !self.dry_run {
+            if let Some(t) = std::sync::Arc::get_mut(&mut tracker) {
+                attach_resilience_callbacks(t, window, cx);
+            }
+        }
         let tracker_for_results = tracker.clone();
 
         if self.dry_run {
@@ -701,6 +1071,50 @@ impl ExplorerShell {
                 }
                 window
                     .spawn(cx, async move |cx| {
+                    if let Some((archive, inner_dir)) = crate::archive_view::split(&dir) {
+                        if !fe_archive::edit::is_editable(&archive) {
+                            let _ = cx.update(|window, cx| {
+                                open_error_dialog(
+                                    window,
+                                    cx,
+                                    "Read-Only Archive",
+                                    "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
+                                );
+                            });
+                            return;
+                        }
+                        let inner_str = inner_dir.to_string_lossy().replace('\\', "/");
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let opts = crate::archive_view::options(&archive);
+                                let out = fe_archive::edit::create_dir(
+                                    &archive,
+                                    &inner_str,
+                                    &name,
+                                    &opts,
+                                    &mut |_| {},
+                                    &|| false,
+                                );
+                                crate::archive_view::forget(&archive);
+                                out
+                            })
+                            .await;
+                        let _ = cx.update(|window, cx| match res {
+                            Ok(_) => {
+                                shell_entity.update(cx, |shell, cx| shell.reload_all_panes(cx));
+                            }
+                            Err(err) => {
+                                open_error_dialog(
+                                    window,
+                                    cx,
+                                    "Archive New Folder Failed",
+                                    err.to_string(),
+                                );
+                            }
+                        });
+                        return;
+                    }
                     let res = cx
                         .background_executor()
                         .spawn(async move { fileops::new_folder(&dir, &name) })
@@ -815,8 +1229,31 @@ impl ExplorerShell {
                         .await;
                     let _ = cx.update(|window, cx| match created {
                         Ok(folder) => {
+                            let folder_for_undo = folder.clone();
+                            let selected_for_move = selected.clone();
+                            let moved_pairs: Vec<(PathBuf, PathBuf)> = selected_for_move
+                                .iter()
+                                .filter_map(|src| {
+                                    src.file_name()
+                                        .map(|n| (src.clone(), folder_for_undo.join(n)))
+                                })
+                                .collect();
                             shell_entity.update(cx, |shell, cx| {
-                                shell.run_transfer(Transfer::Move, selected, folder, window, cx);
+                                shell.run_transfer(
+                                    Transfer::Move,
+                                    selected_for_move,
+                                    folder,
+                                    window,
+                                    cx,
+                                );
+                                // Record the folder creation + move as a single GroupIntoFolder undo
+                                // step once the move settles.
+                                if !moved_pairs.is_empty() {
+                                    shell.undo_stack.push(UndoOp::GroupIntoFolder {
+                                        folder: folder_for_undo,
+                                        pairs: moved_pairs,
+                                    });
+                                }
                             });
                         }
                         Err(err) => {
@@ -1005,25 +1442,141 @@ fn simulate_tracked_op(items: &[PathBuf], tracker: &std::sync::Arc<fe_win::Track
 }
 
 fn write_clipboard_content(dest_dir: &PathBuf, content: clipboard::Content) -> anyhow::Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
     match content {
         clipboard::Content::Text(text) => {
-            let path = fileops::unique_name(dest_dir, "Pasted Text", ".txt");
+            let stem = format!("Clipboard Text {stamp}");
+            let path = fileops::unique_name(dest_dir, &stem, ".txt");
             std::fs::write(&path, text.as_bytes())?;
             Ok(path)
         }
         clipboard::Content::Png(bytes) => {
-            let path = fileops::unique_name(dest_dir, "Pasted Image", ".png");
+            let stem = format!("Clipboard Image {stamp}");
+            let path = fileops::unique_name(dest_dir, &stem, ".png");
             std::fs::write(&path, &bytes)?;
             Ok(path)
         }
         clipboard::Content::Rgba { w, h, rgba } => {
-            let path = fileops::unique_name(dest_dir, "Pasted Image", ".png");
+            let stem = format!("Clipboard Image {stamp}");
+            let path = fileops::unique_name(dest_dir, &stem, ".png");
             let img = image::RgbaImage::from_raw(w, h, rgba)
                 .ok_or_else(|| anyhow::anyhow!("invalid clipboard image dimensions"))?;
             img.save(&path)?;
             Ok(path)
         }
     }
+}
+
+enum ResiliencePrompt {
+    InUse {
+        items: Vec<PathBuf>,
+        held: fe_win::Held,
+        reply: std::sync::mpsc::SyncSender<bool>,
+    },
+    NoRoom {
+        dest: PathBuf,
+        needed: u64,
+        free: u64,
+        reply: std::sync::mpsc::SyncSender<fe_win::NoRoom>,
+    },
+}
+
+fn attach_resilience_callbacks(tracker: &mut fe_win::Tracker, window: &mut Window, cx: &mut App) {
+    let (tx, rx) = crossbeam_channel::unbounded::<ResiliencePrompt>();
+    let tx_in_use = tx.clone();
+    tracker.in_use = Some(Box::new(move |items, held| {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        if tx_in_use
+            .send(ResiliencePrompt::InUse {
+                items: items.to_vec(),
+                held,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.recv().unwrap_or(false)
+    }));
+
+    tracker.no_room = Some(Box::new(move |dest, needed, free| {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<fe_win::NoRoom>(1);
+        if tx
+            .send(ResiliencePrompt::NoRoom {
+                dest: dest.to_path_buf(),
+                needed,
+                free,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return fe_win::NoRoom::Cancel;
+        }
+        reply_rx.recv().unwrap_or(fe_win::NoRoom::Cancel)
+    }));
+
+    window
+        .spawn(cx, async move |cx| {
+            loop {
+                let rx_bg = rx.clone();
+                let prompt = cx.background_executor().spawn(async move { rx_bg.recv().ok() }).await;
+                let Some(prompt) = prompt else {
+                    break;
+                };
+                let ok = cx.update(|window, cx| match prompt {
+                    ResiliencePrompt::InUse { items, held, reply } => {
+                        open_in_use_dialog(window, cx, items, held, move |retry, _, _| {
+                            let _ = reply.send(retry);
+                        });
+                    }
+                    ResiliencePrompt::NoRoom {
+                        dest,
+                        needed,
+                        free,
+                        reply,
+                    } => {
+                        open_low_disk_dialog(window, cx, dest, needed, free, move |choice, _, _| {
+                            let _ = reply.send(choice);
+                        });
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+}
+
+fn batch_rename_pairs(pairs: &[(PathBuf, PathBuf)]) -> anyhow::Result<()> {
+    // Two-phase rename through unique temp names when any source collides with another target
+    // (e.g., cyclic swaps a <-> b).
+    let targets: HashSet<&Path> = pairs.iter().map(|(_, to)| to.as_path()).collect();
+    let has_cycle = pairs.iter().any(|(from, _)| targets.contains(from.as_path()));
+    if !has_cycle {
+        for (from, to) in pairs {
+            if let Some(name) = to.file_name() {
+                fileops::rename(from, &name.to_string_lossy())?;
+            }
+        }
+        return Ok(());
+    }
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(pairs.len());
+    for (idx, (from, to)) in pairs.iter().enumerate() {
+        if let Some(parent) = from.parent() {
+            let tmp = fileops::unique_name(parent, &format!(".fe-undo-swap-{idx}"), ".tmp");
+            if let Some(tmp_name) = tmp.file_name() {
+                fileops::rename(from, &tmp_name.to_string_lossy())?;
+                staged.push((tmp, to.clone()));
+            }
+        }
+    }
+    for (tmp, to) in staged {
+        if let Some(name) = to.file_name() {
+            fileops::rename(&tmp, &name.to_string_lossy())?;
+        }
+    }
+    Ok(())
 }
 
 fn apply_undo(op: &UndoOp) -> anyhow::Result<()> {
@@ -1037,12 +1590,12 @@ fn apply_undo(op: &UndoOp) -> anyhow::Result<()> {
             Ok(())
         }
         UndoOp::BatchRename { pairs } => {
-            for (from, to) in pairs.iter().rev() {
-                if let Some(orig) = from.file_name() {
-                    fileops::rename(to, &orig.to_string_lossy())?;
-                }
-            }
-            Ok(())
+            let reversed: Vec<(PathBuf, PathBuf)> = pairs
+                .iter()
+                .rev()
+                .map(|(from, to)| (to.clone(), from.clone()))
+                .collect();
+            batch_rename_pairs(&reversed)
         }
         UndoOp::Copy { created } => {
             fileops::delete(created, false)?;
@@ -1060,10 +1613,29 @@ fn apply_undo(op: &UndoOp) -> anyhow::Result<()> {
             fileops::delete(std::slice::from_ref(path), false)?;
             Ok(())
         }
+        UndoOp::GroupIntoFolder { folder, pairs } => {
+            for (orig, moved) in pairs.iter().rev() {
+                if moved.exists() {
+                    if let Some(parent) = orig.parent() {
+                        fileops::transfer(Transfer::Move, std::slice::from_ref(moved), parent)?;
+                    }
+                }
+            }
+            if folder.exists() {
+                let _ = std::fs::remove_dir(folder);
+            }
+            Ok(())
+        }
         UndoOp::Recycle { pairs } => {
-            for (orig, recycled) in pairs.iter().rev() {
-                if let Some(parent) = orig.parent() {
-                    fileops::transfer(Transfer::Move, std::slice::from_ref(recycled), parent)?;
+            let keys: Vec<String> = pairs
+                .iter()
+                .map(|(_, recycled)| recycled.to_string_lossy().into_owned())
+                .collect();
+            if fe_win::recycle::restore_by_keys(&keys).is_err() {
+                for (orig, recycled) in pairs.iter().rev() {
+                    if let Some(parent) = orig.parent() {
+                        fileops::transfer(Transfer::Move, std::slice::from_ref(recycled), parent)?;
+                    }
                 }
             }
             Ok(())
@@ -1082,17 +1654,22 @@ fn apply_redo(op: &UndoOp) -> anyhow::Result<Option<UndoOp>> {
             Ok(None)
         }
         UndoOp::BatchRename { pairs } => {
-            for (from, to) in pairs {
-                if let Some(new_name) = to.file_name() {
-                    fileops::rename(from, &new_name.to_string_lossy())?;
-                }
-            }
+            batch_rename_pairs(pairs)?;
             Ok(None)
         }
         UndoOp::Move { pairs } => {
             for (orig, dest) in pairs {
                 if let Some(parent) = dest.parent() {
                     fileops::transfer(Transfer::Move, std::slice::from_ref(orig), parent)?;
+                }
+            }
+            Ok(None)
+        }
+        UndoOp::GroupIntoFolder { folder, pairs } => {
+            let _ = std::fs::create_dir_all(folder);
+            for (orig, _) in pairs {
+                if orig.exists() {
+                    fileops::transfer(Transfer::Move, std::slice::from_ref(orig), folder)?;
                 }
             }
             Ok(None)

@@ -153,7 +153,7 @@ pub(crate) fn populate_file_menu(
                 )
                 .item(
                     PopupMenuItem::new("Open to the Right")
-                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let d = dir_right.clone();
                             let _ = s_right.update(cx, |s, cx| {
@@ -169,7 +169,7 @@ pub(crate) fn populate_file_menu(
                 )
                 .item(
                     PopupMenuItem::new("Open Below")
-                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let d = dir_below.clone();
                             let _ = s_below.update(cx, |s, cx| {
@@ -375,7 +375,7 @@ pub(crate) fn populate_edit_menu(
             "Rename",
             AssetIcon::TextCursorInput,
             Some(Box::new(RenameSelection)),
-            sel_count != 1,
+            !has_sel,
         ))
         .separator()
         .item(item_with_icon(
@@ -452,6 +452,13 @@ pub(crate) fn populate_go_menu(
                     "Frequent",
                     AssetIcon::CalendarClock,
                     VirtualLocation::Frequent.path(),
+                ));
+            }
+            if s.workspace.explorer_show_recycle_bin() {
+                top.push((
+                    "Recycle Bin",
+                    AssetIcon::Trash,
+                    VirtualLocation::RecycleBin.path(),
                 ));
             }
             (

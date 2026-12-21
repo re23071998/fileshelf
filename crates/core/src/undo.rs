@@ -12,6 +12,11 @@ pub enum UndoOp {
     Copy { created: Vec<PathBuf> },
     Move { pairs: Vec<(PathBuf, PathBuf)> },
     NewItem { path: PathBuf },
+    /// Created a new folder and moved `pairs` `(orig, moved)` into it (`New Folder from Selection`).
+    GroupIntoFolder {
+        folder: PathBuf,
+        pairs: Vec<(PathBuf, PathBuf)>,
+    },
     /// `(original_path, recycle_bin_path)` pairs recorded from `IFileOperation` post-delete sink.
     Recycle { pairs: Vec<(PathBuf, PathBuf)> },
 }
@@ -24,6 +29,7 @@ impl UndoOp {
             UndoOp::Copy { .. } => "Copy",
             UndoOp::Move { .. } => "Move",
             UndoOp::NewItem { .. } => "New Item",
+            UndoOp::GroupIntoFolder { .. } => "New Folder from Selection",
             UndoOp::Recycle { .. } => "Delete",
         }
     }

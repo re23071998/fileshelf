@@ -50,7 +50,7 @@
 mod names;
 mod timeconv;
 mod convert;
-mod edit;
+pub mod edit;
 mod iso;
 mod own;
 pub mod tr;

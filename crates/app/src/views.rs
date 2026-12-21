@@ -24,7 +24,7 @@ use gpui_kit::*;
 
 use crate::actions::{
     ToggleExplorerFavorites, ToggleExplorerFrequent, ToggleExplorerHome, ToggleExplorerQuickAccess,
-    ToggleExplorerRecent, ToggleExplorerThisPc,
+    ToggleExplorerRecent, ToggleExplorerRecycleBin, ToggleExplorerThisPc,
 };
 use crate::context_menu::{populate_sort_menu, populate_view_menu};
 use crate::dnd::{
@@ -487,6 +487,14 @@ impl ExplorerShell {
                 Some(VirtualLocation::Frequent),
             ));
         }
+        if self.workspace.explorer_show_recycle_bin() {
+            items.push((
+                "recycle-bin",
+                "Recycle Bin",
+                AssetIcon::Trash,
+                Some(VirtualLocation::RecycleBin),
+            ));
+        }
         items
     }
 
@@ -495,6 +503,7 @@ impl ExplorerShell {
         let show_favorites = self.workspace.explorer_show_favorites();
         let show_recent = self.workspace.explorer_show_recent();
         let show_frequent = self.workspace.explorer_show_frequent();
+        let show_recycle_bin = self.workspace.explorer_show_recycle_bin();
         let show_qa = self.workspace.explorer_show_quick_access();
         let show_pc = self.workspace.explorer_show_this_pc();
         let focus = self.focus_handle.clone();
@@ -523,6 +532,11 @@ impl ExplorerShell {
                     )
                     .menu_with_check("Recent", show_recent, Box::new(ToggleExplorerRecent))
                     .menu_with_check("Frequent", show_frequent, Box::new(ToggleExplorerFrequent))
+                    .menu_with_check(
+                        "Recycle Bin",
+                        show_recycle_bin,
+                        Box::new(ToggleExplorerRecycleBin),
+                    )
                     .separator()
                     .menu_with_check(
                         "Quick Access",
@@ -673,6 +687,7 @@ impl ExplorerShell {
                                     |(key, label, icon, virt)| {
                                         let id = ElementId::Name(format!("rail-top-{key}").into());
                                         let is_home_item = virt == Some(VirtualLocation::Home);
+                        let is_recycle_item = virt == Some(VirtualLocation::RecycleBin);
                                         let target_path = if is_home_item {
                                             Some(self.effective_home_path())
                                         } else {
@@ -719,6 +734,12 @@ impl ExplorerShell {
                                                                 window,
                                                                 cx,
                                                             );
+                                                        } else if is_recycle_item {
+                                                            this.open_recycle_bin_sidebar_context_menu(
+                                                                ev.position,
+                                                                window,
+                                                                cx,
+                                                            );
                                                         } else {
                                                             this.open_sidebar_top_item_context_menu(
                                                                 ctx_target.clone(),
@@ -731,7 +752,20 @@ impl ExplorerShell {
                                                 ),
                                             )
                                             .when_some(target_path, |btn, path| {
-                                                btn.on_click(cx.listener(
+                                                let mid_path = path.clone();
+                                                btn.on_mouse_down(
+                                                    MouseButton::Middle,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pane = this.workspace.active_pane_id();
+                                                        this.open_new_tab_in_background(
+                                                            pane,
+                                                            mid_path.clone(),
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                                .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         let pane = this.workspace.active_pane_id();
                                                         this.navigate_pane(
@@ -1228,6 +1262,7 @@ impl ExplorerShell {
                     |(key, label, icon, virt)| {
                         let id = ElementId::Name(format!("explorer-top-{key}").into());
                         let is_home_item = virt == Some(VirtualLocation::Home);
+                        let is_recycle_item = virt == Some(VirtualLocation::RecycleBin);
                         let target_path = if is_home_item {
                             Some(self.effective_home_path())
                         } else {
@@ -1261,6 +1296,12 @@ impl ExplorerShell {
                                     cx.stop_propagation();
                                     if is_home_item {
                                         this.open_sidebar_home_context_menu(
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    } else if is_recycle_item {
+                                        this.open_recycle_bin_sidebar_context_menu(
                                             ev.position,
                                             window,
                                             cx,
@@ -1724,6 +1765,8 @@ impl ExplorerShell {
         let is_split = self.workspace.is_split();
         let tab_bar_visible = self.workspace.tab_bar_visible();
         let is_virtual = VirtualLocation::from_path(&current_path).is_some();
+        let is_recycle_bin =
+            VirtualLocation::from_path(&current_path) == Some(VirtualLocation::RecycleBin);
         let editing_address = self
             .address_bar
             .as_ref()
@@ -2140,7 +2183,7 @@ impl ExplorerShell {
                             .flex_shrink_0()
                             .child(Self::render_toolbar_icon_button(
                                 ElementId::Name(format!("split-h-{pane_key}").into()),
-                                IconName::PanelRight,
+                                AssetIcon::Columns2,
                                 false,
                                 false,
                                 "Split Right (Ctrl+\\)",
@@ -2151,7 +2194,7 @@ impl ExplorerShell {
                             ))
                             .child(Self::render_toolbar_icon_button(
                                 ElementId::Name(format!("split-v-{pane_key}").into()),
-                                IconName::PanelBottom,
+                                AssetIcon::Rows2,
                                 false,
                                 false,
                                 "Split Down (Ctrl+Shift+\\)",
@@ -2338,7 +2381,11 @@ impl ExplorerShell {
                     ))
                     .child(self.render_sort_header(
                         pane_id,
-                        "Date Modified",
+                        if is_recycle_bin {
+                            "Date Deleted"
+                        } else {
+                            "Date Modified"
+                        },
                         SortField::Modified,
                         sort_field,
                         sort_order,
@@ -2350,11 +2397,15 @@ impl ExplorerShell {
                     ))
                     .child(self.render_sort_header(
                         pane_id,
-                        "Type",
+                        if is_recycle_bin {
+                            "Original Location"
+                        } else {
+                            "Type"
+                        },
                         SortField::Type,
                         sort_field,
                         sort_order,
-                        px(114.0),
+                        if is_recycle_bin { px(200.0) } else { px(114.0) },
                         0.0,
                         1.0,
                         true,
@@ -2777,6 +2828,9 @@ impl ExplorerShell {
                                                     .h(px(h))
                                                     .overflow_hidden()
                                                     .rounded(px(4.0))
+                                                    .when(this.cut_paths.contains(&entry_path), |d| {
+                                                        d.opacity(0.5)
+                                                    })
                                                     .when(!is_selected && is_focused, |d| {
                                                         d.border_2()
                                                             .border_color(cx.theme().primary)
@@ -3000,6 +3054,9 @@ impl ExplorerShell {
                                                     .gap(px(4.0))
                                                     .items_center()
                                                     .rounded(px(6.0))
+                                                    .when(this.cut_paths.contains(&entry_path), |t| {
+                                                        t.opacity(0.5)
+                                                    })
                                                     .when(is_selected, |t| {
                                                         t.bg(cx.theme().table_active)
                                                     })
@@ -3638,6 +3695,9 @@ impl ExplorerShell {
                                                     .gap(px(4.0))
                                                     .items_center()
                                                     .rounded(px(6.0))
+                                                    .when(this.cut_paths.contains(&entry_path), |tile| {
+                                                        tile.opacity(0.5)
+                                                    })
                                                     .when(is_selected, |tile| {
                                                         tile.bg(cx.theme().table_active)
                                                     })
@@ -4199,6 +4259,9 @@ impl ExplorerShell {
                                                                         .items_center()
                                                                         .justify_between()
                                                                         .text_size(px(ROW_FONT_SIZE))
+                                                                        .when(this.cut_paths.contains(&entry_path), |row| {
+                                                                            row.opacity(0.5)
+                                                                        })
                                                                         .when(is_selected, |row| {
                                                                             row.bg(cx.theme().table_active)
                                                                         })
@@ -4649,6 +4712,9 @@ impl ExplorerShell {
                                                 .rounded(px(4.0))
                                                 .items_center()
                                                 .text_size(px(ROW_FONT_SIZE))
+                                                .when(this.cut_paths.contains(&entry_path), |row| {
+                                                    row.opacity(0.5)
+                                                })
                                                 .when(is_selected, |this| {
                                                     this.bg(cx.theme().table_active)
                                                         .text_color(cx.theme().foreground)
@@ -4966,7 +5032,11 @@ impl ExplorerShell {
                                                 )
                                                 .child(
                                                     div()
-                                                        .flex_basis(px(114.0))
+                                                        .flex_basis(if is_recycle_bin {
+                                                            px(200.0)
+                                                        } else {
+                                                            px(114.0)
+                                                        })
                                                         .flex_grow_0()
                                                         .flex_shrink(1.0)
                                                         .min_w_0()
@@ -4975,7 +5045,16 @@ impl ExplorerShell {
                                                         .text_size(px(12.0))
                                                         .text_color(cx.theme().muted_foreground)
                                                         .truncate()
-                                                        .child(entry.type_label()),
+                                                        .child(if is_recycle_bin {
+                                                            this.recycle_items
+                                                                .get(&entry_path)
+                                                                .map(|r| {
+                                                                    r.original_location.clone()
+                                                                })
+                                                                .unwrap_or_default()
+                                                        } else {
+                                                            entry.type_label()
+                                                        }),
                                                 )
                                                 .child(
                                                     div()

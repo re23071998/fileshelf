@@ -42,7 +42,8 @@ use crate::actions::{
     SelectPageUp, SelectPrev, SelectRight, ShowProperties, SortAscending, SortByCreated,
     SortByModified, SortByName, SortBySize, SortByType, SortDescending, ToggleBottomPanel,
     ToggleDotfiles, ToggleDryRun, ToggleExplorerFavorites, ToggleExplorerFrequent,
-    ToggleExplorerHome, ToggleExplorerQuickAccess, ToggleExplorerRecent, ToggleExplorerThisPc,
+    ToggleExplorerHome, ToggleExplorerQuickAccess, ToggleExplorerRecent, ToggleExplorerRecycleBin,
+    ToggleExplorerThisPc,
     ToggleFileExtensions, ToggleFocusedSelection, ToggleHiddenFiles, TogglePathBar,
     ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar,
     ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
@@ -76,6 +77,7 @@ enum WakeEvent {
 
 enum ListStreamMsg {
     Batch(Vec<FileEntry>),
+    RecycleMeta(HashMap<PathBuf, fe_win::RecycleItem>),
     Done(anyhow::Result<bool>),
 }
 
@@ -174,6 +176,7 @@ pub struct ExplorerShell {
     pub(crate) search_editing: bool,
     pub(crate) undo_stack: UndoStack,
     pub(crate) cut_paths: HashSet<PathBuf>,
+    pub(crate) cut_clipboard_seq: Option<u32>,
     pub(crate) dry_run: bool,
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
@@ -192,6 +195,7 @@ pub struct ExplorerShell {
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
+    pub(crate) recycle_items: HashMap<PathBuf, fe_win::RecycleItem>,
     pub(crate) right_panel: crate::right_panel::RightPanelState,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
@@ -456,6 +460,7 @@ impl ExplorerShell {
             search_editing: false,
             undo_stack: UndoStack::default(),
             cut_paths: HashSet::new(),
+            cut_clipboard_seq: None,
             dry_run,
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
@@ -474,6 +479,7 @@ impl ExplorerShell {
             context_menu: None,
             open_icon_cache: HashMap::new(),
             open_with_cache: HashMap::new(),
+            recycle_items: HashMap::new(),
             right_panel: crate::right_panel::RightPanelState::default(),
             focus_handle,
             search_input,
@@ -586,6 +592,19 @@ impl ExplorerShell {
         let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
             if let Some(virt) = VirtualLocation::from_path(&dir) {
+                if virt == VirtualLocation::RecycleBin {
+                    match fe_win::recycle::list_entries() {
+                        Ok((entries, meta)) => {
+                            let _ = tx.send(ListStreamMsg::RecycleMeta(meta));
+                            let _ = tx.send(ListStreamMsg::Batch(entries));
+                            let _ = tx.send(ListStreamMsg::Done(Ok(true)));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(ListStreamMsg::Done(Err(err)));
+                        }
+                    }
+                    return;
+                }
                 match fe_win::list_virtual_location(virt) {
                     Ok(entries) => {
                         let _ = tx.send(ListStreamMsg::Batch(entries));
@@ -637,6 +656,11 @@ impl ExplorerShell {
                     break;
                 }
                 match msg {
+                    ListStreamMsg::RecycleMeta(meta) => {
+                        let _ = this.update(cx, |shell, _| {
+                            shell.recycle_items = meta;
+                        });
+                    }
                     ListStreamMsg::Batch(mut batch) => {
                         let is_first = !received_any;
                         received_any = true;
@@ -818,6 +842,40 @@ impl ExplorerShell {
         for pane_id in self.workspace.pane_ids() {
             self.reload_pane_and_watch(pane_id, cx);
             self.refresh_open_subdirs(pane_id, cx);
+        }
+    }
+
+    /// Select newly pasted or dropped items in any pane currently showing `dest_dir`
+    /// (matching Windows File Explorer's default post-paste/drop behavior).
+    pub(crate) fn select_paths_in_dir(
+        &mut self,
+        dest_dir: &Path,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let primary = paths.first().cloned();
+        let set: HashSet<PathBuf> = paths.into_iter().collect();
+        let mut changed = false;
+        for pane_id in self.workspace.pane_ids() {
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                let matches_pane = tab.path() == dest_dir
+                    || (tab.view_mode() == ViewMode::Columns
+                        && tab.column_chain().iter().any(|p| p == dest_dir))
+                    || (tab.view_mode() == ViewMode::TreeDetails
+                        && tab.expanded_dirs().contains(dest_dir));
+                if matches_pane {
+                    tab.set_selected_paths(set.clone(), primary.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.schedule_preview_upgrade(cx);
+            cx.notify();
         }
     }
 
@@ -2526,7 +2584,7 @@ impl ExplorerShell {
                                 .ghost()
                                 .w_full()
                                 .justify_start()
-                                .icon(IconName::PanelRight)
+                                .icon(gpui_kit::assets::IconName::Columns2)
                                 .label("View: Split Active Pane Horizontally (Ctrl+\\)")
                                 .on_click(move |_, _, cx| {
                                     shell_split_h.update(cx, |this, cx| {
@@ -2540,7 +2598,7 @@ impl ExplorerShell {
                                 .ghost()
                                 .w_full()
                                 .justify_start()
-                                .icon(IconName::PanelBottom)
+                                .icon(gpui_kit::assets::IconName::Rows2)
                                 .label("View: Split Active Pane Vertically (Ctrl+Shift+\\)")
                                 .on_click(move |_, _, cx| {
                                     shell_split_v.update(cx, |this, cx| {
@@ -2695,6 +2753,12 @@ impl Focusable for ExplorerShell {
 
 impl Render for ExplorerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(seq) = self.cut_clipboard_seq {
+            if fe_win::clipboard::sequence() != seq {
+                self.cut_paths.clear();
+                self.cut_clipboard_seq = None;
+            }
+        }
         let classic_status_bar_visible = self.workspace.status_bar_visible()
             && self.workspace.status_bar_style() == StatusBarStyle::Classic;
 
@@ -2792,6 +2856,10 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerFrequent, _, cx| {
                 this.workspace.toggle_explorer_frequent();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleExplorerRecycleBin, _, cx| {
+                this.workspace.toggle_explorer_recycle_bin();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerQuickAccess, _, cx| {
@@ -3200,6 +3268,12 @@ impl Render for ExplorerShell {
                     this.cancel_inline_rename(window, cx);
                     return;
                 }
+                if !this.cut_paths.is_empty() {
+                    this.cut_paths.clear();
+                    this.cut_clipboard_seq = None;
+                    cx.notify();
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
                     pane.active_tab_mut().clear_selection();
@@ -3230,8 +3304,12 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &RedoAction, window, cx| {
                 this.redo_last_op(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &RenameSelection, window, cx| {
-                this.start_rename(window, cx);
+            .on_action(cx.listener(|_this, _: &RenameSelection, window, cx| {
+                // Defer past any closing dropdown/popup menu so menu focus
+                // restoration does not immediately blur and cancel inline rename.
+                cx.defer_in(window, |this, window, cx| {
+                    this.start_rename(window, cx);
+                });
             }))
             .on_action(cx.listener(|this, _: &RenameNext, window, cx| {
                 if this.inline_rename.is_some() {

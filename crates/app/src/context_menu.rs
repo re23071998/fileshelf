@@ -226,18 +226,23 @@ pub(crate) fn populate_view_menu(
     state: MenuViewState,
     include_ui_toggles: bool,
 ) -> PopupMenu {
-    let view_item = |icon: IconName, text: &'static str| {
+    let view_item = |icon: Icon, text: &'static str| {
         move |_: &mut Window, cx: &mut App| {
             h_flex()
                 .gap(px(8.0))
                 .items_center()
                 .child(
-                    Icon::new(icon.clone())
+                    icon.clone()
                         .size(px(14.0))
                         .text_color(cx.theme().muted_foreground),
                 )
                 .child(text)
         }
+    };
+    let large_icons_icon = || {
+        Icon::new(AssetIcon::GalleryVerticalEnd)
+            .size(px(14.0))
+            .rotate(radians(std::f32::consts::PI))
     };
     let mut menu = menu.action_context(focus);
     if state.is_home {
@@ -249,12 +254,12 @@ pub(crate) fn populate_view_menu(
             )
             .item(
                 PopupMenuItem::new("as Large Icons")
-                    .icon(Icon::new(IconName::LayoutDashboard).size(px(14.0)))
+                    .icon(large_icons_icon())
                     .disabled(true),
             )
             .item(
                 PopupMenuItem::new("as Icons")
-                    .icon(Icon::new(IconName::Square).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::LayoutGrid).size(px(14.0)))
                     .disabled(true),
             )
             .item(
@@ -264,12 +269,12 @@ pub(crate) fn populate_view_menu(
             )
             .item(
                 PopupMenuItem::new("as Tree Details")
-                    .icon(Icon::new(IconName::GalleryVerticalEnd).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::ListTree).size(px(14.0)))
                     .disabled(true),
             )
             .item(
                 PopupMenuItem::new("as Columns")
-                    .icon(Icon::new(IconName::PanelLeft).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::Columns3).size(px(14.0)))
                     .disabled(true),
             );
     } else {
@@ -277,32 +282,32 @@ pub(crate) fn populate_view_menu(
             .menu_element_with_check(
                 state.view_mode == ViewMode::Pictures,
                 Box::new(ViewAsPictures),
-                view_item(IconName::LayoutDashboard, "as Pictures"),
+                view_item(Icon::new(IconName::LayoutDashboard), "as Pictures"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::LargeIcons,
                 Box::new(ViewAsLargeIcons),
-                view_item(IconName::LayoutDashboard, "as Large Icons"),
+                view_item(large_icons_icon(), "as Large Icons"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::Icons,
                 Box::new(ViewAsIcons),
-                view_item(IconName::Square, "as Icons"),
+                view_item(Icon::new(AssetIcon::LayoutGrid), "as Icons"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::Details,
                 Box::new(ViewAsDetails),
-                view_item(IconName::Menu, "as Details"),
+                view_item(Icon::new(IconName::Menu), "as Details"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::TreeDetails,
                 Box::new(ViewAsTreeDetails),
-                view_item(IconName::GalleryVerticalEnd, "as Tree Details"),
+                view_item(Icon::new(AssetIcon::ListTree), "as Tree Details"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::Columns,
                 Box::new(ViewAsColumns),
-                view_item(IconName::PanelLeft, "as Columns"),
+                view_item(Icon::new(AssetIcon::Columns3), "as Columns"),
             );
     }
 
@@ -312,46 +317,36 @@ pub(crate) fn populate_view_menu(
             .menu_element_with_check(
                 state.sidebar_open,
                 Box::new(ToggleSidebar),
-                view_item(IconName::PanelLeft, "Show Left Sidebar"),
+                view_item(Icon::new(IconName::PanelLeft), "Show Left Sidebar"),
             )
             .menu_element_with_check(
                 state.right_panel_open,
                 Box::new(ToggleRightPanel),
-                view_item(IconName::PanelRight, "Show Right Panel"),
+                view_item(Icon::new(IconName::PanelRight), "Show Right Panel"),
             )
             .separator()
             .menu_element_with_check(
                 state.tab_bar_open,
                 Box::new(ToggleTabBar),
-                |_, cx| {
-                    h_flex()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(
-                            Icon::new(AssetIcon::AppWindow)
-                                .size(px(14.0))
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .child("Show Tab Bar")
-                },
+                view_item(Icon::new(AssetIcon::AppWindow), "Show Tab Bar"),
             );
         if state.is_home {
             menu = menu.item(
                 PopupMenuItem::new("Show Path Bar")
-                    .icon(Icon::new(IconName::ChevronRight).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::SquareSlash).size(px(14.0)))
                     .disabled(true),
             );
         } else {
             menu = menu.menu_element_with_check(
                 state.path_bar_open,
                 Box::new(TogglePathBar),
-                view_item(IconName::ChevronRight, "Show Path Bar"),
+                view_item(Icon::new(AssetIcon::SquareSlash), "Show Path Bar"),
             );
         }
         menu = menu.menu_element_with_check(
             state.status_bar_open,
             Box::new(ToggleStatusBar),
-            view_item(IconName::PanelBottom, "Show Status Bar"),
+            view_item(Icon::new(IconName::PanelBottom), "Show Status Bar"),
         );
     }
 
@@ -385,22 +380,22 @@ pub(crate) fn populate_view_menu(
         .menu_element_with_check(
             state.show_hidden,
             Box::new(ToggleHiddenFiles),
-            view_item(IconName::Eye, "Show Hidden Files"),
+            view_item(Icon::new(IconName::Eye), "Show Hidden Files"),
         )
         .menu_element_with_check(
             state.show_dotfiles,
             Box::new(ToggleDotfiles),
-            view_item(IconName::Asterisk, "Show Dotfiles"),
+            view_item(Icon::new(IconName::Asterisk), "Show Dotfiles"),
         )
         .menu_element_with_check(
             state.show_extensions,
             Box::new(ToggleFileExtensions),
-            view_item(IconName::FileText, "Show File Extensions"),
+            view_item(Icon::new(IconName::FileText), "Show File Extensions"),
         )
         .separator()
         .menu_element(
             Box::new(CustomizeView),
-            view_item(IconName::Settings2, "Customize View…"),
+            view_item(Icon::new(IconName::Settings2), "Customize View…"),
         )
 }
 
@@ -879,7 +874,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open to the Right")
-                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_right.clone();
                             let _ = s_right.update(cx, |s, cx| {
@@ -895,7 +890,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open Below")
-                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_below.clone();
                             let _ = s_below.update(cx, |s, cx| {
@@ -934,6 +929,94 @@ impl ExplorerShell {
                         }),
                 )
             }
+        });
+    }
+
+    /// Context menu for the Recycle Bin item in the sidebar: `Empty Recycle Bin` at the top with
+    /// a separator, followed by the standard open in tab/window/split actions.
+    pub(crate) fn open_recycle_bin_sidebar_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let dry_run = self.dry_run;
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+        let bin_path = VirtualLocation::RecycleBin.path();
+
+        self.show_context_menu(position, window, cx, move |menu, _, _| {
+            let s_empty = shell.clone();
+            let s_tab = shell.clone();
+            let s_right = shell.clone();
+            let s_below = shell.clone();
+            let p_tab = bin_path.clone();
+            let p_win = bin_path.clone();
+            let p_right = bin_path.clone();
+            let p_below = bin_path.clone();
+
+            menu.action_context(focus.clone())
+                .min_w(px(210.0))
+                .item(
+                    PopupMenuItem::new("Empty Recycle Bin")
+                        .icon(Icon::new(AssetIcon::Trash).size(px(14.0)))
+                        .on_click(move |_, window, cx| {
+                            let _ = s_empty.update(cx, |s, cx| {
+                                s.empty_recycle_bin(window, cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Open in new tab")
+                        .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_tab.clone();
+                            let _ = s_tab.update(cx, |s, cx| {
+                                s.open_new_tab_in_background(pane_id, p, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in new window")
+                        .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            open_explorer_window(Some(p_win.clone()), dry_run, cx);
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open to the Right")
+                        .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_right.clone();
+                            let _ = s_right.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Horizontal,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Open Below")
+                        .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
+                        .on_click(move |_, _, cx| {
+                            let p = p_below.clone();
+                            let _ = s_below.update(cx, |s, cx| {
+                                s.split_pane_with_dir(
+                                    pane_id,
+                                    SplitDirection::Vertical,
+                                    false,
+                                    p,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
         });
     }
 
@@ -990,7 +1073,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open to the Right")
-                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_right.clone();
                             let _ = s_right.update(cx, |s, cx| {
@@ -1006,7 +1089,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open Below")
-                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_below.clone();
                             let _ = s_below.update(cx, |s, cx| {
@@ -1148,7 +1231,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open to the Right")
-                        .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_right.clone();
                             let _ = s_right.update(cx, |s, cx| {
@@ -1164,7 +1247,7 @@ impl ExplorerShell {
                 )
                 .item(
                     PopupMenuItem::new("Open Below")
-                        .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let p = p_below.clone();
                             let _ = s_below.update(cx, |s, cx| {
@@ -1226,13 +1309,13 @@ impl ExplorerShell {
                     ))
                     .item(item_with_icon(
                         "Open to the Right",
-                        AssetIcon::PanelRight,
+                        AssetIcon::Columns2,
                         None,
                         true,
                     ))
                     .item(item_with_icon(
                         "Open Below",
-                        AssetIcon::PanelBottom,
+                        AssetIcon::Rows2,
                         None,
                         true,
                     ));
@@ -1265,7 +1348,7 @@ impl ExplorerShell {
             )
             .item(
                 PopupMenuItem::new("Open to the Right")
-                    .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                     .on_click(move |_, _, cx| {
                         let p = p_right.clone();
                         let _ = s_right.update(cx, |s, cx| {
@@ -1281,7 +1364,7 @@ impl ExplorerShell {
             )
             .item(
                 PopupMenuItem::new("Open Below")
-                    .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                    .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                     .on_click(move |_, _, cx| {
                         let p = p_below.clone();
                         let _ = s_below.update(cx, |s, cx| {
@@ -1316,6 +1399,35 @@ impl ExplorerShell {
         let undo_label = self.undo_stack.peek_undo().map(|op| op.label());
         let view_state = self.menu_view_state();
         let pane_dir = self.pane_active_dir(pane_id);
+        if VirtualLocation::from_path(&pane_dir) == Some(VirtualLocation::RecycleBin) {
+            let focus = self.focus_handle.clone();
+            let shell = cx.entity().downgrade();
+            self.show_context_menu(position, window, cx, move |menu, _, _| {
+                let s_restore = shell.clone();
+                let s_empty = shell.clone();
+                menu.action_context(focus.clone())
+                    .min_w(px(200.0))
+                    .item(
+                        PopupMenuItem::new("Restore All")
+                            .icon(Icon::new(AssetIcon::Undo2).size(px(14.0)))
+                            .on_click(move |_, window, cx| {
+                                let _ = s_restore.update(cx, |s, cx| {
+                                    s.restore_all_recycle_bin(window, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Empty Recycle Bin")
+                            .icon(Icon::new(AssetIcon::Trash).size(px(14.0)))
+                            .on_click(move |_, window, cx| {
+                                let _ = s_empty.update(cx, |s, cx| {
+                                    s.empty_recycle_bin(window, cx);
+                                });
+                            }),
+                    )
+            });
+            return;
+        }
         let dir_props = pane_dir.clone();
         let dir_term = pane_dir;
         let focus = self.focus_handle.clone();
@@ -1380,7 +1492,7 @@ impl ExplorerShell {
                     },
                 )
                 .submenu_with_icon(
-                    Some(Icon::new(AssetIcon::ListFilter).size(px(14.0))),
+                    Some(Icon::new(AssetIcon::ListCollapse).size(px(14.0))),
                     "Group by",
                     window,
                     cx,
@@ -1489,6 +1601,90 @@ impl ExplorerShell {
             .workspace
             .pane(pane_id)
             .is_some_and(|p| VirtualLocation::from_path(p.active_tab().path()).is_some());
+        let in_recycle_bin = self.workspace.pane(pane_id).is_some_and(|p| {
+            VirtualLocation::from_path(p.active_tab().path()) == Some(VirtualLocation::RecycleBin)
+        });
+        if in_recycle_bin {
+            let keys: Vec<String> = items
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let focus = self.focus_handle.clone();
+            let shell = cx.entity().downgrade();
+            self.show_context_menu(position, window, cx, move |menu, _, cx| {
+                let menu_weak = cx.entity().downgrade();
+                let s_restore = shell.clone();
+                let s_del = shell.clone();
+                let k_restore = keys.clone();
+                let k_del = keys.clone();
+                let m_restore = menu_weak.clone();
+                let m_del = menu_weak.clone();
+
+                menu.action_context(focus.clone())
+                    .min_w(px(220.0))
+                    .item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let sep = |cx: &App| {
+                                div()
+                                    .w(px(1.0))
+                                    .h(px(18.0))
+                                    .bg(cx.theme().border)
+                                    .flex_shrink_0()
+                            };
+                            let k1 = k_restore.clone();
+                            let k2 = k_del.clone();
+                            let s1 = s_restore.clone();
+                            let s2 = s_del.clone();
+                            let m1 = m_restore.clone();
+                            let m2 = m_del.clone();
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_around()
+                                .gap(px(4.0))
+                                .py(px(2.0))
+                                .child(build_quick_action_button(
+                                    "rb-ctx-restore",
+                                    AssetIcon::Undo2,
+                                    "Restore",
+                                    false,
+                                    cx,
+                                    move |window, cx| {
+                                        let _ = m1.update(cx, |_, cx| cx.emit(DismissEvent));
+                                        let k = k1.clone();
+                                        let _ = s1.update(cx, |s, cx| {
+                                            s.restore_recycle_items(k, window, cx);
+                                        });
+                                    },
+                                ))
+                                .child(sep(cx))
+                                .child(build_quick_action_button(
+                                    "rb-ctx-delete",
+                                    AssetIcon::Trash,
+                                    "Delete",
+                                    true,
+                                    cx,
+                                    move |window, cx| {
+                                        let _ = m2.update(cx, |_, cx| cx.emit(DismissEvent));
+                                        let k = k2.clone();
+                                        let _ = s2.update(cx, |s, cx| {
+                                            s.delete_recycle_items_permanently(k, window, cx);
+                                        });
+                                    },
+                                ))
+                        })
+                        .disabled(true),
+                    )
+                    .separator()
+                    .item(item_with_icon(
+                        "Properties",
+                        AssetIcon::Wrench,
+                        Some(Box::new(ShowProperties)),
+                        false,
+                    ))
+            });
+            return;
+        }
         let all_pinned_to_qa = kind == MenuKind::Folders
             && !in_archive
             && items.iter().all(|p| self.is_pinned_to_quick_access(p));
@@ -1644,7 +1840,7 @@ impl ExplorerShell {
                             )
                             .item(
                                 PopupMenuItem::new("Open to the Right")
-                                    .icon(Icon::new(AssetIcon::PanelRight).size(px(14.0)))
+                                    .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                                     .on_click(move |_, _, cx| {
                                         let dir = dir_left.clone();
                                         let _ = s_left.update(cx, |s, cx| {
@@ -1660,7 +1856,7 @@ impl ExplorerShell {
                             )
                             .item(
                                 PopupMenuItem::new("Open Below")
-                                    .icon(Icon::new(AssetIcon::PanelBottom).size(px(14.0)))
+                                    .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                                     .on_click(move |_, _, cx| {
                                         let dir = dir_bottom.clone();
                                         let _ = s_bottom.update(cx, |s, cx| {
@@ -1674,12 +1870,6 @@ impl ExplorerShell {
                                         });
                                     }),
                             );
-                        if in_virtual
-                            && let Some(item) =
-                                open_file_location_item(shell.clone(), pane_id, first.clone())
-                        {
-                            menu = menu.item(item);
-                        }
                         menu = menu.separator();
                     }
 

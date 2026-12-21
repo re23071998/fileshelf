@@ -22,6 +22,7 @@ gpui_kit::actions!(
         ToggleExplorerFavorites,
         ToggleExplorerRecent,
         ToggleExplorerFrequent,
+        ToggleExplorerRecycleBin,
         ToggleExplorerQuickAccess,
         ToggleExplorerThisPc,
         SortByName,

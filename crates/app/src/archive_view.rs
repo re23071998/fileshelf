@@ -350,3 +350,59 @@ pub fn extract_member_to_temp(archive: &Path, inner: &Path) -> anyhow::Result<Pa
     }
     Ok(out)
 }
+
+/// Extracts multiple `inners` from `archive` into a temp directory for deferred drag-out
+/// (`fe_win::dnd::drag_out_deferred`) and returns the extracted paths.
+pub fn extract_members_to_temp(archive: &Path, inners: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+    clean_temp();
+    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    let stem = archive
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".to_string());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let n = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let dir = temp_root().join(format!("{stem}-drag-{stamp:x}{n}"));
+
+    let mut opts = options(archive);
+    opts.only = inners
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    if let Err(e) = fe_archive::extract_with(archive, &dir, &opts, &mut |_| {}, &|| false) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let out: Vec<PathBuf> = inners
+        .iter()
+        .map(|inner| dir.join(inner))
+        .filter(|p| p.exists())
+        .collect();
+    if out.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir);
+        anyhow::bail!("No items were extracted from archive");
+    }
+    Ok(out)
+}
+
+/// Extracts selected `inners` from `archive` directly into `dest_dir` (flattening parent prefix
+/// of the current inner directory so dropped items land directly inside `dest_dir`).
+pub fn extract_members_to_dir(
+    archive: &Path,
+    inners: &[PathBuf],
+    dest_dir: &Path,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let extracted = extract_members_to_temp(archive, inners)?;
+    let mut created = Vec::with_capacity(extracted.len());
+    for src in extracted {
+        if let Some(name) = src.file_name() {
+            let dst = dest_dir.join(name);
+            fe_win::fileops::transfer(fe_win::Transfer::Copy, std::slice::from_ref(&src), dest_dir)?;
+            created.push(dst);
+        }
+    }
+    Ok(created)
+}

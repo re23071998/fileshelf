@@ -61,10 +61,6 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
   - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
   - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
-- [ ] **Recycle Bin Support (`fe-win::recycle`)**
-  - Browse `shell:RecycleBinFolder` (showing original location & date deleted).
-  - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete permanently** from Recycle Bin.
-  - Surface Recycle Bin entry in sidebar / Go menu.
 - [ ] **Recursive Search (Beyond Current-Folder Filter)**
   - Add recursive subfolder search (name, extension, size, date modified) with async streaming results and "Open file location" on results.
   - Optional fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
@@ -79,24 +75,23 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 ### Priority 2 — File Operations & Archive Hardening
 
-- [ ] **In-Archive Editing & Deferred Drag-Out**
-  - `fe-archive::edit` and `fe-archive::convert` are already ported — wire them into `fe-app`:
-    - Paste or drag-and-drop files into an open editable archive (`.zip`, `.7z`, `.tar*`).
-    - Delete, rename, and create folders inside editable archives.
-    - Dragging items *out* of an open archive using `fe_win::dnd::drag_out_deferred` (extract on demand when dropped).
-    - "Convert archive…" dialog (e.g., `.rar` → `.zip` / `.7z` / `.tar.zst`).
-- [ ] **Clipboard Polish**
-  - **Paste clipboard image / text as file** (e.g. `Ctrl+V` when clipboard has a screenshot or text saves `Clipboard Image.png` / `Clipboard Text.txt` — `fe_win::clipboard::get_content` is already implemented!).
-  - **Cut item visual dimming**: render entries in `self.cut_paths` at reduced opacity (`~0.5`) across all views until pasted or clipboard changes.
-  - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
-- [ ] **File-Op Resilience & Edge Cases**
-  - **"File in use" / Locked-file handling** (`rf-win::holders` / `lockers`): detect which process holds a file lock during delete/move and offer Retry / Skip / Cancel.
-  - **Low disk space check** (`NoRoom` callback already exists in `fe_win::fileops::Tracker` — wire UI dialog before/during large copies).
-  - **Optional fast copy / fast delete engine** (`rf-win::fastcopy` / `fastdelete`) for large multi-file trees with accurate per-byte progress and Pause/Resume.
-  - **Undo/Redo completeness**: verify undo for batch rename, `New Folder from Selection`, and Recycle Bin restore accuracy.
-- [ ] **Native Windows Context Menu ("Show more options")**
-  - Add a "Show more options" (`Shift+F10` / `Shift+Right-Click`) entry that opens the native Win32 `IContextMenu2`/`IContextMenu3` shell menu (for 3rd-party extensions like Git, 7-Zip, antivirus, Dropbox, TortoiseGit) with `uxtheme` dark menu theming (`rf-win::ctxmenu` + `menu_theme`).
-
+- [x] **Clipboard Polish**
+  - **Paste clipboard image / text as file** (`Ctrl+V` when clipboard has a screenshot or text saves `Clipboard Image YYYY-MM-DD HHMMSS.png` / `Clipboard Text YYYY-MM-DD HHMMSS.txt`).
+  - **Cut item visual dimming**: entries in `self.cut_paths` render at `0.5` opacity across all 6 view modes until pasted, cancelled with `Esc`, or the OS clipboard sequence changes.
+- [x] **Recycle Bin Support (`fe-win::recycle`)**
+  - Browse `shell:RecycleBinFolder` (showing `Original Location` & `Date Deleted`).
+  - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete** permanently from Recycle Bin (via context menu and `Delete` key).
+  - Surfaced Recycle Bin in the Explorer sidebar section and More menu below Frequent (hidden by default, toggleable from the Explorer section's More menu) and in the Go menu.
+  - Sidebar Recycle Bin context menu: `Empty Recycle Bin` at the top with separator, followed by `Open in new tab` / `Open in new window` / `Open to the Right` / `Open Below`.
+  - Context menu for items in Recycle Bin: top quick-action row `[Restore | Delete]`, then `Properties` (wrench icon) below; background menu has `Restore All` and `Empty Recycle Bin`.
+- [x] **File-Op Resilience & Edge Cases**
+  - **"File in use" / Locked-file handling**: wired `Tracker.in_use` to `open_in_use_dialog` (`Try Again` / `Skip`) during Delete and Move.
+  - **Low disk space check**: wired `Tracker.no_room` to `open_low_disk_dialog` (`Try Again` / `Continue Anyway` / `Cancel`) during transfers.
+  - **Undo/Redo completeness**: 2-phase cyclic-swap-safe batch rename undo/redo, unified `UndoOp::GroupIntoFolder` for `New Folder from Selection`, and true shell-verb Recycle Bin restore (`fe_win::recycle::restore_by_keys`) on undo.
+- [x] **In-Archive Editing & Deferred Drag-Out**
+  - Wired `fe-archive::edit` into `fe-app`: paste or drag-and-drop disk files into open editable archives (`.zip`, `.7z`, `.tar*`), delete, inline rename, and create folders inside editable archives.
+  - Dragging items *out* of an open archive extracts directly into disk folders (always copy) for in-app drops and launches `fe_win::dnd::drag_out_deferred` for outbound drags to Explorer/Desktop.
+	
 ### Priority 3 — Navigation, Selection & Drag-and-Drop Polish
 
 - [ ] **Type-Ahead Jump-to-Item**
@@ -110,6 +105,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 ### Priority 4 — UI Completeness & Customization
 
 - [ ] **Wire Remaining UI Placeholders**
+  - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
   - `Customize View…` (currently shows "not implemented yet" notification): column visibility, widths, and ordering in Details/Tree Details, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
   - `More Pane Actions` (`...` button on tab strip in `views.rs`, currently no-op): Close Pane, Close Other Tabs, Duplicate Tab, View/Sort shortcuts.
   - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog) and `Help → About` dialog.
@@ -126,6 +122,8 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [ ] **File & Folder Tools**: Duplicate file finder (`duplicates`), Disk space treemap analyzer (`diskusage` / `treemap`), Folder/File diff & compare (`panecompare` / `treecompare` / `filediff`), On-demand file hash (`hash`) & folder size (`foldersize`).
 - [ ] **Developer & Cloud Integrations**: Git status indicators (`rf-win::git`), Cloud sync-state badges (`syncroots` / `overlays`), SFTP / FTP remote browsing (`sftp` / `ftp`).
 - [ ] **Productivity**: Expanded Command Palette (`Ctrl+Shift+P` / `Ctrl+K`), File tags / color labels (`tags`), Bulk media/document conversion (`convert_*`), Localization (`locales`).
+- [ ] **Native Windows Context Menu ("Show more options")**
+  - Add a "Show more options" (`Shift+F10` / `Shift+Right-Click`) entry that opens the native Win32 `IContextMenu2`/`IContextMenu3` shell menu (for 3rd-party extensions like Git, 7-Zip, antivirus, Dropbox, TortoiseGit) with `uxtheme` dark menu theming (`rf-win::ctxmenu` + `menu_theme`).
 
 ---
 

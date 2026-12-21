@@ -394,6 +394,7 @@ pub enum VirtualLocation {
     Favorites,
     Recent,
     Frequent,
+    RecycleBin,
 }
 
 impl VirtualLocation {
@@ -404,6 +405,7 @@ impl VirtualLocation {
             "shell:Favorites" => Some(Self::Favorites),
             "shell:Recent" => Some(Self::Recent),
             "shell:Frequent" => Some(Self::Frequent),
+            "shell:RecycleBinFolder" => Some(Self::RecycleBin),
             _ => None,
         }
     }
@@ -415,6 +417,7 @@ impl VirtualLocation {
             Self::Favorites => PathBuf::from("shell:Favorites"),
             Self::Recent => PathBuf::from("shell:Recent"),
             Self::Frequent => PathBuf::from("shell:Frequent"),
+            Self::RecycleBin => PathBuf::from("shell:RecycleBinFolder"),
         }
     }
 
@@ -425,6 +428,7 @@ impl VirtualLocation {
             Self::Favorites => "Favorites",
             Self::Recent => "Recent",
             Self::Frequent => "Frequent",
+            Self::RecycleBin => "Recycle Bin",
         }
     }
 }

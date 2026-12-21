@@ -253,6 +253,56 @@ impl ExplorerShell {
         let target_path = old_path.with_file_name(&new_name);
         let old_for_undo = old_path.clone();
         let new_for_op = new_name.clone();
+        if let Some((archive, inner)) = crate::archive_view::split_inside(&old_path) {
+            if !fe_archive::edit::is_editable(&archive) {
+                window.focus(&self.focus_handle, cx);
+                open_error_dialog(
+                    window,
+                    cx,
+                    "Read-Only Archive",
+                    "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
+                );
+                return;
+            }
+            let inner_str = inner.to_string_lossy().replace('\\', "/");
+            cx.spawn_in(window, async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let opts = crate::archive_view::options(&archive);
+                        let out = fe_archive::edit::rename(
+                            &archive,
+                            &inner_str,
+                            &new_for_op,
+                            &opts,
+                            &mut |_| {},
+                            &|| false,
+                        );
+                        crate::archive_view::forget(&archive);
+                        out
+                    })
+                    .await;
+                let _ = this.update_in(cx, |shell, window, cx| match res {
+                    Ok(_) => {
+                        if let Some(pane) = shell.workspace.pane_mut(pane_id) {
+                            pane.active_tab_mut().select_all(&[target_path]);
+                        }
+                        shell.reload_all_panes(cx);
+                        if let Some(next) = next_path {
+                            shell.select_single_and_rename(pane_id, next, window, cx);
+                        } else {
+                            window.focus(&shell.focus_handle, cx);
+                        }
+                    }
+                    Err(err) => {
+                        window.focus(&shell.focus_handle, cx);
+                        open_error_dialog(window, cx, "Archive Rename Failed", err.to_string());
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()

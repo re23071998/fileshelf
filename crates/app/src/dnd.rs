@@ -60,14 +60,31 @@ impl DraggedItems {
     }
 
     /// Build an outbound platform drag payload when the pointer leaves the window.
-    /// Returns `None` if any dragged path is virtual (e.g. inside an archive).
+    /// For items inside an archive, starts a deferred OLE drag (`drag_out_deferred`) on the drag
+    /// STA lane so members are extracted on demand when dropped in Explorer/Desktop.
     pub(crate) fn to_external_payload(&self) -> Option<ExternalDragPayload> {
-        if self.paths.is_empty()
-            || self
-                .paths
-                .iter()
-                .any(|p| archive_view::split_inside(p).is_some())
-        {
+        if self.paths.is_empty() {
+            return None;
+        }
+        let archive_members: Vec<(PathBuf, PathBuf)> = self
+            .paths
+            .iter()
+            .filter_map(|p| archive_view::split_inside(p))
+            .collect();
+        if !archive_members.is_empty() {
+            if archive_members.len() == self.paths.len() {
+                let archive = archive_members[0].0.clone();
+                if archive_members.iter().all(|(a, _)| a == &archive) {
+                    let inners: Vec<PathBuf> =
+                        archive_members.into_iter().map(|(_, i)| i).collect();
+                    let ready = std::thread::spawn(move || {
+                        archive_view::extract_members_to_temp(&archive, &inners)
+                    });
+                    fe_win::sta::run_drag(move |owner| {
+                        let _ = fe_win::dnd::drag_out_deferred(owner, 0, ready);
+                    });
+                }
+            }
             return None;
         }
         let entries = self.paths.iter().map(|p| (p.clone(), p.is_dir()));
@@ -450,8 +467,13 @@ impl Render for DragPreview {
 }
 
 /// Resolve whether dropping `sources` onto `dest_dir` with `modifiers` should Copy or Move.
-/// Holding Ctrl forces Copy; Shift does not override the default.
+/// Archive drops (in or out) are always Copy; holding Ctrl forces Copy.
 pub(crate) fn resolve_transfer(sources: &[PathBuf], dest_dir: &Path, modifiers: Modifiers) -> Transfer {
+    if archive_view::split(dest_dir).is_some()
+        || sources.iter().any(|p| archive_view::split_inside(p).is_some())
+    {
+        return Transfer::Copy;
+    }
     fe_win::dnd::default_transfer(sources, dest_dir, modifiers.control, false)
 }
 
@@ -461,13 +483,17 @@ pub(crate) fn can_drop_paths_into_dir(
     dest_dir: &Path,
     modifiers: Modifiers,
 ) -> bool {
-    if sources.is_empty()
-        || archive_view::split_inside(dest_dir).is_some()
-        || sources
-            .iter()
-            .any(|p| archive_view::split_inside(p).is_some())
-    {
+    if sources.is_empty() {
         return false;
+    }
+    let src_in_archive = sources.iter().any(|p| archive_view::split_inside(p).is_some());
+    if let Some((archive, _)) = archive_view::split(dest_dir) {
+        // Dropping disk items into an editable archive is allowed (not archive-to-archive).
+        return !src_in_archive && fe_archive::edit::is_editable(&archive);
+    }
+    if src_in_archive {
+        // Dropping archive members onto any normal disk folder extracts them as a copy.
+        return fe_core::VirtualLocation::from_path(dest_dir).is_none();
     }
     let kind = resolve_transfer(sources, dest_dir, modifiers);
     !fe_win::dnd::is_invalid_drop_as(sources, dest_dir, kind)

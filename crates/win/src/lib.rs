@@ -11,6 +11,7 @@ pub mod netprobe;
 pub mod openwith;
 pub mod popup;
 pub mod props;
+pub mod recycle;
 pub mod shell;
 pub mod shortcut;
 pub mod sta;
@@ -34,6 +35,7 @@ pub use popup::{
     cursor_screen_pos, hide_drag_popup, make_drag_popup, move_drag_popup, scale_at_screen,
 };
 pub use props::Editable as EditableProps;
+pub use recycle::RecycleItem;
 pub use shell::{
     default_app_executable, default_open_icon, open_in_terminal, open_path, open_with_dialog,
     properties, run_as_admin,

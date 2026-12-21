@@ -123,6 +123,9 @@ fn parse_virtual_shortcut(lower: &str) -> Option<VirtualLocation> {
         "favorites" | "favourites" => Some(VirtualLocation::Favorites),
         "recent" => Some(VirtualLocation::Recent),
         "frequent" => Some(VirtualLocation::Frequent),
+        "recycle bin" | "recyclebin" | "trash" | "shell:recyclebinfolder" => {
+            Some(VirtualLocation::RecycleBin)
+        }
         _ => None,
     }
 }

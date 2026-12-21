@@ -344,6 +344,7 @@ pub fn list_virtual_location(location: VirtualLocation) -> anyhow::Result<Vec<Fi
                 VirtualLocation::Favorites => grouping == 3 && is_pinned,
                 VirtualLocation::Recent => grouping == 3 && !is_pinned,
                 VirtualLocation::Frequent => grouping == 1 && !is_pinned,
+                VirtualLocation::RecycleBin => false,
             };
             if !matches {
                 continue;

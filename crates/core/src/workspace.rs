@@ -685,6 +685,7 @@ pub struct WorkspaceState {
     explorer_show_favorites: bool,
     explorer_show_recent: bool,
     explorer_show_frequent: bool,
+    explorer_show_recycle_bin: bool,
     explorer_show_quick_access: bool,
     explorer_show_this_pc: bool,
     explorer_quick_access_expanded: bool,
@@ -717,6 +718,7 @@ impl WorkspaceState {
             explorer_show_favorites: true,
             explorer_show_recent: true,
             explorer_show_frequent: true,
+            explorer_show_recycle_bin: false,
             explorer_show_quick_access: true,
             explorer_show_this_pc: true,
             explorer_quick_access_expanded: true,
@@ -1041,6 +1043,14 @@ impl WorkspaceState {
 
     pub fn toggle_explorer_frequent(&mut self) {
         self.explorer_show_frequent = !self.explorer_show_frequent;
+    }
+
+    pub fn explorer_show_recycle_bin(&self) -> bool {
+        self.explorer_show_recycle_bin
+    }
+
+    pub fn toggle_explorer_recycle_bin(&mut self) {
+        self.explorer_show_recycle_bin = !self.explorer_show_recycle_bin;
     }
 
     pub fn explorer_show_quick_access(&self) -> bool {
