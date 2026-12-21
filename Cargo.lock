@@ -1643,6 +1643,7 @@ dependencies = [
  "env_logger",
  "fe-archive",
  "fe-core",
+ "fe-dialog",
  "fe-win",
  "gpui-kit",
  "image",
@@ -1681,6 +1682,16 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "fe-dialog"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

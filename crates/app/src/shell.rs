@@ -191,6 +191,7 @@ pub struct ExplorerShell {
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
     pub(crate) recycle_items: HashMap<PathBuf, fe_win::RecycleItem>,
     pub(crate) right_panel: crate::right_panel::RightPanelState,
+    pub(crate) picker: Option<Rc<crate::picker::PickSession>>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_popup: crate::search_popup::SearchPopupState,
@@ -288,7 +289,27 @@ impl ExplorerShell {
         };
         let start_dir = initial_dir.unwrap_or(default_home);
         let workspace = WorkspaceState::new(start_dir);
-        Self::new_with_workspace(workspace, app_settings, dry_run, window, cx)
+        Self::new_with_workspace(workspace, app_settings, None, dry_run, window, cx)
+    }
+
+    pub fn new_picker(
+        start_dir: PathBuf,
+        extra_tabs: Vec<PathBuf>,
+        session: Rc<crate::picker::PickSession>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let app_settings = crate::settings::app_settings(cx);
+        let mut workspace = WorkspaceState::new(start_dir);
+        let pane_id = workspace.active_pane_id();
+        for dir in extra_tabs {
+            workspace.open_new_tab(pane_id, dir);
+        }
+        if let Some(pane) = workspace.pane_mut(pane_id) {
+            pane.select_tab(0);
+        }
+        Self::new_with_workspace(workspace, app_settings, Some(session), dry_run, window, cx)
     }
 
     pub fn new_restored(
@@ -308,12 +329,13 @@ impl ExplorerShell {
         };
         let workspace =
             WorkspaceState::from_saved_split(saved.root, saved.active_pane_index, fallback_dir);
-        Self::new_with_workspace(workspace, app_settings, dry_run, window, cx)
+        Self::new_with_workspace(workspace, app_settings, None, dry_run, window, cx)
     }
 
     fn new_with_workspace(
         mut workspace: WorkspaceState,
         app_settings: AppSettings,
+        picker: Option<Rc<crate::picker::PickSession>>,
         dry_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -461,13 +483,20 @@ impl ExplorerShell {
             pane_widths.insert(*pane_id, Rc::new(Cell::new(1024.0)));
         }
 
-        let bounds_sub = cx.observe_window_bounds(window, |_, _, cx| {
-            crate::settings::schedule_session_save(cx);
+        let is_picker = picker.is_some();
+        let bounds_sub = cx.observe_window_bounds(window, move |_, _, cx| {
+            if !is_picker {
+                crate::settings::schedule_session_save(cx);
+            }
         });
 
         let win_id = window.window_handle().window_id();
         window.on_window_should_close(cx, move |window, cx| {
-            crate::settings::save_session_on_window_close(win_id, window.window_bounds(), cx);
+            if is_picker {
+                crate::picker::remember_picker_size(window, cx);
+            } else {
+                crate::settings::save_session_on_window_close(win_id, window.window_bounds(), cx);
+            }
             true
         });
 
@@ -546,6 +575,7 @@ impl ExplorerShell {
             open_with_cache: HashMap::new(),
             recycle_items: HashMap::new(),
             right_panel: crate::right_panel::RightPanelState::default(),
+            picker,
             focus_handle,
             search_input,
             search_popup: crate::search_popup::SearchPopupState::default(),
@@ -1748,7 +1778,10 @@ impl ExplorerShell {
         let filtered: Vec<FileEntry> = listing
             .entries
             .iter()
-            .filter(|e| filter.is_empty() || filter.matches(e))
+            .filter(|e| {
+                (filter.is_empty() || filter.matches(e))
+                    && self.picker.as_ref().is_none_or(|p| p.allows_entry(e))
+            })
             .cloned()
             .collect();
 
@@ -1846,6 +1879,9 @@ impl ExplorerShell {
     }
 
     pub(crate) fn schedule_preview_upgrade(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.picker.as_ref() {
+            p.touched.set(true);
+        }
         let now = Instant::now();
         let rapid = now.duration_since(self.last_selection_at) < Duration::from_millis(120);
         self.last_selection_at = now;
@@ -2016,7 +2052,10 @@ impl ExplorerShell {
         let filtered: Vec<FileEntry> = listing
             .entries
             .iter()
-            .filter(|e| filter.is_empty() || filter.matches(e))
+            .filter(|e| {
+                (filter.is_empty() || filter.matches(e))
+                    && self.picker.as_ref().is_none_or(|p| p.allows_entry(e))
+            })
             .cloned()
             .collect();
         let Some(pane) = self.workspace.pane(pane_id) else {
@@ -2053,13 +2092,24 @@ impl ExplorerShell {
                 .map(|l| {
                     l.entries
                         .iter()
-                        .filter(|e| name_filter.is_empty() || name_filter.matches(e))
+                        .filter(|e| {
+                            (name_filter.is_empty() || name_filter.matches(e))
+                                && self.picker.as_ref().is_none_or(|p| p.allows_entry(e))
+                        })
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default()
         } else if let Some(dir) = tab.column_chain().get(col_ix - 1) {
-            self.subdir_cache.get(dir).cloned().unwrap_or_default()
+            self.subdir_cache
+                .get(dir)
+                .map(|list| {
+                    list.iter()
+                        .filter(|e| self.picker.as_ref().is_none_or(|p| p.allows_entry(e)))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -2646,6 +2696,9 @@ impl ExplorerShell {
             }
         };
         let Some(entry) = entry else {
+            if self.picker.is_some() {
+                crate::picker::accept(self, window, cx);
+            }
             return;
         };
         self.open_item(
@@ -3261,7 +3314,11 @@ impl Render for ExplorerShell {
                 self.cut_clipboard_seq = None;
             }
         }
-        let classic_status_bar_visible = self.workspace.status_bar_visible()
+        if self.picker.is_some() {
+            crate::picker::sync_selection(self, window, cx);
+        }
+        let classic_status_bar_visible = self.picker.is_none()
+            && self.workspace.status_bar_visible()
             && self.workspace.status_bar_style() == StatusBarStyle::Classic;
 
         v_flex()
@@ -3847,6 +3904,10 @@ impl Render for ExplorerShell {
                     cx.notify();
                     return;
                 }
+                if this.picker.is_some() {
+                    crate::picker::cancel(this, window, cx);
+                    return;
+                }
                 let pane_id = this.workspace.active_pane_id();
                 let before = this.snapshot_selection(pane_id);
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
@@ -4000,6 +4061,9 @@ impl Render for ExplorerShell {
             )
             .when(classic_status_bar_visible, |this| {
                 this.child(self.render_status_bar(cx))
+            })
+            .when_some(crate::picker::render_picker_bar(self, window, cx), |this, bar| {
+                this.child(bar)
             })
             .when_some(
                 self.context_menu

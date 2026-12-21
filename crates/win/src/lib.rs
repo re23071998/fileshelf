@@ -1,7 +1,11 @@
 pub mod clipboard;
 pub mod collate;
+pub mod default_fm;
+pub mod default_fm_undo;
+pub mod dialog_reg;
 pub mod dnd;
 pub mod drives;
+pub mod explorer_catch;
 pub mod fileops;
 pub mod icons;
 pub mod known;
@@ -15,9 +19,11 @@ pub mod props;
 pub mod recycle;
 pub mod shell;
 pub mod shortcut;
+pub mod single_instance;
 pub mod sta;
 pub mod watch;
 pub mod wide;
+pub mod window;
 
 pub use drives::{drive_mask, visible_drives as list_drives};
 pub use fileops::{ByteProgress, Held, HeldSkipped, InUse, IntoOwnFolder, NoRoom, Tracker, Transfer};

@@ -1,0 +1,20 @@
+[package]
+name = "fe-dialog"
+description = "file-explorer-re as the Open / Save dialog: a COM server DLL loaded into other apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "file_explorer_re_dialog"
+# Both the COM server DLL loaded by other apps and an rlib for fe-app to share proto types.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core.workspace = true

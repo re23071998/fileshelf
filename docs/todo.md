@@ -72,9 +72,9 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [x] **Favorites & Windows Quick Access Sync (Sidebar & Context Menu)**
   - Wired Windows 11 Quick Access (`pintohome`/`unpinfromhome`, DnD reorder & between-item pinning), Favorites (`pintohomefile`/`unpinfromhomefile`), Recent, and Frequent folders (sorted by `PKEY_DATE_ACCESSED` with manual sort disabled and `Date Accessed` / `Location` Details columns).
   - Wired Windows `SHAddToRecentDocs` recording across all file-open paths (`open_path`, `open_path_with_sort`, `open_with_dialog`, and `openwith::invoke`).
-- [ ] **Single-Instance & CLI Path Arguments**
-  - Accept folder/file paths and `--select <path>` on the command line.
-  - Forward subsequent launches to an existing instance (new tab or focused window) via named pipe + mutex (`rf-win::single_instance`).
+- [x] **Single-Instance & CLI Path Arguments**
+  - Accepts folder/file paths, `shell:RecycleBinFolder`, `shell:MyComputerFolder`, `--select <path>` / `/select,<path>`, and `--pick <pipe>` on the command line.
+  - Forwards subsequent launches to the running primary instance via named pipe + mutex (`fe-win::single_instance`) and hands non-folder shell places (`::{CLSID}`, `shell:...`) back to Explorer with loop-guard protection.
 
 ### Priority 2 — File Operations & Archive Hardening
 
@@ -133,5 +133,5 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 ## 3. Deferred Until Core Is Solid (Already Specced)
 
 Tracked in [`docs/porting-win11-hooks.md`](porting-win11-hooks.md):
-- [ ] **Open / Save File Dialog COM Server** (`fe-dialog` cdylib + `dialog_reg.rs` + `--pick <pipe>` mode in `fe-app`).
-- [ ] **Default Windows File Explorer Replacement** (`default_fm.rs`, `default_fm_undo.rs`, `Win+E`, HKCU `Folder\shell` verbs, optional `explorer_catch.rs`).
+- [x] **Open / Save File Dialog COM Server** (`fe-dialog` cdylib `file_explorer_re_dialog.dll` + `fe-win::dialog_reg` + `--pick <pipe>` mode in `fe-app` + `File → Windows Integration` toggle).
+- [x] **Default Windows File Explorer Replacement** (`fe-win::default_fm`, `default_fm_undo`, `Win+E`, HKCU `Folder\shell` / Recycle Bin / This PC verbs, optional `explorer_catch`, and `File → Windows Integration` toggles).

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod actions;
 mod address_bar;
@@ -14,6 +14,7 @@ mod dnd;
 mod file_ops;
 mod home;
 mod photos;
+mod picker;
 mod progress_window;
 mod rename;
 mod right_panel;
@@ -24,14 +25,122 @@ mod title_menus;
 mod views;
 mod windows;
 
+use crossbeam_channel as channel;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 
 use crate::actions::register_keybindings;
 use crate::shell::ExplorerShell;
 
+const SELECT_PREFIX: &str = "\u{1}select:";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LaunchCommand {
+    Normal,
+    OpenPath(PathBuf),
+    Select(PathBuf),
+    Pick(String),
+}
+
+impl LaunchCommand {
+    fn to_ipc_message(&self) -> String {
+        match self {
+            Self::Normal => String::new(),
+            Self::OpenPath(p) => p.to_string_lossy().into_owned(),
+            Self::Select(p) => format!("{SELECT_PREFIX}{}", p.to_string_lossy()),
+            Self::Pick(pipe) => format!("{}{pipe}", picker::PICK_PREFIX),
+        }
+    }
+
+    fn from_ipc_message(msg: &str) -> Self {
+        if let Some(pipe) = msg.strip_prefix(picker::PICK_PREFIX) {
+            return Self::Pick(pipe.to_string());
+        }
+        if let Some(path) = msg.strip_prefix(SELECT_PREFIX) {
+            return Self::Select(PathBuf::from(path));
+        }
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
+            Self::Normal
+        } else {
+            Self::OpenPath(PathBuf::from(trimmed))
+        }
+    }
+}
+
+fn map_shell_arg(raw: &str) -> Option<PathBuf> {
+    let a = raw.trim().trim_matches('"');
+    if a.eq_ignore_ascii_case("shell:RecycleBinFolder") {
+        return Some(fe_core::VirtualLocation::RecycleBin.path());
+    }
+    if a.eq_ignore_ascii_case("shell:MyComputerFolder") {
+        return Some(fe_core::VirtualLocation::Home.path());
+    }
+    None
+}
+
+fn parse_cli_args(args: &[String]) -> LaunchCommand {
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--dry-run" {
+            i += 1;
+            continue;
+        }
+        if arg == "--pick" {
+            if let Some(pipe) = args.get(i + 1) {
+                return LaunchCommand::Pick(pipe.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if arg == "--select" {
+            if let Some(path) = args.get(i + 1) {
+                return LaunchCommand::Select(PathBuf::from(path.trim_matches('"')));
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = arg
+            .strip_prefix("/select,")
+            .or_else(|| arg.strip_prefix("/SELECT,"))
+        {
+            let target = rest.trim().trim_matches('"');
+            if !target.is_empty() {
+                return LaunchCommand::Select(PathBuf::from(target));
+            }
+            i += 1;
+            continue;
+        }
+        if !arg.starts_with("--") {
+            if let Some(mapped) = map_shell_arg(arg) {
+                return LaunchCommand::OpenPath(mapped);
+            }
+            let cleaned = arg.trim().trim_matches('"');
+            if !cleaned.is_empty() {
+                let p = PathBuf::from(cleaned);
+                if p.is_file() {
+                    return LaunchCommand::Select(p);
+                }
+                return LaunchCommand::OpenPath(p);
+            }
+        }
+        i += 1;
+    }
+    LaunchCommand::Normal
+}
+
 pub(crate) fn open_explorer_window(initial_dir: Option<PathBuf>, dry_run: bool, cx: &mut App) {
-    open_explorer_window_with_options(initial_dir, None, dry_run, cx);
+    open_explorer_window_with_options(initial_dir, None, None, dry_run, cx);
+}
+
+pub(crate) fn open_explorer_window_selecting(
+    dir: PathBuf,
+    select_path: PathBuf,
+    dry_run: bool,
+    cx: &mut App,
+) {
+    open_explorer_window_with_options(Some(dir), Some(select_path), None, dry_run, cx);
 }
 
 pub(crate) fn open_explorer_window_from_saved(
@@ -39,16 +148,16 @@ pub(crate) fn open_explorer_window_from_saved(
     dry_run: bool,
     cx: &mut App,
 ) {
-    open_explorer_window_with_options(None, Some(saved), dry_run, cx);
+    open_explorer_window_with_options(None, None, Some(saved), dry_run, cx);
 }
 
 fn open_explorer_window_with_options(
     initial_dir: Option<PathBuf>,
+    select_path: Option<PathBuf>,
     saved: Option<fe_core::SavedWindow>,
     dry_run: bool,
     cx: &mut App,
 ) {
-    // 40px activity bar + 166px left panel + 1024px (7x136px tiles + 6x8px gaps + 24px padding) + 12px margin
     let window_bounds = saved
         .as_ref()
         .and_then(|s| s.bounds)
@@ -73,13 +182,46 @@ fn open_explorer_window_with_options(
         let win_handle = window.window_handle();
         let entity = cx.new(|cx| match saved {
             Some(saved_window) => ExplorerShell::new_restored(saved_window, dry_run, window, cx),
-            None => ExplorerShell::new_at(initial_dir, dry_run, window, cx),
+            None => {
+                let mut shell = ExplorerShell::new_at(initial_dir, dry_run, window, cx);
+                if let Some(sel) = select_path {
+                    let pane_id = shell.workspace.active_pane_id();
+                    if let Some(pane) = shell.workspace.pane_mut(pane_id) {
+                        pane.active_tab_mut().select_all(&[sel]);
+                    }
+                }
+                shell
+            }
         });
         windows::register_window(win_handle, entity.downgrade(), cx);
         settings::schedule_session_save(cx);
+        window.activate_window();
+        let hwnd = crate::picker::hwnd_of(window);
+        if hwnd != 0 {
+            std::thread::spawn(move || fe_win::window::bring_to_front(hwnd));
+        }
         entity
     })
     .detach_and_log_err(cx);
+}
+
+/// Runs startup safety healing for HKCU registrations so a moved/deleted build never breaks
+/// Windows folder opens or Open/Save dialogs.
+fn heal_win11_registrations() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe.to_string_lossy().into_owned();
+    let _ = fe_win::default_fm::heal(&exe_str, fe_win::default_fm::CLASSES);
+    let _ = fe_win::default_fm::add_archives(&exe_str, fe_win::default_fm::CLASSES);
+
+    if let Some(dll) = exe.parent().map(|d| d.join(fe_win::dialog_reg::DLL_NAME)) {
+        if dll.exists() {
+            let dll_str = dll.to_string_lossy().into_owned();
+            let _ = fe_win::dialog_reg::heal(&dll_str, fe_win::dialog_reg::CLASSES);
+        }
+    }
+    let _ = fe_win::dialog_reg::drop_dangling(fe_win::dialog_reg::CLASSES);
 }
 
 struct FeAssets;
@@ -103,6 +245,27 @@ impl gpui_kit::AssetSource for FeAssets {
     }
 }
 
+fn dispatch_command(cmd: LaunchCommand, dry_run: bool, cx: &mut App) {
+    match cmd {
+        LaunchCommand::Pick(pipe) => {
+            picker::begin(pipe, dry_run, cx);
+        }
+        LaunchCommand::Select(target) => {
+            let parent = target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(fe_win::default_start_dir);
+            open_explorer_window_selecting(parent, target, dry_run, cx);
+        }
+        LaunchCommand::OpenPath(path) => {
+            open_explorer_window(Some(path), dry_run, cx);
+        }
+        LaunchCommand::Normal => {
+            open_explorer_window(None, dry_run, cx);
+        }
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -112,8 +275,56 @@ fn main() {
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     fe_core::set_char_collator(fe_win::collate::compare_chars);
-    let dry_run = std::env::args().any(|a| a == "--dry-run")
+
+    let raw_args: Vec<String> = std::env::args().collect();
+    let dry_run = raw_args.iter().any(|a| a == "--dry-run")
         || std::env::var("FE_DRY_RUN").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    // Forward non-folder shell places (e.g. Control Panel `::{CLSID}`, `shell:Fonts`) back to
+    // Windows File Explorer without looping.
+    if let Some(first_non_flag) = raw_args.iter().skip(1).find(|a| !a.starts_with("--")) {
+        if map_shell_arg(first_non_flag).is_none()
+            && !first_non_flag.starts_with("/select,")
+            && !first_non_flag.starts_with("/SELECT,")
+            && fe_win::default_fm::is_shell_place(first_non_flag)
+        {
+            if !fe_win::default_fm::forwarded_recently(first_non_flag) {
+                fe_win::default_fm::note_forward(first_non_flag);
+                fe_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                fe_win::default_fm::open_place_in_explorer(first_non_flag);
+            }
+            return;
+        }
+    }
+
+    let launch_cmd = parse_cli_args(&raw_args);
+    let ipc_msg = launch_cmd.to_ipc_message();
+
+    // Check elevation mismatch before single-instance acquire to avoid orphaned duplicates.
+    let instance_name = fe_win::single_instance::instance_name();
+    if !matches!(launch_cmd, LaunchCommand::Pick(_))
+        && (fe_win::single_instance::runs_elevated_elsewhere(&instance_name)
+            || fe_win::single_instance::elevated_copy_runs())
+    {
+        log::warn!("an elevated copy of file-explorer-re is already running; proceeding carefully");
+    }
+
+    let _instance_guard = match fe_win::single_instance::acquire(&ipc_msg) {
+        fe_win::single_instance::Role::Primary(guard) => guard,
+        fe_win::single_instance::Role::Forwarded => {
+            return;
+        }
+    };
+
+    heal_win11_registrations();
+
+    let (ipc_tx, ipc_rx) = channel::unbounded::<LaunchCommand>();
+    {
+        let tx = ipc_tx.clone();
+        fe_win::single_instance::serve(move |line| {
+            let _ = tx.send(LaunchCommand::from_ipc_message(&line));
+        });
+    }
 
     gpui_kit::application()
         .with_assets(FeAssets)
@@ -135,42 +346,119 @@ fn main() {
             });
 
             let app_settings = settings::app_settings(cx);
-            let session = settings::load_saved_session();
-            if app_settings.restore_last_session && !session.windows.is_empty() {
-                for saved in session.windows {
-                    open_explorer_window_from_saved(saved, dry_run, cx);
+            picker::mirror_windows_apps(app_settings.dialog_windows_apps.clone());
+
+            // Start optional hardcoded `explorer.exe` catcher if enabled in settings.
+            if app_settings.explorer_catch_enabled {
+                let catch_tx = ipc_tx.clone();
+                fe_win::explorer_catch::set(true, move |caught| {
+                    let _ = catch_tx.send(caught_to_command(caught));
+                });
+            }
+
+            // Pump forwarded single-instance and explorer-catch commands onto the GPUI loop.
+            let rx = ipc_rx.clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    let msg = cx.background_spawn({
+                        let rx = rx.clone();
+                        async move { rx.recv().ok() }
+                    })
+                    .await;
+                    let Some(cmd) = msg else {
+                        break;
+                    };
+                    let _ = cx.update(|cx| dispatch_command(cmd, dry_run, cx));
                 }
-            } else {
-                // Even when not restoring tabs/splits, reuse the last window's bounds if valid.
-                let last_bounds = session
-                    .windows
-                    .first()
-                    .and_then(|w| w.bounds)
-                    .filter(|b| b.is_valid());
-                if let Some(bounds) = last_bounds {
-                    let home_path = match app_settings.home_mode {
-                        fe_core::HomeMode::Dashboard => fe_core::VirtualLocation::Home.path(),
-                        fe_core::HomeMode::QuickAccess => {
-                            fe_core::VirtualLocation::QuickAccess.path()
+            })
+            .detach();
+
+            // Store the IPC sender globally so menu toggles can enable `explorer_catch` at runtime.
+            cx.set_global(IpcSenderGlobal(ipc_tx));
+
+            match launch_cmd {
+                LaunchCommand::Pick(pipe) => {
+                    picker::begin(pipe, dry_run, cx);
+                }
+                LaunchCommand::Select(target) => {
+                    let parent = target
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(fe_win::default_start_dir);
+                    open_explorer_window_selecting(parent, target, dry_run, cx);
+                }
+                LaunchCommand::OpenPath(path) => {
+                    open_explorer_window(Some(path), dry_run, cx);
+                }
+                LaunchCommand::Normal => {
+                    let session = settings::load_saved_session();
+                    if app_settings.restore_last_session && !session.windows.is_empty() {
+                        for saved in session.windows {
+                            open_explorer_window_from_saved(saved, dry_run, cx);
                         }
-                        fe_core::HomeMode::UserLocation => app_settings
-                            .custom_home_dir
-                            .clone()
-                            .unwrap_or_else(|| fe_core::VirtualLocation::QuickAccess.path()),
-                    };
-                    let saved = fe_core::SavedWindow {
-                        bounds: Some(bounds),
-                        root: fe_core::SavedSplitNode::Leaf(fe_core::SavedPane {
-                            tabs: vec![home_path],
-                            active_tab_index: 0,
-                        }),
-                        active_pane_index: 0,
-                    };
-                    open_explorer_window_from_saved(saved, dry_run, cx);
-                } else {
-                    open_explorer_window(None, dry_run, cx);
+                    } else {
+                        let last_bounds = session
+                            .windows
+                            .first()
+                            .and_then(|w| w.bounds)
+                            .filter(|b| b.is_valid());
+                        if let Some(bounds) = last_bounds {
+                            let home_path = match app_settings.home_mode {
+                                fe_core::HomeMode::Dashboard => {
+                                    fe_core::VirtualLocation::Home.path()
+                                }
+                                fe_core::HomeMode::QuickAccess => {
+                                    fe_core::VirtualLocation::QuickAccess.path()
+                                }
+                                fe_core::HomeMode::UserLocation => app_settings
+                                    .custom_home_dir
+                                    .clone()
+                                    .unwrap_or_else(|| {
+                                        fe_core::VirtualLocation::QuickAccess.path()
+                                    }),
+                            };
+                            let saved = fe_core::SavedWindow {
+                                bounds: Some(bounds),
+                                root: fe_core::SavedSplitNode::Leaf(fe_core::SavedPane {
+                                    tabs: vec![home_path],
+                                    active_tab_index: 0,
+                                }),
+                                active_pane_index: 0,
+                            };
+                            open_explorer_window_from_saved(saved, dry_run, cx);
+                        } else {
+                            open_explorer_window(None, dry_run, cx);
+                        }
+                    }
                 }
             }
             cx.activate(true);
         });
+}
+
+struct IpcSenderGlobal(channel::Sender<LaunchCommand>);
+impl Global for IpcSenderGlobal {}
+
+fn caught_to_command(caught: fe_win::explorer_catch::Caught) -> LaunchCommand {
+    let Some(folder) = caught.folder else {
+        return LaunchCommand::Normal;
+    };
+    match caught.selected {
+        Some(sel) if sel.parent() == Some(folder.as_path()) => LaunchCommand::Select(sel),
+        _ => LaunchCommand::OpenPath(folder),
+    }
+}
+
+/// Enables or disables `explorer_catch` at runtime from the UI.
+pub(crate) fn set_explorer_catch_enabled(enabled: bool, cx: &mut App) {
+    settings::update_app_settings(cx, |s| {
+        s.explorer_catch_enabled = enabled;
+    });
+    if let Some(tx) = cx.try_global::<IpcSenderGlobal>().map(|g| g.0.clone()) {
+        fe_win::explorer_catch::set(enabled, move |caught| {
+            let _ = tx.send(caught_to_command(caught));
+        });
+    } else {
+        fe_win::explorer_catch::set(enabled, |_| {});
+    }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,16 @@ pub struct AppSettings {
     pub home_mode: HomeMode,
     pub custom_home_dir: Option<PathBuf>,
     pub home_layout: HomeLayout,
+    /// Optional WinEvent hook to catch hardcoded `explorer.exe` launches.
+    pub explorer_catch_enabled: bool,
+    /// Exe names (lowercase) that keep Windows' native Open/Save dialog.
+    pub dialog_windows_apps: Vec<String>,
+    /// Pinned start folder per calling app (`app.exe` lowercase -> folder path).
+    pub dialog_folders: HashMap<String, String>,
+    /// Last picked folder per calling app (`app.exe` lowercase -> folder path).
+    pub dialog_last_folders: HashMap<String, String>,
+    /// Remembered Open/Save picker window size (`[width, height]` logical px).
+    pub picker_size: Option<[u16; 2]>,
 }
 
 impl Default for AppSettings {
@@ -79,6 +90,11 @@ impl Default for AppSettings {
             home_mode: HomeMode::QuickAccess,
             custom_home_dir: None,
             home_layout: HomeLayout::default(),
+            explorer_catch_enabled: false,
+            dialog_windows_apps: Vec::new(),
+            dialog_folders: HashMap::new(),
+            dialog_last_folders: HashMap::new(),
+            picker_size: None,
         }
     }
 }

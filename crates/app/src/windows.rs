@@ -75,9 +75,47 @@ pub(crate) fn list_windows(current: WindowId, cx: &App) -> Vec<WindowSummary> {
 }
 
 pub(crate) fn activate_window(handle: AnyWindowHandle, cx: &mut App) {
-    let _ = handle.update(cx, |_, window, _| {
-        window.activate_window();
-    });
+    let hwnd = handle
+        .update(cx, |_, window, _| {
+            window.activate_window();
+            crate::picker::hwnd_of(window)
+        })
+        .unwrap_or(0);
+    if hwnd != 0 {
+        std::thread::spawn(move || fe_win::window::bring_to_front(hwnd));
+    }
+}
+
+/// Deduplicated list of filesystem directories currently open in explorer windows (for picker tabs).
+pub(crate) fn open_folders(cx: &App) -> Vec<PathBuf> {
+    let Some(reg) = cx.try_global::<WindowRegistry>() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in &reg.entries {
+        if let Some(shell) = entry.shell.upgrade() {
+            let s = shell.read(cx);
+            if s.picker.is_some() {
+                continue;
+            }
+            for pane_id in s.workspace.pane_ids() {
+                if let Some(pane) = s.workspace.pane(pane_id) {
+                    for tab in pane.tabs() {
+                        let p = tab.path();
+                        if fe_core::VirtualLocation::from_path(p).is_none()
+                            && p.is_dir()
+                            && !out
+                                .iter()
+                                .any(|o: &PathBuf| o.as_os_str().eq_ignore_ascii_case(p.as_os_str()))
+                        {
+                            out.push(p.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Find another open `ExplorerShell` window whose screen bounds contain `screen_pos`.

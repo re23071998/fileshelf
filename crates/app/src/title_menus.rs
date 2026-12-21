@@ -276,12 +276,166 @@ pub(crate) fn populate_file_menu(
         MenuKind::Folders | MenuKind::Empty | MenuKind::Mixed => {}
     }
 
-    menu.separator().item(item_with_icon(
-        "Properties",
-        AssetIcon::Wrench,
-        Some(Box::new(ShowProperties)),
-        is_home,
-    ))
+    let current_dir = shell_ent
+        .read(cx)
+        .workspace
+        .active_pane()
+        .active_tab()
+        .path()
+        .to_path_buf();
+
+    menu.separator()
+        .item(item_with_icon(
+            "Properties",
+            AssetIcon::Wrench,
+            Some(Box::new(ShowProperties)),
+            is_home,
+        ))
+        .separator()
+        .submenu("Windows Integration", window, cx, move |sub, _, cx| {
+            let fm_on = fe_win::default_fm::is_enabled(fe_win::default_fm::CLASSES);
+            let catch_on = crate::settings::app_settings(cx).explorer_catch_enabled;
+            let dlg_on = fe_win::dialog_reg::is_enabled(fe_win::dialog_reg::CLASSES);
+            let open_dir = current_dir.clone();
+
+            sub.item(
+                PopupMenuItem::new("Set as Default File Explorer")
+                    .checked(fm_on)
+                    .on_click(move |_, window, cx| {
+                        use gpui_kit::component::{
+                            WindowExt,
+                            button::{Button, ButtonVariants as _},
+                            dialog::{DialogClose, DialogFooter},
+                        };
+                        if fm_on {
+                            if let Err(e) =
+                                fe_win::default_fm::disable(fe_win::default_fm::CLASSES)
+                            {
+                                log::warn!("default_fm::disable failed: {e}");
+                            }
+                            return;
+                        }
+                        let Ok(exe) = std::env::current_exe() else {
+                            return;
+                        };
+                        let exe_str = exe.to_string_lossy().into_owned();
+                        if let Err(e) =
+                            fe_win::default_fm::enable(&exe_str, fe_win::default_fm::CLASSES)
+                        {
+                            log::warn!("default_fm::enable failed: {e}");
+                            return;
+                        }
+                        if let Some(other) =
+                            fe_win::default_fm::other_folder_handler(fe_win::default_fm::CLASSES)
+                        {
+                            let cmd = other.command.clone();
+                            let exe_take = exe_str.clone();
+                            window.open_dialog(cx, move |dialog, _, _| {
+                                let exe_c = exe_take.clone();
+                                dialog
+                                    .title("Another Folder Handler Detected")
+                                    .w(px(460.0))
+                                    .child(div().text_sm().child(format!(
+                                        "Another file manager is registered under Directory\\shell:\n{cmd}\n\nTake over folder opens? Its registration will be backed up and restored when you disable Default File Explorer."
+                                    )))
+                                    .footer(
+                                        DialogFooter::new()
+                                            .child(
+                                                DialogClose::new()
+                                                    .child(Button::new("fe-fm-keep").label("Keep Existing")),
+                                            )
+                                            .child(
+                                                Button::new("fe-fm-take")
+                                                    .label("Take Over Folders")
+                                                    .primary()
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = fe_win::default_fm::take_over_folders(
+                                                            &exe_c,
+                                                            fe_win::default_fm::CLASSES,
+                                                        );
+                                                        window.close_dialog(cx);
+                                                    }),
+                                            ),
+                                    )
+                            });
+                        }
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Catch Hardcoded Explorer Windows")
+                    .checked(catch_on)
+                    .on_click(move |_, _, cx| {
+                        crate::set_explorer_catch_enabled(!catch_on, cx);
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Use as Open / Save File Dialog")
+                    .checked(dlg_on)
+                    .on_click(move |_, window, cx| {
+                        use gpui_kit::component::{
+                            WindowExt,
+                            button::Button,
+                            dialog::{DialogClose, DialogFooter},
+                        };
+                        if dlg_on {
+                            if let Err(e) =
+                                fe_win::dialog_reg::disable(fe_win::dialog_reg::CLASSES)
+                            {
+                                log::warn!("dialog_reg::disable failed: {e}");
+                            }
+                            return;
+                        }
+                        let Ok(exe) = std::env::current_exe() else {
+                            return;
+                        };
+                        let Some(dll) =
+                            exe.parent().map(|d| d.join(fe_win::dialog_reg::DLL_NAME))
+                        else {
+                            return;
+                        };
+                        if !dll.exists() {
+                            let expected = dll.display().to_string();
+                            window.open_dialog(cx, move |dialog, _, _| {
+                                dialog
+                                    .title("Dialog DLL Not Found")
+                                    .w(px(460.0))
+                                    .child(div().text_sm().child(format!(
+                                        "Could not find {} next to file-explorer-re.exe.\nExpected path:\n{expected}\n\nBuild the workspace with `cargo build` so the DLL is placed beside the executable.",
+                                        fe_win::dialog_reg::DLL_NAME
+                                    )))
+                                    .footer(
+                                        DialogFooter::new().child(
+                                            DialogClose::new()
+                                                .child(Button::new("fe-dlg-ok").label("OK")),
+                                        ),
+                                    )
+                            });
+                            return;
+                        }
+                        let dll_str = dll.to_string_lossy().into_owned();
+                        if let Err(e) =
+                            fe_win::dialog_reg::enable(&dll_str, fe_win::dialog_reg::CLASSES)
+                        {
+                            log::warn!("dialog_reg::enable failed: {e}");
+                        }
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Open in Windows File Explorer")
+                    .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
+                    .on_click(move |_, _, _| {
+                        let arg = if VirtualLocation::from_path(&open_dir).is_some() {
+                            "shell:MyComputerFolder".to_string()
+                        } else {
+                            open_dir.to_string_lossy().into_owned()
+                        };
+                        fe_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                        fe_win::default_fm::open_place_in_explorer(&arg);
+                    }),
+            )
+        })
 }
 
 pub(crate) fn populate_edit_menu(

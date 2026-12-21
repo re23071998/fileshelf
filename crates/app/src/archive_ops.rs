@@ -130,6 +130,10 @@ impl ExplorerShell {
             self.navigate_pane(pane_id, path, window, cx);
             return;
         }
+        if self.picker.is_some() {
+            crate::picker::pick_file(self, path, window, cx);
+            return;
+        }
         if archive_view::is_browsable_by_name(&path) && !archive_view::runs_as_program(&path) {
             self.enter_archive(pane_id, path, window, cx);
             return;

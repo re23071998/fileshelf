@@ -1,0 +1,999 @@
+//! Open / Save / Folder picker dialog mode (`--pick <pipe>`).
+//!
+//! When `file_explorer_re_dialog.dll` intercepts `IFileOpenDialog` / `IFileSaveDialog` inside
+//! another app, it creates an overlapped named pipe and launches `file-explorer-re.exe --pick <pipe>`
+//! (or forwards `\u{1}pick:<pipe>` to the running primary instance). We read the `Request`, open
+//! an `ExplorerShell` window in picker mode with a bottom bar, and write the `Response` back
+//! synchronously before closing.
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use fe_core::{FileEntry, VirtualLocation};
+use file_explorer_re_dialog::proto::{Mode, Request, Response, first_ext, matches, read_msg, write_msg};
+use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable as _, WindowExt,
+    button::{Button, ButtonVariants as _},
+    dialog::{DialogClose, DialogFooter},
+    input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
+};
+use gpui_kit::*;
+
+use crate::shell::ExplorerShell;
+
+/// Single-instance IPC prefix for forwarding a `--pick <pipe>` launch.
+pub const PICK_PREFIX: &str = "\u{1}pick:";
+
+/// Maximum number of open explorer folders brought into the picker as extra tabs.
+const MORE_TABS: usize = 8;
+
+pub struct PickSession {
+    pub req: Request,
+    /// Taken once when answering; `Drop` sends cancel if still `Some`.
+    pipe: RefCell<Option<File>>,
+    pub name_input: Entity<InputState>,
+    /// 1-based active filter index, matching COM's `SetFileTypeIndex`.
+    pub filter_ix: Cell<u32>,
+    /// Last selection copied into `name_input`.
+    last_selection: RefCell<Vec<PathBuf>>,
+    /// True once the user explicitly interacted with the list or edited the name box.
+    /// Until then, Save dialogs preserve the app-supplied `file_name`.
+    pub touched: Cell<bool>,
+    _sub: RefCell<Option<Subscription>>,
+}
+
+impl PickSession {
+    pub fn patterns(&self) -> String {
+        self.req
+            .filters
+            .get(self.filter_ix.get().saturating_sub(1) as usize)
+            .map(|f| f.spec.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn active_filter_label(&self) -> String {
+        self.req
+            .filters
+            .get(self.filter_ix.get().saturating_sub(1) as usize)
+            .map(|f| {
+                if f.name.trim().is_empty() {
+                    f.spec.clone()
+                } else {
+                    f.name.clone()
+                }
+            })
+            .unwrap_or_else(|| "All Files (*.*)".to_string())
+    }
+
+    pub fn folders_only(&self) -> bool {
+        self.req.mode == Mode::Folder
+    }
+
+    pub fn allows_entry(&self, entry: &FileEntry) -> bool {
+        if entry.is_dir() {
+            return true;
+        }
+        if self.folders_only() {
+            return false;
+        }
+        if entry
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            return true;
+        }
+        let spec = self.patterns();
+        spec.trim().is_empty() || matches(&spec, entry.name())
+    }
+
+    /// Writes `resp` synchronously to the calling app's pipe before the window closes.
+    pub fn answer(&self, resp: Response) {
+        if let Some(mut f) = self.pipe.borrow_mut().take() {
+            if self.req.owner != 0 {
+                let _ = fe_win::window::hand_foreground(self.req.owner);
+            }
+            if let Err(e) = write_msg(&mut f, &resp) {
+                log::warn!("picker answer write failed: {e}");
+                if self.req.owner != 0 {
+                    fe_win::window::enable(self.req.owner);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PickSession {
+    fn drop(&mut self) {
+        self.answer(Response {
+            ok: false,
+            paths: Vec::new(),
+            filter_index: self.filter_ix.get(),
+            windows: false,
+        });
+    }
+}
+
+/// Strictly validates that `pipe` is a dialog pipe created by `file_explorer_re_dialog.dll`.
+/// Rejects arbitrary paths or UNC shares (prevents SMB credential leaks via crafted `--pick`).
+pub fn is_pick_pipe(pipe: &str) -> bool {
+    const PREFIX: &str = r"\\.\pipe\file-explorer-re-pick-";
+    pipe.len() > PREFIX.len()
+        && pipe.len() < 200
+        && pipe[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+        && pipe[PREFIX.len()..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Extracts the Win32 `HWND` (as `isize`) from a GPUI `Window`.
+pub fn hwnd_of(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
+        Some(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// Mirrors `AppSettings::dialog_windows_apps` to `%LOCALAPPDATA%\file-explorer-re\dialog-windows-apps.txt`
+/// so the COM DLL can read it without parsing `settings.json`.
+pub fn mirror_windows_apps(apps: Vec<String>) {
+    std::thread::spawn(move || {
+        let Some(path) = file_explorer_re_dialog::proto::windows_apps_path() else {
+            return;
+        };
+        if apps.is_empty() && !path.exists() {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(
+            &path,
+            file_explorer_re_dialog::proto::windows_apps_text(&apps),
+        ) {
+            log::warn!("failed to write dialog-windows-apps.txt: {e}");
+        }
+    });
+}
+
+fn app_key(req: &Request) -> String {
+    req.app.trim().to_lowercase()
+}
+
+fn takes_folders(req: &Request) -> bool {
+    req.mode == Mode::Open && !req.folder_label.trim().is_empty()
+}
+
+fn mode_title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Open => "Open",
+        Mode::Save => "Save As",
+        Mode::Folder => "Select Folder",
+    }
+}
+
+fn ok_label(req: &Request, folder_selected: bool) -> SharedString {
+    if folder_selected && takes_folders(req) {
+        return req.folder_label.replace('&', "").into();
+    }
+    if !req.ok_label.trim().is_empty() {
+        return req.ok_label.replace('&', "").into();
+    }
+    match req.mode {
+        Mode::Open => "Open",
+        Mode::Save => "Save",
+        Mode::Folder => "Select Folder",
+    }
+    .into()
+}
+
+fn start_folders(pinned: Option<String>, last: Option<String>, req: &Request) -> Vec<String> {
+    let mut out: Vec<String> = pinned.into_iter().collect();
+    if req.folder_from_app == Some(false) {
+        out.extend(last);
+    }
+    out.extend(req.folder.clone());
+    out
+}
+
+fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
+    let first = paths.first()?;
+    if mode == Mode::Folder || first.is_dir() {
+        Some(first.clone())
+    } else {
+        first.parent().map(Path::to_path_buf)
+    }
+}
+
+fn picker_size(display: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+    let on = display
+        .and_then(|id| cx.displays().into_iter().find(|d| d.id() == id))
+        .or_else(|| cx.primary_display());
+    let screen = on
+        .map(|d| d.bounds().size)
+        .unwrap_or(size(px(1920.0), px(1080.0)));
+    let kept = crate::settings::app_settings(cx).picker_size;
+    match kept {
+        Some([w, h]) => size(
+            px(f32::from(w)).min(screen.width * 0.95).max(px(640.0)),
+            px(f32::from(h)).min(screen.height * 0.95).max(px(400.0)),
+        ),
+        None => size(
+            px(1080.0).min(screen.width * 0.72),
+            px(680.0).min(screen.height * 0.72),
+        ),
+    }
+}
+
+fn owner_display(owner: isize, cx: &App) -> Option<DisplayId> {
+    let hmon = fe_win::window::monitor_of_window(owner)?;
+    let id = DisplayId::new(hmon as u64);
+    cx.displays().into_iter().any(|d| d.id() == id).then_some(id)
+}
+
+/// Entry point for `--pick <pipe>` (both direct launch and forwarded via single-instance pipe).
+pub fn begin(pipe: String, dry_run: bool, cx: &mut App) {
+    if !is_pick_pipe(&pipe) {
+        log::warn!("picker request rejected (invalid pipe name): {pipe:?}");
+        return;
+    }
+    let task = cx.background_spawn(async move {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)?;
+        let req: Request = read_msg(&mut f)?;
+        Ok::<_, std::io::Error>((f, req))
+    });
+    cx.spawn(async move |cx| match task.await {
+        Ok((f, req)) => {
+            let _ = cx.update(|cx| open_picker_window(f, req, dry_run, cx));
+        }
+        Err(e) => log::warn!("picker pipe read failed: {e}"),
+    })
+    .detach();
+}
+
+fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
+    let app_settings = crate::settings::app_settings(cx);
+    let key = app_key(&req);
+    let pinned = app_settings.dialog_folders.get(&key).cloned();
+    let last = app_settings.dialog_last_folders.get(&key).cloned();
+    let start_dir = start_folders(pinned, last, &req)
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_dir())
+        .unwrap_or_else(fe_win::default_start_dir);
+
+    let title = {
+        let base = if req.title.trim().is_empty() {
+            mode_title(req.mode).to_string()
+        } else {
+            req.title.clone()
+        };
+        let app_clean = req
+            .app
+            .trim()
+            .trim_end_matches(".exe")
+            .trim_end_matches(".EXE");
+        if app_clean.is_empty() {
+            base
+        } else {
+            format!("{base} — {app_clean}")
+        }
+    };
+
+    let owner = req.owner;
+    let display = owner_display(owner, cx);
+    let want = picker_size(display, cx);
+    let area = display
+        .and_then(|id| cx.displays().into_iter().find(|d| d.id() == id))
+        .or_else(|| cx.primary_display())
+        .map(|d| d.visible_bounds())
+        .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))));
+    let sz = size(
+        want.width.min(area.size.width),
+        want.height.min(area.size.height),
+    );
+    let bounds = Bounds::centered_at(area.center(), sz);
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: display,
+        window_min_size: Some(size(px(640.0), px(420.0))),
+        ..gpui_kit::component::TitleBar::window_options()
+    };
+
+    let extra_tabs: Vec<PathBuf> = crate::windows::open_folders(cx)
+        .into_iter()
+        .filter(|p| !p.as_os_str().eq_ignore_ascii_case(start_dir.as_os_str()))
+        .take(MORE_TABS)
+        .collect();
+
+    let pipe_cell = RefCell::new(Some(pipe));
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(&title);
+        let hwnd = hwnd_of(window);
+        if hwnd != 0 {
+            if owner != 0 {
+                fe_win::window::set_owner(hwnd, owner);
+                if fe_win::window::owner_chain_topmost(owner) {
+                    let _ = fe_win::window::set_topmost(hwnd, true);
+                }
+            }
+            // Run foreground/z-order Win32 calls off the UI thread so they never re-enter
+            // GPUI's WndProc (WM_NCHITTEST / WM_ACTIVATE) while `open_window` borrows `App`.
+            std::thread::spawn(move || {
+                fe_win::window::bring_to_front(hwnd);
+                if owner != 0 {
+                    fe_win::window::raise_above_owner(hwnd);
+                }
+            });
+        }
+
+        let pipe = pipe_cell.borrow_mut().take();
+        cx.new(|cx| {
+            let placeholder = if req.mode == Mode::Folder {
+                "Folder name"
+            } else {
+                "File name"
+            };
+            let initial_name = req.file_name.clone();
+            let name_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(initial_name)
+            });
+            let session = Rc::new(PickSession {
+                filter_ix: Cell::new(req.filter_index.max(1)),
+                req,
+                pipe: RefCell::new(pipe),
+                name_input: name_input.clone(),
+                last_selection: RefCell::new(Vec::new()),
+                touched: Cell::new(false),
+                _sub: RefCell::new(None),
+            });
+            let sub = cx.subscribe_in(
+                &name_input,
+                window,
+                |shell: &mut ExplorerShell, _input, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::PressEnter { .. } => accept(shell, window, cx),
+                    InputEvent::Change => {
+                        if let Some(s) = shell.picker.as_ref() {
+                            s.touched.set(true);
+                        }
+                    }
+                    _ => {}
+                },
+            );
+            *session._sub.borrow_mut() = Some(sub);
+
+            let shell =
+                ExplorerShell::new_picker(start_dir, extra_tabs, session.clone(), dry_run, window, cx);
+
+            // In Save mode, focus the filename input and select the stem for quick typing.
+            if session.req.mode == Mode::Save {
+                let stem_len = Path::new(&session.req.file_name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().len())
+                    .unwrap_or(session.req.file_name.len());
+                session.name_input.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    if stem_len > 0 {
+                        input.set_selected_range(0..stem_len, cx);
+                    }
+                });
+            } else {
+                shell.focus_handle.focus(window, cx);
+            }
+            shell
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Syncs the active pane's selection into the picker's filename input.
+pub fn sync_selection(
+    shell: &ExplorerShell,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) {
+    let Some(s) = shell.picker.as_ref() else {
+        return;
+    };
+    let sel = shell.selected_paths_in_active_pane();
+    if *s.last_selection.borrow() == sel {
+        return;
+    }
+    *s.last_selection.borrow_mut() = sel.clone();
+
+    if s.req.mode == Mode::Save && !s.touched.get() {
+        return;
+    }
+
+    let text = match s.req.mode {
+        Mode::Folder => sel
+            .first()
+            .filter(|p| p.is_dir())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        Mode::Open | Mode::Save => {
+            let files: Vec<String> = sel
+                .iter()
+                .filter(|p| !p.is_dir())
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            if files.is_empty() {
+                if s.req.mode == Mode::Save {
+                    return;
+                }
+                String::new()
+            } else if files.len() == 1 {
+                files[0].clone()
+            } else {
+                files
+                    .into_iter()
+                    .map(|f| format!("\"{f}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
+    };
+
+    s.name_input.update(cx, |input, cx| {
+        if input.value().as_ref() != text.as_str() {
+            input.set_value(text, window, cx);
+        }
+    });
+}
+
+/// Called when the user double-clicks or presses Enter on a file in picker mode.
+pub fn pick_file(
+    shell: &mut ExplorerShell,
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) {
+    let Some(s) = shell.picker.clone() else {
+        return;
+    };
+    if s.req.mode == Mode::Folder {
+        return;
+    }
+    if s.req.mode == Mode::Save {
+        if let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) {
+            s.touched.set(true);
+            s.name_input
+                .update(cx, |input, cx| input.set_value(name, window, cx));
+        }
+        accept(shell, window, cx);
+        return;
+    }
+    finish(shell, vec![path], window, cx);
+}
+
+/// Parses quoted multi-file input (`"a.txt" "b.txt"`) or a single file name.
+fn parse_typed_names(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('"') && trimmed.contains("\" \"") {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        for ch in trimmed.chars() {
+            if ch == '"' {
+                in_quotes = !in_quotes;
+                if !in_quotes && !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                    cur.clear();
+                }
+            } else if in_quotes {
+                cur.push(ch);
+            }
+        }
+        if !cur.trim().is_empty() {
+            out.push(cur.trim().to_string());
+        }
+        return out;
+    }
+    vec![trimmed.trim_matches('"').to_string()]
+}
+
+fn resolve_path(dir: &Path, name: &str) -> PathBuf {
+    let p = Path::new(name);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        dir.join(p)
+    }
+}
+
+/// Validates and confirms the current picker choice (Enter, OK button, or double-click).
+pub fn accept(
+    shell: &mut ExplorerShell,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) {
+    let Some(s) = shell.picker.clone() else {
+        return;
+    };
+    let pane_id = shell.workspace.active_pane_id();
+    let current_dir = shell.workspace.active_pane().active_tab().path().to_path_buf();
+    let current_fs_dir = if VirtualLocation::from_path(&current_dir).is_none() && current_dir.is_dir() {
+        Some(current_dir.clone())
+    } else {
+        None
+    };
+
+    let selected = shell.selected_paths_in_active_pane();
+    let typed = s.name_input.read(cx).value().trim().to_string();
+
+    match s.req.mode {
+        Mode::Folder => {
+            if !typed.is_empty() {
+                if let Some(base) = current_fs_dir.as_deref() {
+                    let cand = resolve_path(base, &typed);
+                    if cand.is_dir() {
+                        finish(shell, vec![cand], window, cx);
+                        return;
+                    }
+                }
+            }
+            if let Some(dir) = selected.iter().find(|p| p.is_dir()).cloned() {
+                finish(shell, vec![dir], window, cx);
+                return;
+            }
+            if let Some(dir) = current_fs_dir {
+                finish(shell, vec![dir], window, cx);
+            }
+        }
+        Mode::Open => {
+            // JetBrains-style Open dialog that also accepts a folder.
+            if takes_folders(&s.req) {
+                if selected.len() == 1 && selected[0].is_dir() {
+                    finish(shell, vec![selected[0].clone()], window, cx);
+                    return;
+                }
+                if selected.is_empty() && typed.is_empty() {
+                    if let Some(dir) = current_fs_dir {
+                        finish(shell, vec![dir], window, cx);
+                        return;
+                    }
+                }
+            }
+
+            // If user typed a directory path, navigate into it.
+            if !typed.is_empty() {
+                let cand = current_fs_dir
+                    .as_deref()
+                    .map(|b| resolve_path(b, &typed))
+                    .unwrap_or_else(|| PathBuf::from(&typed));
+                if cand.is_dir() {
+                    s.name_input
+                        .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                    shell.navigate_pane(pane_id, cand, window, cx);
+                    return;
+                }
+            }
+
+            // If a single folder is selected and nothing typed, navigate into it.
+            if typed.is_empty() && selected.len() == 1 && selected[0].is_dir() {
+                shell.navigate_pane(pane_id, selected[0].clone(), window, cx);
+                return;
+            }
+
+            // Multi-select files from the list.
+            let selected_files: Vec<PathBuf> = selected.into_iter().filter(|p| !p.is_dir()).collect();
+            if s.req.multi && selected_files.len() > 1 {
+                finish(shell, selected_files, window, cx);
+                return;
+            }
+
+            // Resolve typed name(s) or single selected file.
+            let names = parse_typed_names(&typed);
+            let mut paths = Vec::new();
+            if !names.is_empty() {
+                for n in names {
+                    let p = current_fs_dir
+                        .as_deref()
+                        .map(|b| resolve_path(b, &n))
+                        .unwrap_or_else(|| PathBuf::from(&n));
+                    if p.exists() && !p.is_dir() {
+                        paths.push(p);
+                    }
+                }
+            } else if let Some(first) = selected_files.into_iter().next() {
+                paths.push(first);
+            }
+            if !paths.is_empty() {
+                if !s.req.multi {
+                    paths.truncate(1);
+                }
+                finish(shell, paths, window, cx);
+            }
+        }
+        Mode::Save => {
+            if typed.is_empty() {
+                return;
+            }
+            let Some(base) = current_fs_dir else {
+                return;
+            };
+            let mut target = resolve_path(&base, &typed);
+            if target.is_dir() {
+                s.name_input
+                    .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+                shell.navigate_pane(pane_id, target, window, cx);
+                return;
+            }
+            // Append default_ext or active filter's first concrete extension when omitted.
+            if target.extension().is_none() {
+                let ext = if !s.req.default_ext.trim().is_empty() {
+                    Some(s.req.default_ext.trim().trim_start_matches('.').to_string())
+                } else {
+                    first_ext(&s.patterns())
+                };
+                if let Some(ext) = ext.filter(|e| !e.is_empty()) {
+                    let mut os = target.into_os_string();
+                    os.push(".");
+                    os.push(ext);
+                    target = PathBuf::from(os);
+                }
+            }
+
+            if s.req.overwrite_prompt && target.exists() {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.display().to_string());
+                let shell_weak = cx.weak_entity();
+                let target_confirm = target.clone();
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let sw = shell_weak.clone();
+                    let path = target_confirm.clone();
+                    dialog
+                        .title("Confirm Save As")
+                        .w(px(420.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("{name} already exists. Do you want to replace it?")),
+                        )
+                        .footer(
+                            DialogFooter::new()
+                                .child(DialogClose::new().child(Button::new("fe-ow-cancel").label("Cancel")))
+                                .child(
+                                    Button::new("fe-ow-replace")
+                                        .label("Replace")
+                                        .primary()
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            let p = path.clone();
+                                            let _ = sw.update(cx, |shell, cx| {
+                                                finish(shell, vec![p], window, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                });
+                return;
+            }
+
+            finish(shell, vec![target], window, cx);
+        }
+    }
+}
+
+fn finish(
+    shell: &mut ExplorerShell,
+    paths: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) {
+    let Some(s) = shell.picker.as_ref() else {
+        return;
+    };
+    let key = app_key(&s.req);
+    if !key.is_empty()
+        && let Some(dir) = finished_folder(s.req.mode, &paths)
+    {
+        let dir_str = dir.to_string_lossy().into_owned();
+        crate::settings::update_app_settings(cx, move |st| {
+            st.dialog_last_folders.insert(key, dir_str);
+        });
+    }
+    remember_picker_size(window, cx);
+    s.answer(Response {
+        ok: true,
+        paths: paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        filter_index: s.filter_ix.get(),
+        windows: false,
+    });
+    window.remove_window();
+}
+
+pub fn cancel(shell: &ExplorerShell, window: &mut Window, cx: &mut App) {
+    if let Some(s) = shell.picker.as_ref() {
+        remember_picker_size(window, cx);
+        s.answer(Response {
+            ok: false,
+            paths: Vec::new(),
+            filter_index: s.filter_ix.get(),
+            windows: false,
+        });
+    }
+    window.remove_window();
+}
+
+pub fn use_windows_dialog(
+    shell: &ExplorerShell,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) {
+    let Some(s) = shell.picker.as_ref() else {
+        return;
+    };
+    let key = app_key(&s.req);
+    if !key.is_empty() {
+        let mut updated = Vec::new();
+        crate::settings::update_app_settings(cx, |st| {
+            if !st.dialog_windows_apps.contains(&key) {
+                st.dialog_windows_apps.push(key.clone());
+                st.dialog_windows_apps.sort();
+            }
+            updated = st.dialog_windows_apps.clone();
+        });
+        mirror_windows_apps(updated);
+    }
+    s.answer(Response {
+        ok: false,
+        paths: Vec::new(),
+        filter_index: s.filter_ix.get(),
+        windows: true,
+    });
+    window.remove_window();
+}
+
+pub fn remember_picker_size(window: &Window, cx: &mut App) {
+    let sz = window.window_bounds().get_bounds().size;
+    let w = (f32::from(sz.width).round() as u16).clamp(640, 3840);
+    let h = (f32::from(sz.height).round() as u16).clamp(400, 2160);
+    crate::settings::update_app_settings(cx, |st| {
+        st.picker_size = Some([w, h]);
+    });
+}
+
+/// Renders the bottom Open / Save picker bar.
+pub fn render_picker_bar(
+    shell: &ExplorerShell,
+    window: &mut Window,
+    cx: &mut Context<ExplorerShell>,
+) -> Option<AnyElement> {
+    let s = shell.picker.as_ref()?.clone();
+    let theme = cx.theme();
+    let border = theme.border;
+    let bg = theme.title_bar;
+    let muted = theme.muted_foreground;
+    let accent = theme.accent;
+
+    let selected = shell.selected_paths_in_active_pane();
+    let folder_selected = selected.len() == 1 && selected[0].is_dir();
+    let ok_text = ok_label(&s.req, folder_selected);
+    let name_label = if s.req.mode == Mode::Folder {
+        "Folder:"
+    } else {
+        "File name:"
+    };
+
+    let key = app_key(&s.req);
+    let app_display = s
+        .req
+        .app
+        .trim()
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
+        .to_string();
+    let cur_dir = shell.workspace.active_pane().active_tab().path().to_path_buf();
+    let cur_fs_dir = (VirtualLocation::from_path(&cur_dir).is_none() && cur_dir.is_dir())
+        .then_some(cur_dir);
+    let is_pinned = !key.is_empty()
+        && crate::settings::app_settings(cx)
+            .dialog_folders
+            .get(&key)
+            .is_some_and(|p| cur_fs_dir.as_deref() == Some(Path::new(p)));
+
+    let has_filters = !s.req.filters.is_empty() && s.req.mode != Mode::Folder;
+    let active_filter = s.active_filter_label();
+    let filters = s.req.filters.clone();
+    let active_filter_ix = s.filter_ix.get();
+    let shell_weak = cx.weak_entity();
+
+    let mut row1 = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .child(
+            div()
+                .w(px(72.0))
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(muted)
+                .child(name_label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&s.name_input).small()),
+        );
+
+    if has_filters {
+        row1 = row1.child(
+            Button::new("fe-pick-filter")
+                .small()
+                .outline()
+                .label(active_filter)
+                .icon(Icon::new(AssetIcon::ChevronDown).size(px(12.0)))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (idx, f) in filters.iter().enumerate() {
+                        let one_based = (idx + 1) as u32;
+                        let label = if f.name.trim().is_empty() {
+                            f.spec.clone()
+                        } else {
+                            format!("{} ({})", f.name, f.spec)
+                        };
+                        let sw = shell_weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(one_based == active_filter_ix)
+                                .on_click(move |_, _, cx| {
+                                    let _ = sw.update(cx, |shell, cx| {
+                                        if let Some(p) = shell.picker.as_ref() {
+                                            p.filter_ix.set(one_based);
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
+    }
+
+    let mut left_tools = div().flex().flex_row().items_center().gap(px(6.0));
+    if !key.is_empty() {
+        let pin_tip: SharedString = if is_pinned {
+            format!("Unpin start folder for {app_display}").into()
+        } else {
+            format!("Always start in this folder for {app_display}").into()
+        };
+        let pin_key = key.clone();
+        let pin_dir = cur_fs_dir.clone();
+        left_tools = left_tools
+            .child(
+                Button::new("fe-pick-pin")
+                    .small()
+                    .ghost()
+                    .icon(
+                        Icon::new(AssetIcon::Pin)
+                            .size(px(14.0))
+                            .text_color(if is_pinned { accent } else { muted }),
+                    )
+                    .tooltip(pin_tip)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let k = pin_key.clone();
+                        let d = pin_dir.clone();
+                        crate::settings::update_app_settings(cx, move |st| {
+                            if is_pinned {
+                                st.dialog_folders.remove(&k);
+                            } else if let Some(dir) = d {
+                                st.dialog_folders.insert(k, dir.to_string_lossy().into_owned());
+                            }
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child({
+                let win_tip: SharedString =
+                    format!("Use Windows' native dialog for {app_display}").into();
+                Button::new("fe-pick-win-dlg")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(AssetIcon::AppWindow).size(px(14.0)).text_color(muted))
+                    .tooltip(win_tip)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        use_windows_dialog(shell, window, cx);
+                    }))
+            });
+    }
+
+    let row2 = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .child(left_tools)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("fe-pick-cancel")
+                        .small()
+                        .outline()
+                        .label("Cancel")
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            cancel(shell, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("fe-pick-ok")
+                        .small()
+                        .primary()
+                        .label(ok_text)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            accept(shell, window, cx);
+                        })),
+                ),
+        );
+
+    let _ = window;
+    Some(
+        div()
+            .id("fe-picker-bar")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(10.0))
+            .bg(bg)
+            .border_t_1()
+            .border_color(border)
+            .child(row1)
+            .child(row2)
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_pick_pipe, parse_typed_names};
+
+    #[test]
+    fn validates_pick_pipe_strictly() {
+        assert!(is_pick_pipe(
+            r"\\.\pipe\file-explorer-re-pick-1234-0-0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!is_pick_pipe(r"\\host\share\x"));
+        assert!(!is_pick_pipe(r"C:\Users\me\secret.txt"));
+        assert!(!is_pick_pipe(r"\\.\pipe\file-explorer-re-pick-..\x"));
+        assert!(!is_pick_pipe(r"\\.\pipe\other"));
+    }
+
+    #[test]
+    fn parses_single_and_multi_typed_names() {
+        assert_eq!(parse_typed_names("notes.txt"), vec!["notes.txt"]);
+        assert_eq!(
+            parse_typed_names("\"a.txt\" \"b c.txt\""),
+            vec!["a.txt", "b c.txt"]
+        );
+        assert!(parse_typed_names("   ").is_empty());
+    }
+}
