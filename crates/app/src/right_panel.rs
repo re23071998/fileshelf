@@ -285,7 +285,7 @@ impl ExplorerShell {
                                     || is_audio;
                                 let thumb_req = if is_media { 384 } else { 256 };
                                 let (preview_key, preview_kind) =
-                                    image_cache_key(entry, thumb_req, is_media);
+                                    image_cache_key(entry, thumb_req, is_media || entry.is_dir());
                                 let preview_img = match self.icon_cache.get(&preview_key) {
                                     Some(cached) => cached.clone(),
                                     None => {
@@ -513,7 +513,17 @@ impl ExplorerShell {
                                                     .map(|n| n.to_string_lossy().into_owned())
                                             })
                                             .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-                                        let key = format!("dir:{}@256", dir.to_string_lossy());
+                                        let (key, kind) = if is_drive_root {
+                                            (
+                                                format!("dir:{}@256", dir.to_string_lossy()),
+                                                ImageKind::Icon,
+                                            )
+                                        } else {
+                                            (
+                                                format!("dirthumb:{}@256", dir.to_string_lossy()),
+                                                ImageKind::Thumbnail,
+                                            )
+                                        };
                                         let preview_img = match self.icon_cache.get(&key) {
                                             Some(cached) => cached.clone(),
                                             None => {
@@ -521,7 +531,7 @@ impl ExplorerShell {
                                                     key,
                                                     dir.clone(),
                                                     256,
-                                                    ImageKind::Icon,
+                                                    kind,
                                                 );
                                                 None
                                             }

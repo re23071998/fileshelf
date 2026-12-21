@@ -16,6 +16,7 @@ mod photos;
 mod progress_window;
 mod rename;
 mod right_panel;
+mod search_popup;
 mod shell;
 mod title_menus;
 mod views;
@@ -62,6 +63,11 @@ fn main() {
             gpui_kit::init(cx);
             windows::init_registry(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            {
+                let theme = Theme::global_mut(cx);
+                theme.colors.popover = theme.colors.title_bar.blend(theme.input_background());
+                theme.colors.border = hsla(0.0, 0.0, 0.23, 1.0);
+            }
             register_keybindings(cx);
 
             cx.on_action(|_: &actions::Quit, cx| {

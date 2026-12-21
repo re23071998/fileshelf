@@ -199,6 +199,7 @@ pub struct ExplorerShell {
     pub(crate) right_panel: crate::right_panel::RightPanelState,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
+    pub(crate) search_popup: crate::search_popup::SearchPopupState,
     pub(crate) shell_split: Entity<ResizableState>,
     pub(crate) branch_splits: HashMap<u64, Entity<ResizableState>>,
     pub(crate) sidebar_width: f32,
@@ -231,12 +232,26 @@ pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) 
         );
     }
     if entry.is_dir() {
+        // Real filesystem folders (not drive roots, virtual locations, or archive virtual dirs)
+        // can show Windows' native folder-with-contents thumbnail when `prefer_thumb` is set.
+        let path = entry.path();
+        if prefer_thumb
+            && !entry.is_cloud_placeholder()
+            && path.parent().is_some()
+            && VirtualLocation::from_path(path).is_none()
+            && crate::archive_view::split(path).is_none()
+        {
+            return (
+                format!("dirthumb:{}@{size}", path.to_string_lossy()),
+                ImageKind::Thumbnail,
+            );
+        }
         // In Windows, folders with READONLY or SYSTEM attributes can define a custom icon
         // via desktop.ini (Desktop, Downloads, Documents, Contacts, etc.), so cache them
         // per-path rather than sharing the generic plain-folder cache slot.
         if (entry.attrs_value() & (attrs::READONLY | attrs::SYSTEM)) != 0 {
             return (
-                format!("dir:{}@{size}", entry.path().to_string_lossy()),
+                format!("dir:{}@{size}", path.to_string_lossy()),
                 ImageKind::Icon,
             );
         }
@@ -281,7 +296,7 @@ impl ExplorerShell {
         });
 
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter (*, ext:png, -ext:lnk, re:...)")
+            InputState::new(window, cx).placeholder("Search files & folders… (*, ext:png, re:...)")
         });
 
         let shell_split = cx.new(|_| ResizableState::default());
@@ -289,30 +304,35 @@ impl ExplorerShell {
         let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, window, cx| {
             match event {
                 InputEvent::Change => {
-                    this.filter_query = state.read(cx).value().to_string();
-                    cx.notify();
+                    let val = state.read(cx).value().to_string();
+                    this.update_search_query(val, cx);
                 }
                 InputEvent::PressEnter { .. } => {
+                    if this.search_popup.open && this.search_popup.total_count() > 0 {
+                        if let Some(item) = this
+                            .search_popup
+                            .item_at(this.search_popup.selected_index)
+                            .cloned()
+                        {
+                            this.activate_search_result(item.path, item.is_dir, window, cx);
+                            return;
+                        }
+                    }
                     let raw = state.read(cx).value().trim().to_string();
                     if !raw.is_empty() {
                         let target = PathBuf::from(&raw);
                         if target.is_dir() {
                             let pane = this.workspace.active_pane_id();
+                            this.close_search_popup(true, window, cx);
                             this.navigate_pane(pane, target, window, cx);
-                            this.filter_query.clear();
-                            state.update(cx, |input, cx| {
-                                input.set_value(String::new(), window, cx);
-                            });
-                            this.search_editing = false;
-                            window.focus(&this.focus_handle, cx);
                             return;
                         }
                     }
-                    this.search_editing = false;
-                    window.focus(&this.focus_handle, cx);
-                    cx.notify();
+                    this.close_search_popup(false, window, cx);
                 }
                 InputEvent::Blur => {
+                    this.search_popup.cancel_scan();
+                    this.search_popup.open = false;
                     this.search_editing = false;
                     cx.notify();
                 }
@@ -483,6 +503,7 @@ impl ExplorerShell {
             right_panel: crate::right_panel::RightPanelState::default(),
             focus_handle,
             search_input,
+            search_popup: crate::search_popup::SearchPopupState::default(),
             shell_split,
             branch_splits: HashMap::new(),
             sidebar_width: SIDEBAR_MIN_WIDTH,
@@ -517,10 +538,24 @@ impl ExplorerShell {
 
     pub(crate) fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_editing = true;
+        let existing = self.search_input.read(cx).value().to_string();
         self.search_input.update(cx, |input, cx| {
             input.focus(window, cx);
+            let len = input.value().len();
+            if len > 0 {
+                input.set_selected_range(0..len, cx);
+            }
         });
-        cx.notify();
+        if !existing.trim().is_empty() {
+            if self.search_popup.query == existing && self.search_popup.total_count() > 0 {
+                self.search_popup.open = true;
+                cx.notify();
+            } else {
+                self.update_search_query(existing, cx);
+            }
+        } else {
+            cx.notify();
+        }
     }
 
     fn install_watch(&mut self, pane_id: PaneId) {
@@ -1450,7 +1485,8 @@ impl ExplorerShell {
             || fe_win::is_video_ext(entry.extension())
             || fe_win::is_audio_ext(entry.extension());
         let thumb_req = if is_media { 384 } else { 256 };
-        let (preview_key, preview_kind) = image_cache_key(&entry, thumb_req, is_media);
+        let (preview_key, preview_kind) =
+            image_cache_key(&entry, thumb_req, is_media || entry.is_dir());
         if self.icon_cache.contains_key(&preview_key) {
             return;
         }
@@ -3030,7 +3066,10 @@ impl Render for ExplorerShell {
                 this.go_forward(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoUp, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     return;
                 }
                 this.go_up(window, cx);
@@ -3062,6 +3101,13 @@ impl Render for ExplorerShell {
                 this.set_show_file_extensions(!this.show_file_extensions, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                if this.search_editing {
+                    this.move_search_selection(1, cx);
+                    return;
+                }
+                if this.address_bar.is_some() {
+                    return;
+                }
                 if let Some(rename) = &this.inline_rename {
                     rename.editor.move_cursor_end(cx);
                     return;
@@ -3069,6 +3115,13 @@ impl Render for ExplorerShell {
                 this.navigate_selection(NavDir::Down, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, window, cx| {
+                if this.search_editing {
+                    this.move_search_selection(-1, cx);
+                    return;
+                }
+                if this.address_bar.is_some() {
+                    return;
+                }
                 if let Some(rename) = &this.inline_rename {
                     rename.editor.move_cursor_start(cx);
                     return;
@@ -3076,42 +3129,60 @@ impl Render for ExplorerShell {
                 this.navigate_selection(NavDir::Up, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectRight, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Right, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Left, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Home, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::End, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPageUp, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageUp, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPageDown, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
@@ -3237,14 +3308,20 @@ impl Render for ExplorerShell {
                 this.toggle_focused_selection(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
                 this.open_selected(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                if this.inline_rename.is_some() {
+                if this.inline_rename.is_some()
+                    || this.search_editing
+                    || this.address_bar.is_some()
+                {
                     cx.propagate();
                     return;
                 }
@@ -3264,6 +3341,10 @@ impl Render for ExplorerShell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                if this.search_editing {
+                    this.close_search_popup(false, window, cx);
+                    return;
+                }
                 if this.inline_rename.is_some() {
                     this.cancel_inline_rename(window, cx);
                     return;
@@ -3284,18 +3365,61 @@ impl Render for ExplorerShell {
                 this.invert_selection(cx);
             }))
             .on_action(cx.listener(|this, _: &CutSelection, window, cx| {
+                if this.search_editing {
+                    if !this.search_input_has_selection(cx) {
+                        if let Some(item) = this.selected_search_item() {
+                            this.cut_paths_to_clipboard(vec![item.path], window, cx);
+                            return;
+                        }
+                    }
+                    cx.propagate();
+                    return;
+                }
                 this.cut_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                if this.search_editing {
+                    if !this.search_input_has_selection(cx) {
+                        if let Some(item) = this.selected_search_item() {
+                            this.copy_paths_to_clipboard(vec![item.path], window, cx);
+                            return;
+                        }
+                    }
+                    cx.propagate();
+                    return;
+                }
                 this.copy_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &PasteItems, window, cx| {
+                if this.search_editing {
+                    cx.propagate();
+                    return;
+                }
                 this.paste_items(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
+                if this.search_editing {
+                    if !this.search_input_has_selection(cx) && this.search_input_cursor_at_end(cx) {
+                        if let Some(item) = this.selected_search_item() {
+                            this.close_search_popup(false, window, cx);
+                            this.request_delete_paths(vec![item.path], false, window, cx);
+                            return;
+                        }
+                    }
+                    cx.propagate();
+                    return;
+                }
                 this.request_delete(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &PermanentDeleteSelection, window, cx| {
+                if this.search_editing {
+                    if let Some(item) = this.selected_search_item() {
+                        this.close_search_popup(false, window, cx);
+                        this.request_delete_paths(vec![item.path], true, window, cx);
+                        return;
+                    }
+                    return;
+                }
                 this.request_delete(true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UndoAction, window, cx| {
@@ -3304,7 +3428,14 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &RedoAction, window, cx| {
                 this.redo_last_op(window, cx);
             }))
-            .on_action(cx.listener(|_this, _: &RenameSelection, window, cx| {
+            .on_action(cx.listener(|this, _: &RenameSelection, window, cx| {
+                if this.search_editing {
+                    if let Some(item) = this.selected_search_item() {
+                        this.close_search_popup(false, window, cx);
+                        this.prompt_rename_search_item(item.path, window, cx);
+                    }
+                    return;
+                }
                 // Defer past any closing dropdown/popup menu so menu focus
                 // restoration does not immediately blur and cancel inline rename.
                 cx.defer_in(window, |this, window, cx| {
@@ -3331,9 +3462,21 @@ impl Render for ExplorerShell {
                 this.prompt_new_folder_from_selection(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowProperties, _, _| {
+                if this.search_editing {
+                    if let Some(item) = this.selected_search_item() {
+                        fe_win::properties(&item.path);
+                    }
+                    return;
+                }
                 this.show_properties();
             }))
             .on_action(cx.listener(|this, _: &CopyAsPath, window, cx| {
+                if this.search_editing {
+                    if let Some(item) = this.selected_search_item() {
+                        this.copy_paths_as_text(vec![item.path], window, cx);
+                    }
+                    return;
+                }
                 this.copy_selection_as_path(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CreateShortcut, window, cx| {

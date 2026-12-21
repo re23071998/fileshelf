@@ -99,6 +99,15 @@ impl ExplorerShell {
 
     pub(crate) fn cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.selected_paths_in_active_pane();
+        self.cut_paths_to_clipboard(paths, window, cx);
+    }
+
+    pub(crate) fn cut_paths_to_clipboard(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -115,6 +124,15 @@ impl ExplorerShell {
 
     pub(crate) fn copy_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.selected_paths_in_active_pane();
+        self.copy_paths_to_clipboard(paths, window, cx);
+    }
+
+    pub(crate) fn copy_paths_to_clipboard(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -655,6 +673,16 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         let paths = self.selected_paths_in_active_pane();
+        self.request_delete_paths(paths, permanent, window, cx);
+    }
+
+    pub(crate) fn request_delete_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        permanent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -1270,6 +1298,18 @@ impl ExplorerShell {
         let mut paths = self.selected_paths_in_active_pane();
         if paths.is_empty() {
             paths.push(self.active_dir());
+        }
+        self.copy_paths_as_text(paths, window, cx);
+    }
+
+    pub(crate) fn copy_paths_as_text(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
         }
         let text = paths
             .iter()

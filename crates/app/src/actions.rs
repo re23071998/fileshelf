@@ -127,6 +127,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-l", FocusAddressBar, None),
         KeyBinding::new("alt-d", FocusAddressBar, None),
         KeyBinding::new("ctrl-p", FocusSearch, None),
+        KeyBinding::new("ctrl-f", FocusSearch, None),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         KeyBinding::new("f1", OpenCommandPalette, None),
         KeyBinding::new("ctrl-h", ToggleHiddenFiles, None),

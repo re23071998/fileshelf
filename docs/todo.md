@@ -16,7 +16,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 ### Browsing, Views & Visuals
 - **6 view modes**: Details, Tree Details (inline expandable subfolders), Icons, Large Icons, Pictures (aspect-ratio justified photo grid with EXIF/thumbnail aspect tracking), and Columns (Miller columns).
 - **Sorting, grouping & live filtering**: natural Windows NLS collation (`CompareStringOrdinal` / `CompareStringEx`), sort by Name/Modified/Type/Size, Group by Name/Modified/Type/Size with collapsible groups, in-folder filter bar (`*`, `ext:png`, `-ext:lnk`, `re:...`).
-- **Async streaming & icons**: streamed directory enumeration with cancellation, live `notify` directory watching, background `IconPool` for shell icons and thumbnails (with byte-budgeted LRU cache and desktop.ini custom folder icon awareness).
+- **Async streaming & icons**: streamed directory enumeration with cancellation, live `notify` directory watching, background `IconPool` for shell icons and thumbnails (with byte-budgeted LRU cache, desktop.ini custom folder icon awareness, and native Windows folder-with-contents thumbnails).
 - **Navigation chrome & Explorer sidebar**:
   - Back/Forward/Up history per tab, clickable breadcrumb bar (auto-hidden on virtual views), and expanded `Go` menu with `Set as Home`.
   - Explorer-only left panel (`166px` min width) with native `gpui-kit` resize handle that snaps into a `44px` compact icon rail when dragged past minimum; `Ctrl+B` / single-click toggles Expanded ↔ Rail and double-click hides it completely (`SidebarMode`).
@@ -61,9 +61,10 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
   - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
   - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
-- [ ] **Recursive Search (Beyond Current-Folder Filter)**
-  - Add recursive subfolder search (name, extension, size, date modified) with async streaming results and "Open file location" on results.
-  - Optional fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
+- [x] **Recursive Search (Quick-Open Popup)**
+  - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+P` / `Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming).
+  - Supports fuzzy, substring, `ext:` / `-ext:`, `*`/`?` glob, and `re:` regex queries with character-level match highlighting, shell icons, `—` relative path display, keyboard navigation (`Up`/`Down`/`Enter`/`Ctrl+Enter`/`Esc`), file-op shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+Shift+C`, `Delete`, `Shift+Delete`, `F2`, `Alt+Enter`), and **Open file location** on every result.
+  - Optional future fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
 - [ ] **Settings Persistence & Session Restore**
   - Persist user preferences (theme, view mode, sort/group defaults, show hidden/dotfiles/extensions, pane/sidebar widths & mode, Home mode/user location & Dashboard widget layout, status bar style, confirm-delete toggle, plain-drag copy/move policy) to a JSON config file in `%APPDATA%\file-explorer-re\`.
   - Restore last open windows, tabs, and split layouts on startup.

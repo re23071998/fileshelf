@@ -144,21 +144,26 @@ impl ExplorerShell {
 
         let search_center: AnyElement = if self.search_editing {
             div()
+                .relative()
                 .flex_1()
-                .min_w(px(180.0))
-                .max_w(px(380.0))
+                .min_w(px(240.0))
+                .max_w(px(460.0))
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    this.handle_search_key_down(ev, window, cx);
+                }))
                 .child(
                     Input::new(&self.search_input)
                         .xsmall()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).size(px(14.0))),
                 )
+                .children(self.render_search_popup(cx))
                 .into_any_element()
         } else {
-            let prompt = if self.filter_query.is_empty() {
+            let prompt = if self.search_popup.query.trim().is_empty() {
                 folder_label
             } else {
-                self.filter_query.clone()
+                self.search_popup.query.clone()
             };
             h_flex()
                 .id("title-search-trigger")
@@ -168,8 +173,8 @@ impl ExplorerShell {
                     cx.stop_propagation();
                 })
                 .flex_1()
-                .min_w(px(180.0))
-                .max_w(px(380.0))
+                .min_w(px(240.0))
+                .max_w(px(460.0))
                 .h(px(COMMAND_CENTER_HEIGHT))
                 .px(px(8.0))
                 .gap(px(6.0))
@@ -191,7 +196,7 @@ impl ExplorerShell {
                 .child(
                     div()
                         .text_size(px(COMMAND_CENTER_FONT_SIZE))
-                        .text_color(if self.filter_query.is_empty() {
+                        .text_color(if self.search_popup.query.trim().is_empty() {
                             cx.theme().muted_foreground
                         } else {
                             cx.theme().foreground
@@ -3602,7 +3607,7 @@ impl ExplorerShell {
                                                             .h(px(fh))
                                                             .object_fit(ObjectFit::Contain)
                                                             .flex_shrink_0()
-                                                            .when(has_thumb, |i| i.rounded(px(4.0)));
+                                                            .when(has_thumb && !is_dir, |i| i.rounded(px(4.0)));
                                                         if is_video && has_thumb {
                                                             let mark = (box_px * 0.28).max(18.0);
                                                             div()
