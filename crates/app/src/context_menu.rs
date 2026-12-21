@@ -866,8 +866,7 @@ impl ExplorerShell {
                         .on_click(move |_, _, cx| {
                             let p = p_tab.clone();
                             let _ = s_tab.update(cx, |s, cx| {
-                                s.workspace.open_new_tab(pane_id, p);
-                                s.reload_pane_and_watch(pane_id, cx);
+                                s.open_new_tab_in_background(pane_id, p, cx);
                             });
                         }),
                 )
@@ -978,8 +977,7 @@ impl ExplorerShell {
                         .on_click(move |_, _, cx| {
                             let p = p_tab.clone();
                             let _ = s_tab.update(cx, |s, cx| {
-                                s.workspace.open_new_tab(pane_id, p);
-                                s.reload_pane_and_watch(pane_id, cx);
+                                s.open_new_tab_in_background(pane_id, p, cx);
                             });
                         }),
                 )
@@ -1137,8 +1135,7 @@ impl ExplorerShell {
                         .on_click(move |_, _, cx| {
                             let p = p_tab.clone();
                             let _ = s_tab.update(cx, |s, cx| {
-                                s.workspace.open_new_tab(pane_id, p);
-                                s.reload_pane_and_watch(pane_id, cx);
+                                s.open_new_tab_in_background(pane_id, p, cx);
                             });
                         }),
                 )
@@ -1255,8 +1252,7 @@ impl ExplorerShell {
                     .on_click(move |_, _, cx| {
                         let p = p_tab.clone();
                         let _ = s_tab.update(cx, |s, cx| {
-                            s.workspace.open_new_tab(pane_id, p);
-                            s.reload_pane_and_watch(pane_id, cx);
+                            s.open_new_tab_in_background(pane_id, p, cx);
                         });
                     }),
             )
@@ -1634,8 +1630,7 @@ impl ExplorerShell {
                                     .on_click(move |_, window, cx| {
                                         let dir = dir_tab.clone();
                                         let _ = s_tab.update(cx, |s, cx| {
-                                            s.workspace.open_new_tab(pane_id, dir);
-                                            s.reload_pane_and_watch(pane_id, cx);
+                                            s.open_new_tab_in_background(pane_id, dir, cx);
                                             let _ = window;
                                         });
                                     }),

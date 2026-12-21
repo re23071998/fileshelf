@@ -20,3 +20,4 @@ crossbeam-channel.workspace = true
 image.workspace = true
 log.workspace = true
 env_logger.workspace = true
+raw-window-handle = "0.6"

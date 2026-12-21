@@ -4,6 +4,8 @@
 //! quantized to `UNIT` px slices so GPUI's `uniform_list` can virtualize arbitrarily large
 //! folders. Non-media items (folders, documents) appear below each group as compact tiles.
 
+use std::path::{Path, PathBuf};
+
 use fe_core::FileEntry;
 
 pub const UNIT: f32 = 4.0;
@@ -198,5 +200,60 @@ impl PhotoLayout {
         self.lines
             .partition_point(|l| l.first + l.units <= unit)
             .min(self.lines.len().saturating_sub(1))
+    }
+
+    fn span(kind: &PhotoLineKind, target: &Path) -> Option<(f32, f32)> {
+        match kind {
+            PhotoLineKind::Header { .. } => None,
+            PhotoLineKind::Pics { items, .. } => items
+                .iter()
+                .find(|(e, _, _)| e.path() == target)
+                .map(|(_, x, w)| (*x, *w)),
+            PhotoLineKind::Others { items } => items
+                .iter()
+                .find(|(e, _)| e.path() == target)
+                .map(|(_, x)| (*x, OTHER_W)),
+        }
+    }
+
+    /// The 4px-unit offset of the line holding `target`, for `uniform_list::scroll_to_item`.
+    pub fn unit_of(&self, target: &Path) -> Option<usize> {
+        for line in &self.lines {
+            if Self::span(&line.kind, target).is_some() {
+                return Some(line.first);
+            }
+        }
+        None
+    }
+
+    /// The item directly below (`down == true`) or above (`down == false`) `target`: the one in
+    /// the next non-header line whose horizontal midpoint is nearest to `target`'s midpoint.
+    pub fn vertical(&self, target: &Path, down: bool) -> Option<PathBuf> {
+        let (li, (x, w)) = self.lines.iter().enumerate().find_map(|(i, line)| {
+            Self::span(&line.kind, target).map(|span| (i, span))
+        })?;
+        let mid = x + w * 0.5;
+        let mut at = li as isize;
+        loop {
+            at += if down { 1 } else { -1 };
+            let line = usize::try_from(at).ok().and_then(|a| self.lines.get(a))?;
+            let cands: Vec<(&Path, f32, f32)> = match &line.kind {
+                PhotoLineKind::Header { .. } => continue,
+                PhotoLineKind::Pics { items, .. } => {
+                    items.iter().map(|(e, sx, sw)| (e.path(), *sx, *sw)).collect()
+                }
+                PhotoLineKind::Others { items } => {
+                    items.iter().map(|(e, sx)| (e.path(), *sx, OTHER_W)).collect()
+                }
+            };
+            return cands
+                .into_iter()
+                .min_by(|a, b| {
+                    (a.1 + a.2 * 0.5 - mid)
+                        .abs()
+                        .total_cmp(&(b.1 + b.2 * 0.5 - mid).abs())
+                })
+                .map(|(p, _, _)| p.to_path_buf());
+        }
     }
 }

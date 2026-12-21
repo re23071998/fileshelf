@@ -956,6 +956,19 @@ impl ExplorerShell {
                                                             },
                                                         )
                                                     })
+                                                    .on_mouse_down(MouseButton::Middle, {
+                                                        let mid_path = path.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            let pane =
+                                                                this.workspace.active_pane_id();
+                                                            this.open_new_tab_in_background(
+                                                                pane,
+                                                                mid_path.clone(),
+                                                                cx,
+                                                            );
+                                                        })
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             let pane =
@@ -1108,6 +1121,18 @@ impl ExplorerShell {
                                                     );
                                                 },
                                             )
+                                        })
+                                        .on_mouse_down(MouseButton::Middle, {
+                                            let mid_path = root.clone();
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let pane = this.workspace.active_pane_id();
+                                                this.open_new_tab_in_background(
+                                                    pane,
+                                                    mid_path.clone(),
+                                                    cx,
+                                                );
+                                            })
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let pane = this.workspace.active_pane_id();
@@ -1469,6 +1494,18 @@ impl ExplorerShell {
                                                     },
                                                 )
                                             })
+                                            .on_mouse_down(MouseButton::Middle, {
+                                                let mid_path = path.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let pane = this.workspace.active_pane_id();
+                                                    this.open_new_tab_in_background(
+                                                        pane,
+                                                        mid_path.clone(),
+                                                        cx,
+                                                    );
+                                                })
+                                            })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 let pane = this.workspace.active_pane_id();
                                                 this.navigate_pane(pane, path.clone(), window, cx);
@@ -1599,6 +1636,18 @@ impl ExplorerShell {
                                             },
                                         )
                                     })
+                                    .on_mouse_down(MouseButton::Middle, {
+                                        let mid_path = root.clone();
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let pane = this.workspace.active_pane_id();
+                                            this.open_new_tab_in_background(
+                                                pane,
+                                                mid_path.clone(),
+                                                cx,
+                                            );
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let pane = this.workspace.active_pane_id();
                                         this.navigate_pane(pane, root.clone(), window, cx);
@@ -1640,7 +1689,7 @@ impl ExplorerShell {
     pub(crate) fn render_pane(
         &mut self,
         pane_id: PaneId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_home = self.workspace.pane(pane_id).is_some_and(|p| {
@@ -1772,13 +1821,57 @@ impl ExplorerShell {
             )
             // 1. Flat rscode-style Tab Strip (32px height, 13px font) + Split H / V
             .when(tab_bar_visible, |this| {
+                let tab_bar_bounds = self
+                    .pane_tab_bar_bounds
+                    .entry(pane_id)
+                    .or_insert_with(|| Rc::new(Cell::new(Bounds::default())))
+                    .clone();
+                let tab_bounds_list = self
+                    .pane_tab_bounds
+                    .entry(pane_id)
+                    .or_insert_with(|| Rc::new(RefCell::new(Vec::new())))
+                    .clone();
+                tab_bounds_list.borrow_mut().clear();
+                let drop_slot = self
+                    .tab_drop_indicator
+                    .and_then(|(pid, slot)| (pid == pane_id).then_some(slot));
+                let tab_count = pane.tabs().len();
+                let drop_arrow = |cx: &App| {
+                    div()
+                        .w(px(0.0))
+                        .h_full()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-6.0))
+                                .top(px(0.0))
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .size(px(12.0))
+                                        .text_color(cx.theme().primary),
+                                ),
+                        )
+                };
                 this.child(
                 h_flex()
+                    .relative()
                     .h(px(TAB_STRIP_HEIGHT))
                     .w_full()
                     .bg(cx.theme().tab_bar)
                     .items_center()
                     .justify_between()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                tab_bar_bounds.set(bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .child(
                         h_flex()
                             .h_full()
@@ -1786,13 +1879,10 @@ impl ExplorerShell {
                             .min_w_0()
                             .items_center()
                             .overflow_hidden()
-                            .drag_over::<DraggedTab>(|style, _, _, cx| {
-                                style.bg(cx.theme().list_hover)
-                            })
                             .on_drop::<DraggedTab>(cx.listener(
-                                move |this, dragged: &DraggedTab, _, cx| {
+                                move |this, dragged: &DraggedTab, window, cx| {
                                     cx.stop_propagation();
-                                    this.handle_tab_drop(dragged, pane_id, None, cx);
+                                    this.handle_tab_drop(dragged, pane_id, None, window, cx);
                                 },
                             ))
                             .children(pane.tabs().iter().enumerate().map(|(ix, tab)| {
@@ -1800,19 +1890,48 @@ impl ExplorerShell {
                                 let tab_id = tab.id();
                                 let tab_path = tab.path().to_path_buf();
                                 let tab_title = tab.title();
+                                let tab_bounds_for_ix = tab_bounds_list.clone();
+                                let show_arrow_before = drop_slot == Some(ix);
                                 let tab_drag_payload = DraggedTab {
+                                    source_window: window.window_handle().window_id(),
+                                    source_shell: cx.entity().downgrade(),
                                     pane_id,
                                     tab_id,
+                                    path: tab_path.clone(),
                                     title: tab_title.clone(),
                                 };
                                 h_flex()
                                     .id(ElementId::Name(format!("tab-{pane_key}-{tab_id}").into()))
+                                    .relative()
                                     .h_full()
                                     .px(px(10.0))
                                     .gap(px(6.0))
                                     .items_center()
                                     .border_r_1()
                                     .border_color(cx.theme().border)
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                tab_bounds_for_ix.borrow_mut().push((ix, bounds));
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .when(show_arrow_before, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .left(px(-6.0))
+                                                .top(px(0.0))
+                                                .child(
+                                                    Icon::new(IconName::ChevronDown)
+                                                        .size(px(12.0))
+                                                        .text_color(cx.theme().primary),
+                                                ),
+                                        )
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, _| {
@@ -1820,16 +1939,33 @@ impl ExplorerShell {
                                                 Some((pane_id, tab_id, ev.position, false));
                                         }),
                                     )
-                                    .on_drag(tab_drag_payload, |d, _, _, cx| {
-                                        cx.new(|_| TabDragPreview::new(d.title.clone()))
+                                    .when(can_close_tab, |el| {
+                                        el.on_mouse_down(
+                                            MouseButton::Middle,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.close_tab_in(pane_id, ix, window, cx);
+                                            }),
+                                        )
                                     })
-                                    .drag_over::<DraggedTab>(|style, _, _, cx| {
-                                        style.border_l_2().border_color(cx.theme().primary)
+                                    .on_drag(tab_drag_payload, |d, offset, window, cx| {
+                                        crate::dnd::start_tab_drag_popup(
+                                            d.title.clone(),
+                                            window.display(cx).map(|disp| disp.id()),
+                                            cx,
+                                        );
+                                        cx.new(|_| TabDragPreview::new(d.title.clone(), offset))
                                     })
                                     .on_drop::<DraggedTab>(cx.listener(
-                                        move |this, dragged: &DraggedTab, _, cx| {
+                                        move |this, dragged: &DraggedTab, window, cx| {
                                             cx.stop_propagation();
-                                            this.handle_tab_drop(dragged, pane_id, Some(ix), cx);
+                                            this.handle_tab_drop(
+                                                dragged,
+                                                pane_id,
+                                                Some(ix),
+                                                window,
+                                                cx,
+                                            );
                                         },
                                     ))
                                     .when(is_selected, |this| {
@@ -1841,8 +1977,15 @@ impl ExplorerShell {
                                     })
                                     .when(!is_selected, |this| {
                                         this.bg(cx.theme().tab_bar)
-                                            .border_b_1()
-                                            .border_color(cx.theme().border)
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .bottom_0()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .h(px(1.0))
+                                                    .bg(cx.theme().border),
+                                            )
                                             .text_color(cx.theme().muted_foreground)
                                             .hover(|style| {
                                                 style
@@ -1962,6 +2105,9 @@ impl ExplorerShell {
                                         )
                                     })
                             }))
+                            .when(drop_slot == Some(tab_count), |strip| {
+                                strip.child(drop_arrow(cx))
+                            })
                             .child(
                                 h_flex()
                                     .h_full()
@@ -2127,6 +2273,17 @@ impl ExplorerShell {
                                 })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Middle, {
+                                    let mid_path = seg_path.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_new_tab_in_background(
+                                            pane_id,
+                                            mid_path.clone(),
+                                            cx,
+                                        );
+                                    })
                                 })
                                 .on_mouse_down(
                                     MouseButton::Right,
@@ -2565,8 +2722,12 @@ impl ExplorerShell {
                                                 let is_focused = this
                                             .workspace
                                             .pane(pane_id)
-                                            .and_then(|p| p.active_tab().focused_path())
-                                            == Some(entry_path.as_path());
+                                            .is_some_and(|p| {
+                                                let t = p.active_tab();
+                                                t.focus_walk()
+                                                    && t.focused_path()
+                                                        == Some(entry_path.as_path())
+                                            });
                                         let is_renaming = this
                                                     .inline_rename
                                                     .as_ref()
@@ -2784,8 +2945,12 @@ impl ExplorerShell {
                                                 let is_focused = this
                                             .workspace
                                             .pane(pane_id)
-                                            .and_then(|p| p.active_tab().focused_path())
-                                            == Some(entry_path.as_path());
+                                            .is_some_and(|p| {
+                                                let t = p.active_tab();
+                                                t.focus_walk()
+                                                    && t.focused_path()
+                                                        == Some(entry_path.as_path())
+                                            });
                                         let is_renaming = this
                                                     .inline_rename
                                                     .as_ref()
@@ -2980,6 +3145,20 @@ impl ExplorerShell {
                                                             )
                                                         },
                                                     )
+                                                    .when(is_dir, |el| {
+                                                        let mid_path = entry_path.clone();
+                                                        el.on_mouse_down(
+                                                            MouseButton::Middle,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.open_new_tab_in_background(
+                                                                    pane_id,
+                                                                    mid_path.clone(),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -3333,8 +3512,12 @@ impl ExplorerShell {
                                                 let is_focused = this
                                             .workspace
                                             .pane(pane_id)
-                                            .and_then(|p| p.active_tab().focused_path())
-                                            == Some(entry_path.as_path());
+                                            .is_some_and(|p| {
+                                                let t = p.active_tab();
+                                                t.focus_walk()
+                                                    && t.focused_path()
+                                                        == Some(entry_path.as_path())
+                                            });
                                         let is_renaming = this
                                                     .inline_rename
                                                     .as_ref()
@@ -3598,6 +3781,20 @@ impl ExplorerShell {
                                                             )
                                                         },
                                                     )
+                                                    .when(is_dir, |el| {
+                                                        let mid_path = entry_path.clone();
+                                                        el.on_mouse_down(
+                                                            MouseButton::Middle,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.open_new_tab_in_background(
+                                                                    pane_id,
+                                                                    mid_path.clone(),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this,
                                                               event: &ClickEvent,
@@ -3805,7 +4002,7 @@ impl ExplorerShell {
                                         this.workspace.set_active_pane(pane_id);
                                         if let Some(pane) = this.workspace.pane_mut(pane_id) {
                                             let tab = pane.active_tab_mut();
-                                            tab.set_column_selection(col_ix, None);
+                                            tab.set_active_column(col_ix);
                                             tab.clear_selection();
                                         }
                                         this.schedule_preview_upgrade(cx);
@@ -3817,17 +4014,19 @@ impl ExplorerShell {
                                         );
                                     }),
                                 )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.workspace.set_active_pane(pane_id);
-                                    if let Some(pane) = this.workspace.pane_mut(pane_id) {
-                                        let tab = pane.active_tab_mut();
-                                        tab.set_column_selection(col_ix, None);
-                                        tab.clear_selection();
-                                    }
-                                    window.focus(&this.focus_handle, cx);
-                                    this.schedule_preview_upgrade(cx);
-                                    cx.notify();
-                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        // Do not stop propagation: allow pane_body's begin_marquee
+                                        // to start a rubber-band selection on empty space, and do
+                                        // not collapse open columns when clicking empty space.
+                                        this.workspace.set_active_pane(pane_id);
+                                        if let Some(pane) = this.workspace.pane_mut(pane_id) {
+                                            pane.active_tab_mut().set_active_column(col_ix);
+                                        }
+                                        window.focus(&this.focus_handle, cx);
+                                    }),
+                                )
                                 .child(if col_loading && col_rows.is_empty() {
                                     div()
                                         .p(px(12.0))
@@ -3916,9 +4115,8 @@ impl ExplorerShell {
                                                             let is_in_chain = active_sub
                                                                 .as_deref()
                                                                 .is_some_and(|p| p == entry.path());
-                                                            let is_selected = is_in_chain
-                                                                || selected_for_col
-                                                                    .contains(entry.path());
+                                                            let is_selected = selected_for_col
+                                                                .contains(entry.path());
                                                             let cache_key = icon_cache_key(entry);
                                                             let shell_icon =
                                                                 match this.icon_cache.get(&cache_key)
@@ -3941,8 +4139,12 @@ impl ExplorerShell {
                                                             let is_focused = this
                                             .workspace
                                             .pane(pane_id)
-                                            .and_then(|p| p.active_tab().focused_path())
-                                            == Some(entry_path.as_path());
+                                            .is_some_and(|p| {
+                                                let t = p.active_tab();
+                                                t.focus_walk()
+                                                    && t.focused_path()
+                                                        == Some(entry_path.as_path())
+                                            });
                                         let is_renaming = this
                                                                 .inline_rename
                                                                 .as_ref()
@@ -4001,7 +4203,10 @@ impl ExplorerShell {
                                                                             row.bg(cx.theme().table_active)
                                                                         })
                                                                         .when(!is_selected, |row| {
-                                                                            row.when(is_focused, |row| {
+                                                                            row.when(is_in_chain, |row| {
+                                                                                row.bg(cx.theme().table_hover)
+                                                                            })
+                                                                            .when(is_focused, |row| {
                                                                                 row.border_1()
                                                                                     .border_color(cx.theme().primary)
                                                                             })
@@ -4138,6 +4343,26 @@ impl ExplorerShell {
                                                                                 )
                                                                             },
                                                                         )
+                                                                        .when(is_dir, |el| {
+                                                                            let mid_path =
+                                                                                entry_path.clone();
+                                                                            el.on_mouse_down(
+                                                                                MouseButton::Middle,
+                                                                                cx.listener(
+                                                                                    move |this,
+                                                                                          _,
+                                                                                          _,
+                                                                                          cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        this.open_new_tab_in_background(
+                                                                                            pane_id,
+                                                                                            mid_path.clone(),
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                ),
+                                                                            )
+                                                                        })
                                                                         .on_click(cx.listener(
                                                                             move |this,
                                                                                   event: &ClickEvent,
@@ -4159,6 +4384,7 @@ impl ExplorerShell {
                                                                                         col_ix,
                                                                                         entry_path.clone(),
                                                                                         is_dir,
+                                                                                        event.modifiers(),
                                                                                         window,
                                                                                         cx,
                                                                                     );
@@ -4364,8 +4590,12 @@ impl ExplorerShell {
                                         let is_focused = this
                                             .workspace
                                             .pane(pane_id)
-                                            .and_then(|p| p.active_tab().focused_path())
-                                            == Some(entry_path.as_path());
+                                            .is_some_and(|p| {
+                                                let t = p.active_tab();
+                                                t.focus_walk()
+                                                    && t.focused_path()
+                                                        == Some(entry_path.as_path())
+                                            });
                                         let is_renaming =
                                             this.inline_rename.as_ref().is_some_and(|r| {
                                                 r.pane_id == pane_id && r.path == entry_path
@@ -4564,6 +4794,20 @@ impl ExplorerShell {
                                                         )
                                                     },
                                                 )
+                                                .when(is_dir, |el| {
+                                                    let mid_path = click_path.clone();
+                                                    el.on_mouse_down(
+                                                        MouseButton::Middle,
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.open_new_tab_in_background(
+                                                                pane_id,
+                                                                mid_path.clone(),
+                                                                cx,
+                                                            );
+                                                        }),
+                                                    )
+                                                })
                                                 .on_click(cx.listener(
                                                     move |this,
                                                           event: &ClickEvent,

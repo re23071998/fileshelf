@@ -58,8 +58,11 @@ impl ExplorerShell {
         if let Some(pane) = self.workspace.pane(pane_id) {
             let tab = pane.active_tab();
             if tab.view_mode() == fe_core::ViewMode::Columns {
-                if let Some(last) = tab.column_chain().last() {
-                    return last.clone();
+                let col = tab.active_column();
+                if col > 0 {
+                    if let Some(dir) = tab.column_chain().get(col - 1) {
+                        return dir.clone();
+                    }
                 }
             }
             return tab.path().to_path_buf();
@@ -73,7 +76,14 @@ impl ExplorerShell {
 
     pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
-        let visible = self.visible_entry_paths(pane_id);
+        let visible = if self.workspace.active_pane().active_tab().view_mode()
+            == fe_core::ViewMode::Columns
+        {
+            let col = self.active_column_for_pane(pane_id);
+            self.column_entry_paths(pane_id, col)
+        } else {
+            self.visible_entry_paths(pane_id)
+        };
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             let tab = pane.active_tab_mut();
             let next: Vec<PathBuf> = visible

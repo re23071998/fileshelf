@@ -80,6 +80,136 @@ pub(crate) fn activate_window(handle: AnyWindowHandle, cx: &mut App) {
     });
 }
 
+/// Find another open `ExplorerShell` window whose screen bounds contain `screen_pos`.
+pub(crate) fn find_window_at(
+    screen_pos: Point<Pixels>,
+    exclude: WindowId,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, Entity<ExplorerShell>, Bounds<Pixels>)> {
+    let candidates: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .rev()
+                .filter(|e| e.handle.window_id() != exclude)
+                .filter_map(|e| e.shell.upgrade().map(|s| (e.handle, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (handle, shell) in candidates {
+        if let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds().get_bounds()) {
+            if bounds.contains(&screen_pos) {
+                return Some((handle, shell, bounds));
+            }
+        }
+    }
+    None
+}
+
+/// Compute the exact tab insertion slot (`0..=tab_count`) for `local_pos` inside `shell`'s
+/// `pane_id` tab bar using recorded per-tab bounds.
+fn compute_tab_slot(
+    shell: &ExplorerShell,
+    pane_id: fe_core::PaneId,
+    local_pos: Point<Pixels>,
+) -> usize {
+    let tab_count = shell
+        .workspace
+        .pane(pane_id)
+        .map(|p| p.tabs().len())
+        .unwrap_or(0);
+    let Some(bounds_cell) = shell.pane_tab_bounds.get(&pane_id) else {
+        return tab_count;
+    };
+    let mut tabs: Vec<(usize, Bounds<Pixels>)> = bounds_cell.borrow().clone();
+    tabs.sort_by_key(|(ix, _)| *ix);
+    for (ix, b) in tabs {
+        let mid_x = b.left() + b.size.width * 0.5;
+        if local_pos.x < mid_x {
+            return ix;
+        }
+    }
+    tab_count
+}
+
+/// Find an open `ExplorerShell` window whose **tab bar** contains `screen_pos`, along with the
+/// exact insertion slot (`0..=tab_count`). Pass `exclude: Some(win_id)` to skip a window (e.g.
+/// when called from inside that window's entity update).
+pub(crate) fn find_tab_drop_slot_at(
+    screen_pos: Point<Pixels>,
+    exclude: Option<WindowId>,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, Entity<ExplorerShell>, fe_core::PaneId, usize)> {
+    let candidates: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .rev()
+                .filter(|e| exclude.is_none_or(|ex| e.handle.window_id() != ex))
+                .filter_map(|e| e.shell.upgrade().map(|s| (e.handle, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (handle, shell) in candidates {
+        let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds().get_bounds())
+        else {
+            continue;
+        };
+        if !bounds.contains(&screen_pos) {
+            continue;
+        }
+        let local = point(
+            screen_pos.x - bounds.origin.x,
+            screen_pos.y - bounds.origin.y,
+        );
+        let hit = {
+            let s = shell.read(cx);
+            s.pane_tab_bar_bounds
+                .iter()
+                .find_map(|(&pid, b)| b.get().contains(&local).then_some(pid))
+                .map(|pid| (pid, compute_tab_slot(s, pid, local)))
+        };
+        if let Some((pane_id, slot)) = hit {
+            return Some((handle, shell, pane_id, slot));
+        }
+    }
+    None
+}
+
+/// Update the live between-tabs drop arrow across open explorer windows (or clear all when `None`),
+/// optionally skipping `exclude` to avoid GPUI double-lease panics when called inside an entity
+/// update.
+pub(crate) fn set_tab_drop_indicator(
+    target: Option<(WindowId, fe_core::PaneId, usize)>,
+    exclude: Option<WindowId>,
+    cx: &mut App,
+) {
+    let entries: Vec<(WindowId, Entity<ExplorerShell>)> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .filter(|e| exclude.is_none_or(|ex| e.handle.window_id() != ex))
+                .filter_map(|e| e.shell.upgrade().map(|s| (e.handle.window_id(), s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (win_id, shell) in entries {
+        let want = target.and_then(|(tid, pid, slot)| (tid == win_id).then_some((pid, slot)));
+        if shell.read(cx).tab_drop_indicator != want {
+            shell.update(cx, |s, cx| {
+                s.tab_drop_indicator = want;
+                cx.notify();
+            });
+        }
+    }
+}
+
 pub(crate) fn bring_all_to_front(current: WindowId, cx: &mut App) {
     let handles: Vec<AnyWindowHandle> = cx
         .try_global::<WindowRegistry>()

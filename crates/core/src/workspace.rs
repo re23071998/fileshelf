@@ -226,6 +226,7 @@ pub struct PaneTab {
     selected_paths: HashSet<PathBuf>,
     anchor_path: Option<PathBuf>,
     focused_path: Option<PathBuf>,
+    focus_walk: bool,
     sort_field: SortField,
     sort_order: SortOrder,
     group_by: GroupBy,
@@ -233,6 +234,7 @@ pub struct PaneTab {
     collapsed_groups: HashSet<String>,
     expanded_dirs: HashSet<PathBuf>,
     column_chain: Vec<PathBuf>,
+    active_column: usize,
 }
 
 impl PaneTab {
@@ -246,6 +248,7 @@ impl PaneTab {
             selected_paths: HashSet::new(),
             anchor_path: None,
             focused_path: None,
+            focus_walk: false,
             sort_field: SortField::Name,
             sort_order: SortOrder::Asc,
             group_by: GroupBy::None,
@@ -253,6 +256,7 @@ impl PaneTab {
             collapsed_groups: HashSet::new(),
             expanded_dirs: HashSet::new(),
             column_chain: Vec::new(),
+            active_column: 0,
         }
     }
 
@@ -298,17 +302,24 @@ impl PaneTab {
             .or(self.selected_path.as_deref())
     }
 
+    pub fn focus_walk(&self) -> bool {
+        self.focus_walk
+    }
+
     /// Move the keyboard focus cursor without changing `selected_paths` (`Ctrl+Arrow`).
     pub fn set_focused_path(&mut self, path: Option<PathBuf>) {
+        self.focus_walk = path.is_some();
         self.focused_path = path;
     }
 
-    /// Toggle selection of the currently focused item (`Space` / `Ctrl+Space`).
+    /// Toggle selection of the currently focused item (`Ctrl+Space`).
     pub fn toggle_focused_selection(&mut self) -> bool {
         let Some(target) = self.focused_path().map(Path::to_path_buf) else {
             return false;
         };
+        let was_walk = self.focus_walk;
         self.toggle_select(target);
+        self.focus_walk = was_walk;
         true
     }
 
@@ -327,11 +338,13 @@ impl PaneTab {
         }
         self.anchor_path = path.clone();
         self.focused_path = path.clone();
+        self.focus_walk = false;
         self.selected_path = path;
     }
 
     pub fn toggle_select(&mut self, path: PathBuf) {
         self.focused_path = Some(path.clone());
+        self.focus_walk = false;
         if self.selected_paths.remove(&path) {
             if self.selected_path.as_deref() == Some(path.as_path()) {
                 self.selected_path = self.selected_paths.iter().next().cloned();
@@ -351,6 +364,7 @@ impl PaneTab {
         let anchor_ix = self
             .anchor_path
             .as_deref()
+            .or(self.focused_path.as_deref())
             .and_then(|a| ordered.iter().position(|p| p.as_path() == a))
             .unwrap_or(target_ix);
         let (start, end) = if anchor_ix <= target_ix {
@@ -364,6 +378,7 @@ impl PaneTab {
         }
         self.selected_path = Some(target.to_path_buf());
         self.focused_path = Some(target.to_path_buf());
+        self.focus_walk = false;
         if self.anchor_path.is_none() {
             self.anchor_path = Some(ordered[anchor_ix].clone());
         }
@@ -374,6 +389,7 @@ impl PaneTab {
         for path in ordered {
             self.selected_paths.insert(path.clone());
         }
+        self.focus_walk = false;
         if self.selected_path.is_none() {
             self.selected_path = ordered.first().cloned();
             self.anchor_path = self.selected_path.clone();
@@ -386,6 +402,7 @@ impl PaneTab {
         self.selected_paths = paths;
         self.selected_path = primary.clone();
         self.focused_path = primary.clone();
+        self.focus_walk = false;
         self.anchor_path = primary;
     }
 
@@ -394,6 +411,7 @@ impl PaneTab {
         self.selected_path = None;
         self.anchor_path = None;
         self.focused_path = None;
+        self.focus_walk = false;
     }
 
     pub fn sort_field(&self) -> SortField {
@@ -437,17 +455,27 @@ impl PaneTab {
         &self.column_chain
     }
 
+    pub fn active_column(&self) -> usize {
+        self.active_column.min(self.column_chain.len())
+    }
+
+    pub fn set_active_column(&mut self, column_index: usize) {
+        self.active_column = column_index.min(self.column_chain.len());
+    }
+
     pub fn set_column_selection(&mut self, column_index: usize, dir: Option<PathBuf>) {
         self.column_chain.truncate(column_index);
         if let Some(sub) = dir {
             self.column_chain.push(sub);
         }
+        self.active_column = column_index.min(self.column_chain.len());
     }
 
     pub fn prune_subdir(&mut self, dir: &Path) {
         self.expanded_dirs.remove(dir);
         if let Some(ix) = self.column_chain.iter().position(|p| p == dir) {
             self.column_chain.truncate(ix);
+            self.active_column = self.active_column.min(self.column_chain.len());
         }
     }
 
@@ -489,8 +517,11 @@ impl PaneTab {
         self.back_stack.push(previous);
         self.forward_stack.clear();
         self.clear_selection();
+        self.anchor_path = None;
+        self.focused_path = None;
         self.expanded_dirs.clear();
         self.column_chain.clear();
+        self.active_column = 0;
         true
     }
 
@@ -501,8 +532,11 @@ impl PaneTab {
         let current = std::mem::replace(&mut self.path, previous);
         self.forward_stack.push(current);
         self.clear_selection();
+        self.anchor_path = None;
+        self.focused_path = None;
         self.expanded_dirs.clear();
         self.column_chain.clear();
+        self.active_column = 0;
         true
     }
 
@@ -513,8 +547,11 @@ impl PaneTab {
         let current = std::mem::replace(&mut self.path, next);
         self.back_stack.push(current);
         self.clear_selection();
+        self.anchor_path = None;
+        self.focused_path = None;
         self.expanded_dirs.clear();
         self.column_chain.clear();
+        self.active_column = 0;
         true
     }
 
@@ -574,6 +611,11 @@ impl PaneState {
     pub fn open_tab(&mut self, tab: PaneTab) {
         self.tabs.push(tab);
         self.active_tab_index = self.tabs.len() - 1;
+    }
+
+    /// Append a tab without switching `active_tab_index` away from the current tab.
+    pub fn open_tab_in_background(&mut self, tab: PaneTab) {
+        self.tabs.push(tab);
     }
 
     pub fn insert_tab(&mut self, index: usize, tab: PaneTab) {
@@ -756,6 +798,14 @@ impl WorkspaceState {
         }
     }
 
+    /// Open a new tab in `pane` without switching to it or changing `active_pane`.
+    pub fn open_new_tab_in_background(&mut self, pane: PaneId, path: PathBuf) {
+        let id = self.alloc_tab_id();
+        if let Some(target) = self.panes.get_mut(&pane) {
+            target.open_tab_in_background(PaneTab::new(id, path));
+        }
+    }
+
     /// Reorder a tab within `pane` from `from_index` to `to_index`.
     pub fn reorder_tab(&mut self, pane: PaneId, from_index: usize, to_index: usize) -> bool {
         self.panes
@@ -849,6 +899,19 @@ impl WorkspaceState {
         before: bool,
         initial_path: PathBuf,
     ) -> Option<PaneId> {
+        let new_pane = self.split_pane_at_background(reference, direction, before, initial_path)?;
+        self.active_pane = new_pane;
+        Some(new_pane)
+    }
+
+    /// Split `reference` pane in `direction` without changing `active_pane`.
+    pub fn split_pane_at_background(
+        &mut self,
+        reference: PaneId,
+        direction: SplitDirection,
+        before: bool,
+        initial_path: PathBuf,
+    ) -> Option<PaneId> {
         if !self.root.contains(reference) {
             return None;
         }
@@ -870,7 +933,6 @@ impl WorkspaceState {
             new_pane,
             PaneState::new(new_pane, PaneTab::new(tab_id, initial_path)),
         );
-        self.active_pane = new_pane;
         Some(new_pane)
     }
 

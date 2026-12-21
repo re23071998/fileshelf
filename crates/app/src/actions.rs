@@ -154,7 +154,6 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-end", FocusLast, Some("ExplorerList")),
         KeyBinding::new("ctrl-pageup", FocusPageUp, Some("ExplorerList")),
         KeyBinding::new("ctrl-pagedown", FocusPageDown, Some("ExplorerList")),
-        KeyBinding::new("space", ToggleFocusedSelection, Some("ExplorerList")),
         KeyBinding::new("ctrl-space", ToggleFocusedSelection, Some("ExplorerList")),
         KeyBinding::new("enter", OpenSelected, Some("ExplorerList")),
         KeyBinding::new("backspace", GoUp, Some("ExplorerList")),

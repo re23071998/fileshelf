@@ -9,6 +9,7 @@ pub mod listing;
 pub mod localized;
 pub mod netprobe;
 pub mod openwith;
+pub mod popup;
 pub mod props;
 pub mod shell;
 pub mod shortcut;
@@ -29,6 +30,9 @@ pub use known::{
 pub use listing::{default_start_dir, list_directory, list_directory_streamed};
 pub use localized::{folder_label, label_if_known, warm as warm_folder_labels};
 pub use openwith::OpenWithApp;
+pub use popup::{
+    cursor_screen_pos, hide_drag_popup, make_drag_popup, move_drag_popup, scale_at_screen,
+};
 pub use props::Editable as EditableProps;
 pub use shell::{
     default_app_executable, default_open_icon, open_in_terminal, open_path, open_with_dialog,

@@ -75,46 +75,278 @@ impl DraggedItems {
     }
 }
 
-/// Drag payload for reordering tabs within a pane, moving tabs across split panes, or tearing off
-/// a tab into a new window.
+/// Drag payload for reordering tabs within a pane, moving tabs across split panes/windows,
+/// or tearing off a tab into a new window.
 #[derive(Clone, Debug)]
 pub(crate) struct DraggedTab {
+    pub source_window: WindowId,
+    pub source_shell: WeakEntity<ExplorerShell>,
     pub pane_id: PaneId,
     pub tab_id: u64,
+    pub path: PathBuf,
     pub title: String,
 }
 
-/// Floating pill rendered near the cursor while dragging a tab.
+/// Floating pill rendered near the cursor while dragging a tab (placed identically to file DnD).
 pub(crate) struct TabDragPreview {
     title: String,
+    cursor_offset: Point<Pixels>,
 }
 
 impl TabDragPreview {
-    pub(crate) fn new(title: String) -> Self {
-        Self { title }
+    pub(crate) fn new(title: String, cursor_offset: Point<Pixels>) -> Self {
+        Self {
+            title,
+            cursor_offset,
+        }
     }
 }
 
 impl Render for TabDragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx
+            .try_global::<TabDragPopupHost>()
+            .is_some_and(|h| h.active.is_some())
+        {
+            return div().into_any_element();
+        }
         h_flex()
-            .px(px(10.0))
+            .relative()
+            .left(self.cursor_offset.x + px(12.0))
+            .top(self.cursor_offset.y + px(10.0))
+            .px(px(8.0))
             .py(px(5.0))
             .gap(px(6.0))
             .items_center()
             .rounded(px(6.0))
             .bg(cx.theme().popover)
             .border_1()
-            .border_color(cx.theme().primary)
+            .border_color(cx.theme().border)
             .shadow_md()
             .text_size(px(12.0))
             .text_color(cx.theme().popover_foreground)
             .child(
                 Icon::new(IconName::Folder)
-                    .size(px(13.0))
+                    .size(px(15.0))
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(self.title.clone())
+            .child(
+                div()
+                    .max_w(px(220.0))
+                    .truncate()
+                    .child(self.title.clone()),
+            )
+            .into_any_element()
+    }
+}
+
+/// Floating OS-level popup view rendered for the entire tab drag (both inside and outside windows).
+pub(crate) struct TabDragPopupView {
+    title: String,
+}
+
+impl Render for TabDragPopupView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .size_full()
+            .px(px(8.0))
+            .py(px(5.0))
+            .gap(px(6.0))
+            .items_center()
+            .rounded(px(6.0))
+            .bg(cx.theme().popover.opacity(1.0))
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(px(12.0))
+            .text_color(cx.theme().popover_foreground)
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(px(15.0))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(self.title.clone()))
+    }
+}
+
+#[derive(Default)]
+struct TabDragPopupHost {
+    active: Option<WindowHandle<TabDragPopupView>>,
+    generation: u64,
+    _task: Option<Task<()>>,
+}
+
+impl Global for TabDragPopupHost {}
+
+fn hwnd_of(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// Start tracking a tab drag with a click-through floating popup window that follows the cursor
+/// everywhere (inside and outside windows) and is destroyed as soon as the drag finishes.
+pub(crate) fn start_tab_drag_popup(
+    title: String,
+    display_id: Option<DisplayId>,
+    cx: &mut App,
+) {
+    stop_tab_drag_popup(cx);
+    if cx.try_global::<TabDragPopupHost>().is_none() {
+        cx.set_global(TabDragPopupHost::default());
+    }
+    let generation = {
+        let host = cx.global_mut::<TabDragPopupHost>();
+        host.generation = host.generation.wrapping_add(1);
+        host.generation
+    };
+
+    let pill_w: f32 = ((title.chars().count() as f32) * 7.2 + 44.0).clamp(96.0, 220.0);
+    let pill_h: f32 = 30.0;
+    let pill = size(px(pill_w), px(pill_h));
+
+    let task = cx.spawn(async move |cx| {
+        let ready: Option<(WindowHandle<TabDragPopupView>, isize)> = cx.update(|cx| {
+            if cx
+                .try_global::<TabDragPopupHost>()
+                .is_none_or(|h| h.generation != generation)
+            {
+                return None;
+            }
+            let make_opts = |disp| WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    pill,
+                ))),
+                display_id: disp,
+                titlebar: None,
+                focus: false,
+                show: false,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let t1 = title.clone();
+            let t2 = title.clone();
+            let handle = cx
+                .open_window_sync(make_opts(display_id), move |_, cx| {
+                    cx.new(|_| TabDragPopupView { title: t1 })
+                })
+                .or_else(|_| {
+                    cx.open_window_sync(make_opts(None), move |_, cx| {
+                        cx.new(|_| TabDragPopupView { title: t2 })
+                    })
+                })
+                .ok()?;
+            let hwnd = handle
+                .update(cx, |_, window, _| hwnd_of(window))
+                .ok()
+                .filter(|&h| h != 0)?;
+            cx.global_mut::<TabDragPopupHost>().active = Some(handle);
+            Some((handle, hwnd))
+        });
+
+        let Some((handle, hwnd)) = ready else {
+            return;
+        };
+
+        // Compute initial physical size on the cursor's monitor and immediately shed
+        // CreateWindowExW's SM_CXMINTRACK clamp before the popup is ever shown.
+        let (init_cx, init_cy) = fe_win::cursor_screen_pos().unwrap_or((0, 0));
+        let init_scale = fe_win::scale_at_screen(init_cx, init_cy);
+        let init_w = (pill_w * init_scale).ceil().max(1.0) as i32;
+        let init_h = (pill_h * init_scale).ceil().max(1.0) as i32;
+        if !fe_win::make_drag_popup(hwnd, init_w, init_h) {
+            let _ = cx.update(|cx| {
+                if cx.has_global::<TabDragPopupHost>() {
+                    let host = cx.global_mut::<TabDragPopupHost>();
+                    if host.active == Some(handle) {
+                        host.active = None;
+                    }
+                }
+                let _ = handle.update(cx, |_, win, _| win.remove_window());
+            });
+            return;
+        }
+        // Let GPUI process WM_GPUI_REPLAY_BOUNDS and paint one frame at the exact pill size.
+        let _ = cx.update(|cx| {
+            let _ = handle.update(cx, |_, win, _| win.refresh());
+        });
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(17))
+            .await;
+
+        let mut shown = false;
+        let mut last_cursor: Option<(i32, i32)> = None;
+        loop {
+            let Some((cx_px, cy_px)) = fe_win::cursor_screen_pos() else {
+                break;
+            };
+            let scale = fe_win::scale_at_screen(cx_px, cy_px);
+            let screen_logical = point(px(cx_px as f32 / scale), px(cy_px as f32 / scale));
+
+            let active = cx.update(|cx| {
+                let ok = cx
+                    .try_global::<TabDragPopupHost>()
+                    .is_some_and(|h| h.generation == generation)
+                    && cx.has_active_drag();
+                if ok {
+                    let hit = crate::windows::find_tab_drop_slot_at(screen_logical, None, cx)
+                        .map(|(h, _, pid, slot)| (h.window_id(), pid, slot));
+                    crate::windows::set_tab_drop_indicator(hit, None, cx);
+                }
+                ok
+            });
+            if !active {
+                break;
+            }
+
+            if !shown || last_cursor != Some((cx_px, cy_px)) {
+                let x = cx_px + (12.0 * scale).round() as i32;
+                let y = cy_px + (10.0 * scale).round() as i32;
+                let w = (pill_w * scale).ceil().max(1.0) as i32;
+                let h = (pill_h * scale).ceil().max(1.0) as i32;
+                fe_win::move_drag_popup(hwnd, x, y, w, h);
+                shown = true;
+                last_cursor = Some((cx_px, cy_px));
+            }
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(12))
+                .await;
+        }
+        fe_win::hide_drag_popup(hwnd);
+        let _ = cx.update(|cx| {
+            crate::windows::set_tab_drop_indicator(None, None, cx);
+            if cx.has_global::<TabDragPopupHost>() {
+                let host = cx.global_mut::<TabDragPopupHost>();
+                if host.active == Some(handle) {
+                    host.active = None;
+                }
+            }
+            let _ = handle.update(cx, |_, win, _| win.remove_window());
+        });
+    });
+
+    cx.global_mut::<TabDragPopupHost>()._task = Some(task);
+}
+
+/// Immediately cancel, hide, and close the floating tab drag popup window.
+pub(crate) fn stop_tab_drag_popup(cx: &mut App) {
+    let handle = if cx.has_global::<TabDragPopupHost>() {
+        let host = cx.global_mut::<TabDragPopupHost>();
+        host.generation = host.generation.wrapping_add(1);
+        host._task = None;
+        host.active.take()
+    } else {
+        None
+    };
+    if let Some(handle) = handle {
+        let _ = handle.update(cx, |_, win, _| win.remove_window());
     }
 }
 
@@ -514,11 +746,11 @@ impl ExplorerShell {
         let tab = pane.active_tab();
         let mode = tab.view_mode();
         let handle_opt = match mode {
-            fe_core::ViewMode::Icons | fe_core::ViewMode::LargeIcons => {
-                self.grid_scroll_handles.get(&pane_id)
-            }
+            fe_core::ViewMode::Icons
+            | fe_core::ViewMode::LargeIcons
+            | fe_core::ViewMode::Pictures => self.grid_scroll_handles.get(&pane_id),
             fe_core::ViewMode::Columns => {
-                let col_ix = tab.column_chain().len();
+                let col_ix = self.active_column_for_pane(pane_id);
                 self.col_scroll_handles.get(&(pane_id, col_ix))
             }
             _ => self.scroll_handles.get(&pane_id),
@@ -687,41 +919,195 @@ impl ExplorerShell {
         self.drag_folder_hover = Some((pane_id, folder_path, task));
     }
 
-    /// Handle dropping a dragged tab onto a tab or tab strip (reorder within pane or move across panes).
+    /// Handle dropping a dragged tab onto a tab or tab strip (reorder within pane, move across
+    /// split panes, or move from another explorer window).
     pub(crate) fn handle_tab_drop(
         &mut self,
         dragged: &DraggedTab,
         target_pane: PaneId,
         target_index: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((_, _, _, dropped)) = self.dragging_tab.as_mut() {
-            *dropped = true;
-        }
-        if self
-            .workspace
-            .move_tab_to_pane(dragged.pane_id, dragged.tab_id, target_pane, target_index)
-        {
-            self.reload_pane_and_watch(target_pane, cx);
-            if dragged.pane_id != target_pane && self.workspace.pane(dragged.pane_id).is_some() {
-                self.reload_pane_and_watch(dragged.pane_id, cx);
+        stop_tab_drag_popup(cx);
+        let slot_from_indicator = self
+            .tab_drop_indicator
+            .take()
+            .and_then(|(pid, slot)| (pid == target_pane).then_some(slot));
+        let src_window_id = window.window_handle().window_id();
+        crate::windows::set_tab_drop_indicator(None, Some(src_window_id), cx);
+
+        let effective_index = slot_from_indicator.or(target_index);
+
+        if dragged.source_window == src_window_id {
+            if let Some((_, _, _, dropped)) = self.dragging_tab.as_mut() {
+                *dropped = true;
             }
-            self.schedule_preview_upgrade(cx);
-            cx.notify();
+            // Adjust insertion slot when moving a tab rightward within the same pane:
+            // removing `from_ix` shifts subsequent indices left by 1.
+            let adjusted_index = if dragged.pane_id == target_pane {
+                effective_index.map(|slot| {
+                    let from_ix = self
+                        .workspace
+                        .pane(target_pane)
+                        .and_then(|p| p.tabs().iter().position(|t| t.id() == dragged.tab_id));
+                    match from_ix {
+                        Some(from) if slot > from => slot.saturating_sub(1),
+                        _ => slot,
+                    }
+                })
+            } else {
+                effective_index
+            };
+            if self.workspace.move_tab_to_pane(
+                dragged.pane_id,
+                dragged.tab_id,
+                target_pane,
+                adjusted_index,
+            ) {
+                self.reload_pane_and_watch(target_pane, cx);
+                if dragged.pane_id != target_pane && self.workspace.pane(dragged.pane_id).is_some()
+                {
+                    self.reload_pane_and_watch(dragged.pane_id, cx);
+                }
+                self.schedule_preview_upgrade(cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        // Cross-window drop: open the tab in this window at the requested slot, then remove
+        // it from the source window.
+        self.workspace.open_new_tab(target_pane, dragged.path.clone());
+        if let Some(ix) = effective_index {
+            if let Some(pane) = self.workspace.pane(target_pane) {
+                let last = pane.tabs().len().saturating_sub(1);
+                if ix < last {
+                    self.workspace.reorder_tab(target_pane, last, ix);
+                }
+            }
+        }
+        self.reload_pane_and_watch(target_pane, cx);
+        self.schedule_preview_upgrade(cx);
+        cx.notify();
+
+        let src_pane = dragged.pane_id;
+        let src_tab = dragged.tab_id;
+        let src_win = dragged.source_window;
+        if let Some(src_shell) = dragged.source_shell.upgrade() {
+            let close_source = src_shell.update(cx, |shell, cx| {
+                if let Some((_, _, _, dropped)) = shell.dragging_tab.as_mut() {
+                    *dropped = true;
+                }
+                if shell.workspace.extract_tab(src_pane, src_tab).is_some() {
+                    if shell.workspace.pane(src_pane).is_some() {
+                        shell.reload_pane_and_watch(src_pane, cx);
+                    }
+                    shell.schedule_preview_upgrade(cx);
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            });
+            if close_source {
+                if let Some(h) = cx
+                    .windows()
+                    .into_iter()
+                    .find(|h| h.window_id() == src_win)
+                {
+                    let _ = h.update(cx, |_, win, _| win.remove_window());
+                }
+            }
         }
     }
 
-    /// Finalize a tab drag on mouse-up: if released well outside the tab strip without dropping onto
-    /// a tab bar, tear the tab off into a new explorer window.
-    pub(crate) fn finish_tab_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Finalize a tab drag on mouse-up:
+    /// - If released over another open explorer window's **tab bar**, transfer the tab into that
+    ///   pane's tab bar at the exact hovered slot (closing this window if it was the only tab).
+    /// - If released over another explorer window's non-tab-bar area, cancel (do not drop into it).
+    /// - If released in the same window below the tab strip (`dy > 36px`) or completely outside
+    ///   all explorer windows, tear the tab off into a new explorer window.
+    pub(crate) fn finish_tab_drag(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let src_window_id = window.window_handle().window_id();
+        stop_tab_drag_popup(cx);
+        if self.tab_drop_indicator.take().is_some() {
+            cx.notify();
+        }
+        crate::windows::set_tab_drop_indicator(None, Some(src_window_id), cx);
         let Some((pane_id, tab_id, start_pos, dropped)) = self.dragging_tab.take() else {
             return;
         };
         if dropped {
             return;
         }
+
+        let src_bounds = window.window_bounds().get_bounds();
+        let screen_pos = fe_win::cursor_screen_pos()
+            .map(|(x, y)| {
+                let s = fe_win::scale_at_screen(x, y);
+                point(px(x as f32 / s), px(y as f32 / s))
+            })
+            .unwrap_or_else(|| {
+                point(
+                    src_bounds.origin.x + position.x,
+                    src_bounds.origin.y + position.y,
+                )
+            });
+
+        // 1. Released over another explorer window's tab bar -> move tab to the exact slot.
+        if let Some((dst_handle, dst_shell, target_pane, target_slot)) =
+            crate::windows::find_tab_drop_slot_at(screen_pos, Some(src_window_id), cx)
+        {
+            let tab_path = self
+                .workspace
+                .pane(pane_id)
+                .and_then(|p| p.tabs().iter().find(|t| t.id() == tab_id))
+                .map(|t| t.path().to_path_buf());
+
+            if let Some(path) = tab_path {
+                dst_shell.update(cx, |shell, cx| {
+                    shell.workspace.open_new_tab(target_pane, path);
+                    if let Some(pane) = shell.workspace.pane(target_pane) {
+                        let last = pane.tabs().len().saturating_sub(1);
+                        if target_slot < last {
+                            shell.workspace.reorder_tab(target_pane, last, target_slot);
+                        }
+                    }
+                    shell.reload_pane_and_watch(target_pane, cx);
+                    shell.schedule_preview_upgrade(cx);
+                    cx.notify();
+                });
+                crate::windows::activate_window(dst_handle, cx);
+
+                if self.workspace.extract_tab(pane_id, tab_id).is_some() {
+                    if self.workspace.pane(pane_id).is_some() {
+                        self.reload_pane_and_watch(pane_id, cx);
+                    }
+                    self.schedule_preview_upgrade(cx);
+                    cx.notify();
+                } else {
+                    window.remove_window();
+                }
+            }
+            return;
+        }
+
+        // 2. Released over another explorer window's non-tab-bar area -> do not drop into it.
+        if crate::windows::find_window_at(screen_pos, src_window_id, cx).is_some() {
+            return;
+        }
+
+        // 3. Released in the same window below the tab strip (dy > 36px) OR completely outside
+        // all explorer windows -> tear off into a new explorer window.
         let dy = f32::from(position.y - start_pos.y).abs();
-        if dy > 36.0 {
+        let outside_source = !src_bounds.contains(&screen_pos);
+        if dy > 36.0 || outside_source {
             if let Some(tab) = self.workspace.extract_tab(pane_id, tab_id) {
                 let path = tab.path().to_path_buf();
                 if self.workspace.pane(pane_id).is_some() {

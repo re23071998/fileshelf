@@ -140,8 +140,7 @@ pub(crate) fn populate_file_menu(
                         .on_click(move |_, _, cx| {
                             let d = dir_tab.clone();
                             let _ = s_tab.update(cx, |s, cx| {
-                                s.workspace.open_new_tab(pane_id, d);
-                                s.reload_pane_and_watch(pane_id, cx);
+                                s.open_new_tab_in_background(pane_id, d, cx);
                             });
                         }),
                 )

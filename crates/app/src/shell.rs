@@ -183,8 +183,11 @@ pub struct ExplorerShell {
     pub(crate) drag_folder_hover: Option<(PaneId, PathBuf, Task<()>)>,
     pub(crate) auto_scroll_state: Option<(PaneId, Rc<Cell<f32>>, Task<()>)>,
     pub(crate) dragging_tab: Option<(PaneId, u64, Point<Pixels>, bool)>,
+    pub(crate) tab_drop_indicator: Option<(PaneId, usize)>,
     pub(crate) marquee: Option<crate::dnd::MarqueeState>,
     pub(crate) pane_body_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
+    pub(crate) pane_tab_bar_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
+    pub(crate) pane_tab_bounds: HashMap<PaneId, Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>>,
     pub(crate) pane_item_bounds: HashMap<PaneId, Rc<RefCell<Vec<(PathBuf, Bounds<Pixels>)>>>>,
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
@@ -462,8 +465,11 @@ impl ExplorerShell {
             drag_folder_hover: None,
             auto_scroll_state: None,
             dragging_tab: None,
+            tab_drop_indicator: None,
             marquee: None,
             pane_body_bounds: HashMap::new(),
+            pane_tab_bar_bounds: HashMap::new(),
+            pane_tab_bounds: HashMap::new(),
             pane_item_bounds: HashMap::new(),
             context_menu: None,
             open_icon_cache: HashMap::new(),
@@ -937,9 +943,8 @@ impl ExplorerShell {
             .unwrap_or(false);
         if expanded {
             self.ensure_subdir_loaded(pane_id, dir, cx);
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn select_column_entry(
@@ -948,23 +953,53 @@ impl ExplorerShell {
         column_index: usize,
         path: PathBuf,
         is_dir: bool,
+        modifiers: Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.workspace.set_active_pane(pane_id);
+
+        // Ctrl+click toggles selection without collapsing open columns.
+        if modifiers.control || modifiers.platform {
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                tab.set_active_column(column_index);
+                tab.toggle_select(path);
+            }
+            self.schedule_preview_upgrade(cx);
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
+
+        // Shift+click range-selects within this column without collapsing open columns.
+        if modifiers.shift {
+            let ordered = self.column_entry_paths(pane_id, column_index);
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                tab.set_active_column(column_index);
+                tab.select_range(&ordered, &path);
+            }
+            self.schedule_preview_upgrade(cx);
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
+
         let prev_len = self
             .workspace
             .pane(pane_id)
             .map(|p| p.active_tab().column_chain().len())
             .unwrap_or(0);
 
-        self.workspace.set_active_pane(pane_id);
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             let tab = pane.active_tab_mut();
             tab.set_selected_path(Some(path.clone()));
+            tab.set_active_column(column_index);
+            // Only clicking a folder changes/collapses open columns; clicking a file keeps
+            // existing open columns intact.
             if is_dir {
                 tab.set_column_selection(column_index, Some(path.clone()));
-            } else {
-                tab.set_column_selection(column_index, None);
             }
         }
 
@@ -977,12 +1012,12 @@ impl ExplorerShell {
             self.scroll_miller_to_right(pane_id, window);
         }
 
+        window.focus(&self.focus_handle, cx);
         if is_dir {
             self.ensure_subdir_loaded(pane_id, path, cx);
-        } else {
-            self.schedule_preview_upgrade(cx);
-            cx.notify();
         }
+        self.schedule_preview_upgrade(cx);
+        cx.notify();
     }
 
     pub(crate) fn scroll_miller_to_right(&self, pane_id: PaneId, window: &mut Window) {
@@ -1077,6 +1112,16 @@ impl ExplorerShell {
         self.reload_pane_and_watch(pane_id, cx);
     }
 
+    pub(crate) fn open_new_tab_in_background(
+        &mut self,
+        pane_id: PaneId,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.open_new_tab_in_background(pane_id, path);
+        cx.notify();
+    }
+
     pub(crate) fn close_tab_in(
         &mut self,
         pane_id: PaneId,
@@ -1112,7 +1157,7 @@ impl ExplorerShell {
     ) {
         if let Some(new_pane) =
             self.workspace
-                .split_pane_at(reference, direction, before, initial_path)
+                .split_pane_at_background(reference, direction, before, initial_path)
         {
             self.scroll_handles
                 .insert(new_pane, UniformListScrollHandle::new());
@@ -1417,75 +1462,40 @@ impl ExplorerShell {
         None
     }
 
-    fn geometric_vertical_neighbor(
-        &self,
-        pane_id: PaneId,
-        current: &Path,
-        down: bool,
-    ) -> Option<PathBuf> {
-        let items = self.pane_item_bounds.get(&pane_id)?;
-        let borrowed = items.borrow();
-        let cur_bounds = borrowed
-            .iter()
-            .find(|(p, _)| p.as_path() == current)
-            .map(|(_, b)| *b)?;
-        let cur_cx = f32::from(cur_bounds.left()) + f32::from(cur_bounds.size.width) * 0.5;
-        let cur_top = f32::from(cur_bounds.top());
-        let cur_bottom = f32::from(cur_bounds.bottom());
-
-        let candidates: Vec<(&PathBuf, Bounds<Pixels>)> = borrowed
-            .iter()
-            .filter(|(p, b)| {
-                if p.as_path() == current {
-                    return false;
-                }
-                let cy = f32::from(b.top()) + f32::from(b.size.height) * 0.5;
-                if down {
-                    cy > cur_bottom - 2.0
-                } else {
-                    cy < cur_top + 2.0
-                }
-            })
-            .map(|(p, b)| (p, *b))
-            .collect();
-
-        if candidates.is_empty() {
-            return None;
-        }
-
-        let target_row_y = if down {
-            candidates
-                .iter()
-                .map(|(_, b)| f32::from(b.top()))
-                .fold(f32::INFINITY, f32::min)
-        } else {
-            candidates
-                .iter()
-                .map(|(_, b)| f32::from(b.bottom()))
-                .fold(f32::NEG_INFINITY, f32::max)
+    fn display_rows_for_pane(&self, pane_id: PaneId) -> Vec<DisplayRow> {
+        let filter = NameFilter::parse(&self.filter_query);
+        let Some(listing) = self.listings.get(&pane_id) else {
+            return Vec::new();
         };
-
-        candidates
-            .into_iter()
-            .filter(|(_, b)| {
-                if down {
-                    (f32::from(b.top()) - target_row_y).abs() <= 16.0
-                } else {
-                    (f32::from(b.bottom()) - target_row_y).abs() <= 16.0
-                }
-            })
-            .min_by(|(_, a), (_, b)| {
-                let ax = f32::from(a.left()) + f32::from(a.size.width) * 0.5;
-                let bx = f32::from(b.left()) + f32::from(b.size.width) * 0.5;
-                (ax - cur_cx)
-                    .abs()
-                    .partial_cmp(&(bx - cur_cx).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(p, _)| p.clone())
+        let filtered: Vec<FileEntry> = listing
+            .entries
+            .iter()
+            .filter(|e| filter.is_empty() || filter.matches(e))
+            .cloned()
+            .collect();
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return Vec::new();
+        };
+        let tab = pane.active_tab();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let rows = build_display_rows(
+            &filtered,
+            tab.group_by(),
+            tab.sort_order(),
+            now_ms,
+            tab.collapsed_groups(),
+        );
+        if tab.view_mode() == ViewMode::TreeDetails {
+            expand_tree_rows(rows, tab.expanded_dirs(), &self.subdir_cache)
+        } else {
+            rows
+        }
     }
 
-    fn column_entry_paths(&self, pane_id: PaneId, col_ix: usize) -> Vec<PathBuf> {
+    fn column_display_rows(&self, pane_id: PaneId, col_ix: usize) -> Vec<DisplayRow> {
         let Some(pane) = self.workspace.pane(pane_id) else {
             return Vec::new();
         };
@@ -1507,23 +1517,133 @@ impl ExplorerShell {
         } else {
             Vec::new()
         };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        let rows = build_display_rows(
+        build_display_rows(
             &entries,
             tab.group_by(),
             tab.sort_order(),
             now_ms,
             tab.collapsed_groups(),
-        );
-        rows.into_iter()
+        )
+    }
+
+    pub(crate) fn column_entry_paths(&self, pane_id: PaneId, col_ix: usize) -> Vec<PathBuf> {
+        self.column_display_rows(pane_id, col_ix)
+            .into_iter()
             .filter_map(|row| match row {
                 DisplayRow::Entry { entry: e, .. } => Some(e.path().to_path_buf()),
                 DisplayRow::GroupHeader { .. } => None,
             })
             .collect()
+    }
+
+    pub(crate) fn active_column_for_pane(&self, pane_id: PaneId) -> usize {
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return 0;
+        };
+        let tab = pane.active_tab();
+        let col_count = tab.column_chain().len() + 1;
+        if let Some(cur) = tab.focused_path() {
+            for c in (0..col_count).rev() {
+                if self
+                    .column_entry_paths(pane_id, c)
+                    .iter()
+                    .any(|p| p.as_path() == cur)
+                {
+                    return c;
+                }
+            }
+        }
+        tab.active_column().min(tab.column_chain().len())
+    }
+
+    fn build_photo_layout_for_pane(&self, pane_id: PaneId) -> crate::photos::PhotoLayout {
+        use crate::photos::{PhotoLayout, PhotoSection, TARGET_ROW_H};
+        let display_rows = self.display_rows_for_pane(pane_id);
+        let pane_w = self
+            .pane_widths
+            .get(&pane_id)
+            .map(|c| c.get())
+            .unwrap_or(1024.0);
+        let inner_w = (pane_w - 24.0).max(200.0);
+        let mut sections: Vec<PhotoSection> = Vec::new();
+        for row in display_rows {
+            match row {
+                DisplayRow::GroupHeader {
+                    key,
+                    label,
+                    count,
+                    collapsed,
+                } => {
+                    sections.push(PhotoSection {
+                        header: Some((key, label, count, collapsed)),
+                        items: Vec::new(),
+                    });
+                }
+                DisplayRow::Entry { entry, .. } => {
+                    if let Some(sec) = sections.last_mut() {
+                        sec.items.push(entry);
+                    } else {
+                        sections.push(PhotoSection {
+                            header: None,
+                            items: vec![entry],
+                        });
+                    }
+                }
+            }
+        }
+        let aspects_ref = &self.photo_aspects;
+        PhotoLayout::build(sections, inner_w, TARGET_ROW_H, |entry| {
+            aspects_ref.get(entry.path()).copied().unwrap_or(1.0)
+        })
+    }
+
+    /// Build the exact grouped tile rows and 4px unit offsets for `Icons` / `LargeIcons` view
+    /// so vertical navigation and `scroll_to_item` match `views.rs` pixel-for-pixel.
+    fn grid_tile_rows_for_pane(
+        &self,
+        pane_id: PaneId,
+        mode: ViewMode,
+    ) -> Vec<(usize, Vec<PathBuf>)> {
+        const GRID_UNIT: f32 = 4.0;
+        let icon_px: f32 = if mode == ViewMode::LargeIcons {
+            96.0
+        } else {
+            48.0
+        };
+        let header_units: usize = 9;
+        let tile_row_units: usize = (((icon_px + 54.0) / GRID_UNIT).ceil() as usize).max(16);
+        let cols = self.grid_columns_for_pane(pane_id, mode);
+        let display_rows = self.display_rows_for_pane(pane_id);
+
+        let mut out: Vec<(usize, Vec<PathBuf>)> = Vec::new();
+        let mut total_units = 0usize;
+        let mut chunk: Vec<PathBuf> = Vec::with_capacity(cols);
+        for row in display_rows {
+            match row {
+                DisplayRow::GroupHeader { .. } => {
+                    if !chunk.is_empty() {
+                        out.push((total_units, std::mem::take(&mut chunk)));
+                        total_units += tile_row_units;
+                    }
+                    total_units += header_units;
+                }
+                DisplayRow::Entry { entry, .. } => {
+                    chunk.push(entry.path().to_path_buf());
+                    if chunk.len() == cols {
+                        out.push((total_units, std::mem::take(&mut chunk)));
+                        total_units += tile_row_units;
+                    }
+                }
+            }
+        }
+        if !chunk.is_empty() {
+            out.push((total_units, chunk));
+        }
+        out
     }
 
     pub(crate) fn navigate_selection(
@@ -1533,6 +1653,7 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        const PAGE_STEP: isize = 20;
         let pane_id = self.workspace.active_pane_id();
         let (mode, focused, column_chain, expanded_dirs) = {
             let tab = self.workspace.active_pane().active_tab();
@@ -1544,20 +1665,10 @@ impl ExplorerShell {
             )
         };
 
-        // Columns view: navigate within the active column, and Left/Right traverse columns.
+        // Columns view: navigate within the active column; Left/Right traverse columns without
+        // collapsing open columns on file moves or Left traversal.
         if mode == ViewMode::Columns {
-            let col_count = column_chain.len() + 1;
-            let mut active_col = 0usize;
-            if let Some(cur) = focused.as_deref() {
-                for c in (0..col_count).rev() {
-                    if self.column_entry_paths(pane_id, c).iter().any(|p| p.as_path() == cur) {
-                        active_col = c;
-                        break;
-                    }
-                }
-            } else {
-                active_col = column_chain.len();
-            }
+            let active_col = self.active_column_for_pane(pane_id);
 
             if nav_mode == SelectionNavMode::Replace && dir == NavDir::Right {
                 if let Some(cur) = focused.as_ref() {
@@ -1572,24 +1683,28 @@ impl ExplorerShell {
                             }
                             self.ensure_subdir_loaded(pane_id, cur.clone(), cx);
                             self.scroll_miller_to_right(pane_id, window);
+                            cx.notify();
                         }
-                        let next_col_paths = self.column_entry_paths(pane_id, active_col + 1);
-                        if let Some(first) = next_col_paths.first().cloned() {
-                            let first_is_dir = self
-                                .find_entry_in_pane(pane_id, &first)
-                                .is_some_and(|e| e.is_dir());
-                            self.select_column_entry(
-                                pane_id,
-                                active_col + 1,
-                                first,
-                                first_is_dir,
-                                window,
-                                cx,
-                            );
-                            if let Some(h) = self.col_scroll_handles.get(&(pane_id, active_col + 1))
-                            {
-                                h.scroll_to_item(0, ScrollStrategy::Nearest);
+                        let next_col = active_col + 1;
+                        let next_rows = self.column_display_rows(pane_id, next_col);
+                        if let Some((row_ix, first)) =
+                            next_rows.iter().enumerate().find_map(|(i, r)| match r {
+                                DisplayRow::Entry { entry, .. } => {
+                                    Some((i, entry.path().to_path_buf()))
+                                }
+                                DisplayRow::GroupHeader { .. } => None,
+                            })
+                        {
+                            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                                let tab = pane.active_tab_mut();
+                                tab.set_active_column(next_col);
+                                tab.set_selected_path(Some(first));
                             }
+                            if let Some(h) = self.col_scroll_handles.get(&(pane_id, next_col)) {
+                                h.scroll_to_item(row_ix, ScrollStrategy::Nearest);
+                            }
+                            self.schedule_preview_upgrade(cx);
+                            cx.notify();
                         }
                         return;
                     }
@@ -1603,13 +1718,16 @@ impl ExplorerShell {
                     if let Some(parent_path) = column_chain.get(parent_col).cloned() {
                         if let Some(pane) = self.workspace.pane_mut(pane_id) {
                             let tab = pane.active_tab_mut();
-                            tab.set_column_selection(parent_col, Some(parent_path.clone()));
+                            tab.set_active_column(parent_col);
                             tab.set_selected_path(Some(parent_path.clone()));
                         }
-                        let parent_paths = self.column_entry_paths(pane_id, parent_col);
-                        if let Some(ix) = parent_paths.iter().position(|p| p == &parent_path) {
+                        let parent_rows = self.column_display_rows(pane_id, parent_col);
+                        if let Some(row_ix) = parent_rows.iter().position(|r| match r {
+                            DisplayRow::Entry { entry, .. } => entry.path() == parent_path,
+                            DisplayRow::GroupHeader { .. } => false,
+                        }) {
                             if let Some(h) = self.col_scroll_handles.get(&(pane_id, parent_col)) {
-                                h.scroll_to_item(ix, ScrollStrategy::Nearest);
+                                h.scroll_to_item(row_ix, ScrollStrategy::Nearest);
                             }
                         }
                         self.schedule_preview_upgrade(cx);
@@ -1619,160 +1737,309 @@ impl ExplorerShell {
                 return;
             }
 
-            let col_paths = self.column_entry_paths(pane_id, active_col);
-            if col_paths.is_empty() {
+            if matches!(dir, NavDir::Left | NavDir::Right) {
+                return;
+            }
+
+            let col_rows = self.column_display_rows(pane_id, active_col);
+            let col_entries: Vec<(usize, PathBuf)> = col_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| match r {
+                    DisplayRow::Entry { entry, .. } => Some((i, entry.path().to_path_buf())),
+                    DisplayRow::GroupHeader { .. } => None,
+                })
+                .collect();
+            if col_entries.is_empty() {
+                return;
+            }
+            let col_paths: Vec<PathBuf> = col_entries.iter().map(|(_, p)| p.clone()).collect();
+            let cur_ix = focused
+                .as_deref()
+                .and_then(|f| col_paths.iter().position(|p| p.as_path() == f));
+            let last = col_paths.len() - 1;
+            let next_ix = match dir {
+                NavDir::Down => cur_ix.map_or(0, |i| (i + 1).min(last)),
+                NavDir::Up => cur_ix.map_or(last, |i| i.saturating_sub(1)),
+                NavDir::Home => 0,
+                NavDir::End => last,
+                NavDir::PageDown => cur_ix.map_or(0, |i| (i + PAGE_STEP as usize).min(last)),
+                NavDir::PageUp => cur_ix.map_or(last, |i| i.saturating_sub(PAGE_STEP as usize)),
+                NavDir::Left | NavDir::Right => return,
+            };
+            let (scroll_row, target) = col_entries[next_ix].clone();
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                tab.set_active_column(active_col);
+                match nav_mode {
+                    SelectionNavMode::Replace => tab.set_selected_path(Some(target)),
+                    SelectionNavMode::Extend => tab.select_range(&col_paths, &target),
+                    SelectionNavMode::FocusOnly => tab.set_focused_path(Some(target)),
+                }
+            }
+            if let Some(h) = self.col_scroll_handles.get(&(pane_id, active_col)) {
+                h.scroll_to_item(scroll_row, ScrollStrategy::Nearest);
+            }
+            if nav_mode != SelectionNavMode::FocusOnly {
+                self.schedule_preview_upgrade(cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        // Tree Details: rustyfiles navtree semantics for Left/Right.
+        if mode == ViewMode::TreeDetails && matches!(dir, NavDir::Left | NavDir::Right) {
+            if nav_mode != SelectionNavMode::Replace {
+                return;
+            }
+            let rows = self.display_rows_for_pane(pane_id);
+            let cur_row_ix = focused.as_deref().and_then(|f| {
+                rows.iter().position(|r| match r {
+                    DisplayRow::Entry { entry, .. } => entry.path() == f,
+                    DisplayRow::GroupHeader { .. } => false,
+                })
+            });
+            if dir == NavDir::Right {
+                let Some(row_ix) = cur_row_ix else {
+                    if let Some((i, first)) = rows.iter().enumerate().find_map(|(i, r)| match r {
+                        DisplayRow::Entry { entry, .. } => Some((i, entry.path().to_path_buf())),
+                        DisplayRow::GroupHeader { .. } => None,
+                    }) {
+                        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                            pane.active_tab_mut().set_selected_path(Some(first));
+                        }
+                        if let Some(h) = self.scroll_handles.get(&pane_id) {
+                            h.scroll_to_item(i, ScrollStrategy::Nearest);
+                        }
+                        self.schedule_preview_upgrade(cx);
+                        cx.notify();
+                    }
+                    return;
+                };
+                if let DisplayRow::Entry { entry, depth } = &rows[row_ix] {
+                    let cur_path = entry.path().to_path_buf();
+                    let cur_depth = *depth;
+                    if entry.is_dir() && !expanded_dirs.contains(&cur_path) {
+                        self.toggle_tree_dir(pane_id, cur_path, cx);
+                        return;
+                    }
+                    if expanded_dirs.contains(&cur_path) {
+                        if let Some(DisplayRow::Entry {
+                            entry: child,
+                            depth: child_depth,
+                        }) = rows.get(row_ix + 1)
+                        {
+                            if *child_depth == cur_depth + 1 {
+                                let child_path = child.path().to_path_buf();
+                                if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                                    pane.active_tab_mut().set_selected_path(Some(child_path));
+                                }
+                                if let Some(h) = self.scroll_handles.get(&pane_id) {
+                                    h.scroll_to_item(row_ix + 1, ScrollStrategy::Nearest);
+                                }
+                                self.schedule_preview_upgrade(cx);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            // NavDir::Left in TreeDetails: collapse if expanded, else jump to parent row.
+            let Some(row_ix) = cur_row_ix else {
+                return;
+            };
+            if let DisplayRow::Entry { entry, depth } = &rows[row_ix] {
+                let cur_path = entry.path().to_path_buf();
+                let cur_depth = *depth;
+                if expanded_dirs.contains(&cur_path) {
+                    self.toggle_tree_dir(pane_id, cur_path, cx);
+                    return;
+                }
+                if cur_depth > 0 {
+                    if let Some((parent_ix, parent_path)) =
+                        rows[..row_ix].iter().enumerate().rev().find_map(|(i, r)| {
+                            match r {
+                                DisplayRow::Entry {
+                                    entry: p,
+                                    depth: d,
+                                } if *d == cur_depth - 1 => Some((i, p.path().to_path_buf())),
+                                _ => None,
+                            }
+                        })
+                    {
+                        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                            pane.active_tab_mut().set_selected_path(Some(parent_path));
+                        }
+                        if let Some(h) = self.scroll_handles.get(&pane_id) {
+                            h.scroll_to_item(parent_ix, ScrollStrategy::Nearest);
+                        }
+                        self.schedule_preview_upgrade(cx);
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
+        // Details: Left/Right are no-ops (matching rustyfiles).
+        if mode == ViewMode::Details && matches!(dir, NavDir::Left | NavDir::Right) {
+            return;
+        }
+
+        // Pictures view: rustyfiles PhotoLayout::vertical + exact 4px-unit scrolling.
+        if mode == ViewMode::Pictures {
+            let layout = self.build_photo_layout_for_pane(pane_id);
+            let paths = self.visible_entry_paths(pane_id);
+            if paths.is_empty() {
                 return;
             }
             let cur_ix = focused
                 .as_deref()
-                .and_then(|f| col_paths.iter().position(|p| p.as_path() == f));
-            let next_ix = match dir {
-                NavDir::Down => cur_ix.map_or(0, |i| (i + 1).min(col_paths.len() - 1)),
-                NavDir::Up => cur_ix.map_or(col_paths.len() - 1, |i| i.saturating_sub(1)),
-                NavDir::Home => 0,
-                NavDir::End => col_paths.len() - 1,
-                NavDir::PageDown => cur_ix.map_or(0, |i| (i + 12).min(col_paths.len() - 1)),
-                NavDir::PageUp => cur_ix.map_or(0, |i| i.saturating_sub(12)),
-                NavDir::Left | NavDir::Right => return,
+                .and_then(|f| paths.iter().position(|p| p.as_path() == f));
+            let last = paths.len() - 1;
+            let target = match dir {
+                NavDir::Home => paths[0].clone(),
+                NavDir::End => paths[last].clone(),
+                NavDir::Left => paths[cur_ix.map_or(last, |i| i.saturating_sub(1))].clone(),
+                NavDir::Right => paths[cur_ix.map_or(0, |i| (i + 1).min(last))].clone(),
+                NavDir::Up | NavDir::Down => {
+                    let down = dir == NavDir::Down;
+                    match focused.as_deref() {
+                        Some(cur) => layout
+                            .vertical(cur, down)
+                            .unwrap_or_else(|| cur.to_path_buf()),
+                        None => paths[if down { 0 } else { last }].clone(),
+                    }
+                }
+                NavDir::PageDown => {
+                    paths[cur_ix.map_or(0, |i| (i + PAGE_STEP as usize).min(last))].clone()
+                }
+                NavDir::PageUp => {
+                    paths[cur_ix.map_or(last, |i| i.saturating_sub(PAGE_STEP as usize))].clone()
+                }
             };
-            let target = col_paths[next_ix].clone();
-            match nav_mode {
-                SelectionNavMode::Replace => {
-                    let is_dir = self
-                        .find_entry_in_pane(pane_id, &target)
-                        .is_some_and(|e| e.is_dir());
-                    self.select_column_entry(pane_id, active_col, target, is_dir, window, cx);
-                }
-                SelectionNavMode::Extend => {
-                    if let Some(pane) = self.workspace.pane_mut(pane_id) {
-                        pane.active_tab_mut().select_range(&col_paths, &target);
-                    }
-                    self.schedule_preview_upgrade(cx);
-                    cx.notify();
-                }
-                SelectionNavMode::FocusOnly => {
-                    if let Some(pane) = self.workspace.pane_mut(pane_id) {
-                        pane.active_tab_mut().set_focused_path(Some(target));
-                    }
-                    cx.notify();
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                match nav_mode {
+                    SelectionNavMode::Replace => tab.set_selected_path(Some(target.clone())),
+                    SelectionNavMode::Extend => tab.select_range(&paths, &target),
+                    SelectionNavMode::FocusOnly => tab.set_focused_path(Some(target.clone())),
                 }
             }
-            if let Some(h) = self.col_scroll_handles.get(&(pane_id, active_col)) {
-                h.scroll_to_item(next_ix, ScrollStrategy::Nearest);
+            if let (Some(unit), Some(handle)) = (
+                layout.unit_of(&target),
+                self.grid_scroll_handles.get(&pane_id),
+            ) {
+                handle.scroll_to_item(unit, ScrollStrategy::Nearest);
             }
+            if nav_mode != SelectionNavMode::FocusOnly {
+                self.schedule_preview_upgrade(cx);
+            }
+            cx.notify();
             return;
         }
 
-        // Tree Details: Right expands (or enters first child), Left collapses (or jumps to parent).
-        if mode == ViewMode::TreeDetails && nav_mode == SelectionNavMode::Replace {
-            if let Some(cur) = focused.as_ref() {
-                if dir == NavDir::Right {
-                    let is_dir = self
-                        .find_entry_in_pane(pane_id, cur)
-                        .is_some_and(|e| e.is_dir());
-                    if is_dir && !expanded_dirs.contains(cur) {
-                        self.toggle_tree_dir(pane_id, cur.clone(), cx);
-                        return;
-                    }
-                } else if dir == NavDir::Left {
-                    if expanded_dirs.contains(cur) {
-                        self.toggle_tree_dir(pane_id, cur.clone(), cx);
-                        return;
-                    }
-                    if let Some(parent) = cur.parent() {
-                        let paths = self.visible_entry_paths(pane_id);
-                        if let Some(parent_ix) = paths.iter().position(|p| p.as_path() == parent) {
-                            let target = paths[parent_ix].clone();
-                            if let Some(pane) = self.workspace.pane_mut(pane_id) {
-                                pane.active_tab_mut().set_selected_path(Some(target));
-                            }
-                            if let Some(h) = self.scroll_handles.get(&pane_id) {
-                                h.scroll_to_item(parent_ix, ScrollStrategy::Nearest);
-                            }
-                            self.schedule_preview_upgrade(cx);
-                            cx.notify();
-                            return;
+        // Icons / LargeIcons: rustyfiles grid_vertical across groups + exact 4px-unit scrolling.
+        if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+            let tile_rows = self.grid_tile_rows_for_pane(pane_id, mode);
+            let paths: Vec<PathBuf> = tile_rows
+                .iter()
+                .flat_map(|(_, row)| row.iter().cloned())
+                .collect();
+            if paths.is_empty() {
+                return;
+            }
+            let cur_ix = focused
+                .as_deref()
+                .and_then(|f| paths.iter().position(|p| p.as_path() == f));
+            let last = paths.len() - 1;
+            let target = match dir {
+                NavDir::Home => paths[0].clone(),
+                NavDir::End => paths[last].clone(),
+                NavDir::Left => paths[cur_ix.map_or(last, |i| i.saturating_sub(1))].clone(),
+                NavDir::Right => paths[cur_ix.map_or(0, |i| (i + 1).min(last))].clone(),
+                NavDir::Up | NavDir::Down => {
+                    let down = dir == NavDir::Down;
+                    let cur_pos = focused.as_deref().and_then(|cur| {
+                        tile_rows.iter().enumerate().find_map(|(r, (_, items))| {
+                            items
+                                .iter()
+                                .position(|p| p.as_path() == cur)
+                                .map(|c| (r, c))
+                        })
+                    });
+                    match cur_pos {
+                        Some((r, col)) => {
+                            let next_r = if down {
+                                (r + 1).min(tile_rows.len() - 1)
+                            } else {
+                                r.saturating_sub(1)
+                            };
+                            let row = &tile_rows[next_r].1;
+                            row[col.min(row.len() - 1)].clone()
                         }
+                        None => paths[if down { 0 } else { last }].clone(),
                     }
                 }
+                NavDir::PageDown => {
+                    paths[cur_ix.map_or(0, |i| (i + PAGE_STEP as usize).min(last))].clone()
+                }
+                NavDir::PageUp => {
+                    paths[cur_ix.map_or(last, |i| i.saturating_sub(PAGE_STEP as usize))].clone()
+                }
+            };
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                match nav_mode {
+                    SelectionNavMode::Replace => tab.set_selected_path(Some(target.clone())),
+                    SelectionNavMode::Extend => tab.select_range(&paths, &target),
+                    SelectionNavMode::FocusOnly => tab.set_focused_path(Some(target.clone())),
+                }
             }
-        }
-
-        let paths = self.visible_entry_paths(pane_id);
-        if paths.is_empty() {
+            if let Some((unit, _)) = tile_rows
+                .iter()
+                .find(|(_, items)| items.iter().any(|p| p == &target))
+            {
+                if let Some(handle) = self.grid_scroll_handles.get(&pane_id) {
+                    handle.scroll_to_item(*unit, ScrollStrategy::Nearest);
+                }
+            }
+            if nav_mode != SelectionNavMode::FocusOnly {
+                self.schedule_preview_upgrade(cx);
+            }
+            cx.notify();
             return;
         }
+
+        // Details & TreeDetails vertical navigation with exact DisplayRow scrolling.
+        let rows = self.display_rows_for_pane(pane_id);
+        let entries: Vec<(usize, PathBuf)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match r {
+                DisplayRow::Entry { entry, .. } => Some((i, entry.path().to_path_buf())),
+                DisplayRow::GroupHeader { .. } => None,
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = entries.iter().map(|(_, p)| p.clone()).collect();
         let cur_ix = focused
             .as_deref()
             .and_then(|f| paths.iter().position(|p| p.as_path() == f));
-
-        let is_grid = matches!(mode, ViewMode::Icons | ViewMode::LargeIcons);
-        let is_pictures = mode == ViewMode::Pictures;
-        let grid_cols = if is_grid {
-            self.grid_columns_for_pane(pane_id, mode) as isize
-        } else {
-            1
-        };
-
+        let last = paths.len() - 1;
         let next_ix = match dir {
             NavDir::Home => 0,
-            NavDir::End => paths.len() - 1,
-            NavDir::Left => cur_ix.map_or(paths.len() - 1, |i| i.saturating_sub(1)),
-            NavDir::Right => cur_ix.map_or(0, |i| (i + 1).min(paths.len() - 1)),
-            NavDir::Up | NavDir::Down => {
-                let down = dir == NavDir::Down;
-                if (is_pictures || is_grid) && focused.is_some() {
-                    if let Some(neighbor) = focused
-                        .as_deref()
-                        .and_then(|f| self.geometric_vertical_neighbor(pane_id, f, down))
-                        .and_then(|p| paths.iter().position(|x| x == &p))
-                    {
-                        neighbor
-                    } else {
-                        let step = if is_grid {
-                            grid_cols
-                        } else if is_pictures {
-                            4
-                        } else {
-                            1
-                        };
-                        let delta = if down { step } else { -step };
-                        match cur_ix {
-                            Some(ix) => {
-                                (ix as isize + delta).clamp(0, (paths.len() - 1) as isize) as usize
-                            }
-                            None => if down { 0 } else { paths.len() - 1 },
-                        }
-                    }
-                } else {
-                    let delta = if down { 1 } else { -1 };
-                    match cur_ix {
-                        Some(ix) => {
-                            (ix as isize + delta).clamp(0, (paths.len() - 1) as isize) as usize
-                        }
-                        None => if down { 0 } else { paths.len() - 1 },
-                    }
-                }
-            }
-            NavDir::PageUp | NavDir::PageDown => {
-                let page_step: isize = if is_grid {
-                    (grid_cols * 3).max(6)
-                } else {
-                    12
-                };
-                let delta = if dir == NavDir::PageDown {
-                    page_step
-                } else {
-                    -page_step
-                };
-                match cur_ix {
-                    Some(ix) => (ix as isize + delta).clamp(0, (paths.len() - 1) as isize) as usize,
-                    None => if dir == NavDir::PageDown { 0 } else { paths.len() - 1 },
-                }
-            }
+            NavDir::End => last,
+            NavDir::Down => cur_ix.map_or(0, |i| (i + 1).min(last)),
+            NavDir::Up => cur_ix.map_or(last, |i| i.saturating_sub(1)),
+            NavDir::PageDown => cur_ix.map_or(0, |i| (i + PAGE_STEP as usize).min(last)),
+            NavDir::PageUp => cur_ix.map_or(last, |i| i.saturating_sub(PAGE_STEP as usize)),
+            NavDir::Left | NavDir::Right => return,
         };
-
-        let target = paths[next_ix].clone();
+        let (scroll_row, target) = entries[next_ix].clone();
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             let tab = pane.active_tab_mut();
             match nav_mode {
@@ -1781,14 +2048,8 @@ impl ExplorerShell {
                 SelectionNavMode::FocusOnly => tab.set_focused_path(Some(target)),
             }
         }
-
-        if is_grid {
-            let cols = self.grid_columns_for_pane(pane_id, mode);
-            if let Some(handle) = self.grid_scroll_handles.get(&pane_id) {
-                handle.scroll_to_item(next_ix / cols, ScrollStrategy::Nearest);
-            }
-        } else if let Some(handle) = self.scroll_handles.get(&pane_id) {
-            handle.scroll_to_item(next_ix, ScrollStrategy::Nearest);
+        if let Some(handle) = self.scroll_handles.get(&pane_id) {
+            handle.scroll_to_item(scroll_row, ScrollStrategy::Nearest);
         }
         if nav_mode != SelectionNavMode::FocusOnly {
             self.schedule_preview_upgrade(cx);
@@ -1809,10 +2070,20 @@ impl ExplorerShell {
     }
 
     pub(crate) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected_entry().cloned() else {
+        let pane_id = self.workspace.active_pane_id();
+        let entry = {
+            let tab = self.workspace.active_pane().active_tab();
+            if tab.focus_walk() {
+                tab.focused_path()
+                    .and_then(|p| self.find_entry_in_pane(pane_id, p))
+                    .or_else(|| self.selected_entry().cloned())
+            } else {
+                self.selected_entry().cloned()
+            }
+        };
+        let Some(entry) = entry else {
             return;
         };
-        let pane_id = self.workspace.active_pane_id();
         self.open_item(
             pane_id,
             entry.path().to_path_buf(),
@@ -2439,7 +2710,7 @@ impl Render for ExplorerShell {
                     window.refresh();
                 }
             })
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 if this.home_resize.is_some() {
                     this.update_home_widget_resize(ev.position, cx);
                 } else if this.marquee.is_some() {
@@ -2448,25 +2719,25 @@ impl Render for ExplorerShell {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     this.finish_home_widget_resize(cx);
                     if this.marquee.is_some() {
                         this.finish_marquee(cx);
                     }
                     if this.dragging_tab.is_some() {
-                        this.finish_tab_drag(ev.position, cx);
+                        this.finish_tab_drag(ev.position, window, cx);
                     }
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     this.finish_home_widget_resize(cx);
                     if this.marquee.is_some() {
                         this.finish_marquee(cx);
                     }
                     if this.dragging_tab.is_some() {
-                        this.finish_tab_drag(ev.position, cx);
+                        this.finish_tab_drag(ev.position, window, cx);
                     }
                 }),
             )
@@ -2738,157 +3009,190 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &SelectRight, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Right, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Left, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Home, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::End, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPageUp, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageUp, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPageDown, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageDown, SelectionNavMode::Replace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendNext, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Down, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendPrev, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Up, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendRight, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Right, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendLeft, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Left, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendFirst, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Home, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendLast, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::End, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendPageUp, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageUp, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendPageDown, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageDown, SelectionNavMode::Extend, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Down, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPrev, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Up, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusRight, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Right, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusLeft, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Left, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusFirst, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::Home, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusLast, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::End, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPageUp, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageUp, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusPageDown, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.navigate_selection(NavDir::PageDown, SelectionNavMode::FocusOnly, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFocusedSelection, _, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.toggle_focused_selection(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 this.open_selected(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if this.inline_rename.is_some() {
+                    cx.propagate();
                     return;
                 }
                 let pane_id = this.workspace.active_pane_id();
-                let paths = this.visible_entry_paths(pane_id);
+                let paths = if this.workspace.active_pane().active_tab().view_mode()
+                    == ViewMode::Columns
+                {
+                    let col = this.active_column_for_pane(pane_id);
+                    this.column_entry_paths(pane_id, col)
+                } else {
+                    this.visible_entry_paths(pane_id)
+                };
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
                     pane.active_tab_mut().select_all(&paths);
                 }
+                this.schedule_preview_upgrade(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
