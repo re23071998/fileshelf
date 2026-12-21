@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use crossbeam_channel as channel;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
@@ -13,8 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-    THREAD_PRIORITY_BELOW_NORMAL,
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
@@ -28,6 +28,9 @@ use crate::wide::wide;
 pub enum ImageKind {
     /// Fast file/folder shell icon (`SIIGBF_ICONONLY`).
     Icon,
+    /// Folder-with-contents shell thumbnail (`SIIGBF_RESIZETOFIT`) on its own lane so
+    /// slow media decoders never starve folder thumbnails.
+    FolderThumbnail,
     /// Real media/document thumbnail with automatic shell-icon fallback (`SIIGBF_RESIZETOFIT`).
     Thumbnail,
 }
@@ -77,7 +80,9 @@ pub fn fetch_shell_image(path: &Path, size: u32, kind: ImageKind) -> Option<Bgra
 
     let flags = match kind {
         ImageKind::Icon => SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
-        ImageKind::Thumbnail => SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
+        ImageKind::FolderThumbnail | ImageKind::Thumbnail => {
+            SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK
+        }
     };
 
     let hbmp = unsafe {
@@ -280,35 +285,157 @@ struct IconRequest {
     path: PathBuf,
     size: u32,
     kind: ImageKind,
+    generation: u64,
 }
 
-/// Two-lane background pool: a dedicated fast lane for shell icons (so slow video/PDF
-/// thumbnail providers never starve folder/file icons) plus worker threads for thumbnails.
+struct IconLane {
+    queue: Mutex<VecDeque<IconRequest>>,
+    cv: Condvar,
+    max_pending: usize,
+}
+
+impl IconLane {
+    fn new(max_pending: usize) -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            max_pending,
+        }
+    }
+
+    fn push(&self, req: IconRequest, in_flight: &Mutex<HashSet<String>>) {
+        let mut q = self.queue.lock();
+        if q.len() >= self.max_pending {
+            if let Some(dropped) = q.pop_front() {
+                in_flight.lock().remove(&dropped.key);
+            }
+        }
+        q.push_back(req);
+        self.cv.notify_one();
+    }
+
+    fn pop_blocking(&self) -> IconRequest {
+        let mut q = self.queue.lock();
+        loop {
+            if let Some(req) = q.pop_front() {
+                return req;
+            }
+            self.cv.wait(&mut q);
+        }
+    }
+}
+
+struct ThumbLane {
+    stack: Mutex<Vec<IconRequest>>,
+    cv: Condvar,
+    max_pending: usize,
+}
+
+impl ThumbLane {
+    fn new(max_pending: usize) -> Self {
+        Self {
+            stack: Mutex::new(Vec::new()),
+            cv: Condvar::new(),
+            max_pending,
+        }
+    }
+
+    fn push(&self, req: IconRequest, in_flight: &Mutex<HashSet<String>>) {
+        let mut s = self.stack.lock();
+        if s.len() >= self.max_pending {
+            let dropped = s.remove(0);
+            in_flight.lock().remove(&dropped.key);
+        }
+        s.push(req);
+        self.cv.notify_one();
+    }
+
+    fn pop_lifo_blocking(&self) -> IconRequest {
+        let mut s = self.stack.lock();
+        loop {
+            if let Some(req) = s.pop() {
+                return req;
+            }
+            self.cv.wait(&mut s);
+        }
+    }
+
+    fn clear(&self, in_flight: &Mutex<HashSet<String>>) {
+        let mut s = self.stack.lock();
+        if s.is_empty() {
+            return;
+        }
+        let mut flight = in_flight.lock();
+        for req in s.drain(..) {
+            flight.remove(&req.key);
+        }
+    }
+}
+
+/// Three-lane background pool:
+/// - `fe-icon-quick`: dedicated fast lane for shell icons (`SIIGBF_ICONONLY`)
+/// - `fe-dir-thumb-*`: dedicated LIFO lane for folder thumbnails so heavy media decodes
+///   never block folders
+/// - `fe-thumb-*`: LIFO worker pool for media/document thumbnails, cancellable on navigation
 pub struct IconPool {
-    icon_tx: channel::Sender<IconRequest>,
-    thumb_tx: channel::Sender<IconRequest>,
+    icon_lane: Arc<IconLane>,
+    dir_thumb_lane: Arc<ThumbLane>,
+    thumb_lane: Arc<ThumbLane>,
     rx: channel::Receiver<IconResult>,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    thumb_generation: Arc<AtomicU64>,
 }
 
 impl IconPool {
     pub fn new(thumb_workers: usize, on_ready: impl Fn() + Send + Sync + 'static) -> Self {
-        let (icon_tx, icon_rx) = channel::bounded::<IconRequest>(512);
-        let (thumb_tx, thumb_rx) = channel::bounded::<IconRequest>(512);
+        let icon_lane = Arc::new(IconLane::new(512));
+        let dir_thumb_lane = Arc::new(ThumbLane::new(256));
+        let thumb_lane = Arc::new(ThumbLane::new(512));
         let (res_tx, res_rx) = channel::unbounded::<IconResult>();
         let in_flight = Arc::new(Mutex::new(HashSet::new()));
+        let thumb_generation = Arc::new(AtomicU64::new(0));
         let on_ready = Arc::new(on_ready);
 
-        let spawn_worker = |name: String, rx: channel::Receiver<IconRequest>| {
+        // Fast shell-icon worker (FIFO, never cancelled).
+        {
+            let lane = Arc::clone(&icon_lane);
             let tx = res_tx.clone();
             let in_flight = Arc::clone(&in_flight);
             let on_ready = Arc::clone(&on_ready);
+            let _ = thread::Builder::new()
+                .name("fe-icon-quick".to_string())
+                .spawn(move || {
+                    unsafe {
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                    loop {
+                        let req = lane.pop_blocking();
+                        let image = fetch_shell_image(&req.path, req.size, req.kind);
+                        in_flight.lock().remove(&req.key);
+                        let _ = tx.send(IconResult {
+                            key: req.key,
+                            image,
+                        });
+                        on_ready();
+                    }
+                });
+        }
+
+        let spawn_thumb_worker = |name: String, lane: Arc<ThumbLane>| {
+            let tx = res_tx.clone();
+            let in_flight = Arc::clone(&in_flight);
+            let thumb_generation = Arc::clone(&thumb_generation);
+            let on_ready = Arc::clone(&on_ready);
             let _ = thread::Builder::new().name(name).spawn(move || {
                 unsafe {
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 }
-                while let Ok(req) = rx.recv() {
+                loop {
+                    let req = lane.pop_lifo_blocking();
+                    if req.generation != thumb_generation.load(Ordering::Relaxed) {
+                        in_flight.lock().remove(&req.key);
+                        continue;
+                    }
                     let image = fetch_shell_image(&req.path, req.size, req.kind);
                     in_flight.lock().remove(&req.key);
                     let _ = tx.send(IconResult {
@@ -320,16 +447,20 @@ impl IconPool {
             });
         };
 
-        spawn_worker("fe-icon-quick".to_string(), icon_rx);
+        for ix in 0..2 {
+            spawn_thumb_worker(format!("fe-dir-thumb-{ix}"), Arc::clone(&dir_thumb_lane));
+        }
         for ix in 0..thumb_workers.max(1) {
-            spawn_worker(format!("fe-thumb-{ix}"), thumb_rx.clone());
+            spawn_thumb_worker(format!("fe-thumb-{ix}"), Arc::clone(&thumb_lane));
         }
 
         Self {
-            icon_tx,
-            thumb_tx,
+            icon_lane,
+            dir_thumb_lane,
+            thumb_lane,
             rx: res_rx,
             in_flight,
+            thumb_generation,
         }
     }
 
@@ -340,22 +471,28 @@ impl IconPool {
         }
         drop(guard);
 
-        let tx = match kind {
-            ImageKind::Icon => &self.icon_tx,
-            ImageKind::Thumbnail => &self.thumb_tx,
+        let generation = self.thumb_generation.load(Ordering::Relaxed);
+        let req = IconRequest {
+            key,
+            path,
+            size,
+            kind,
+            generation,
         };
 
-        if tx
-            .try_send(IconRequest {
-                key: key.clone(),
-                path,
-                size,
-                kind,
-            })
-            .is_err()
-        {
-            self.in_flight.lock().remove(&key);
+        match kind {
+            ImageKind::Icon => self.icon_lane.push(req, &self.in_flight),
+            ImageKind::FolderThumbnail => self.dir_thumb_lane.push(req, &self.in_flight),
+            ImageKind::Thumbnail => self.thumb_lane.push(req, &self.in_flight),
         }
+    }
+
+    /// Discards queued (not yet started) thumbnail requests from previous folders so newly
+    /// opened folders render immediately instead of waiting behind stale decodes.
+    pub fn cancel_pending_thumbnails(&self) {
+        self.thumb_generation.fetch_add(1, Ordering::Relaxed);
+        self.dir_thumb_lane.clear(&self.in_flight);
+        self.thumb_lane.clear(&self.in_flight);
     }
 
     pub fn drain_results(&self) -> Vec<IconResult> {
