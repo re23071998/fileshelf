@@ -64,6 +64,28 @@ pub fn open_path(path: &Path) {
     });
 }
 
+/// Open a file, passing its folder as a `NeighboringFilesQuery` (in the given sort order)
+/// when the default handler is a Windows packaged media app (Photos, Media Player, Movies & TV),
+/// falling back to `ShellExecuteExW` otherwise.
+pub fn open_path_with_sort(path: &Path, sort_field: fe_core::SortField, ascending: bool) {
+    let path_owned = path.to_path_buf();
+    if crate::neighbours::opens_in_packaged_app(&path_owned) {
+        let prop = crate::neighbours::sort_property(sort_field);
+        std::thread::spawn(move || {
+            if let Err(err) = crate::neighbours::launch(&path_owned, prop, ascending) {
+                log::warn!("neighbor launch failed ({err:#}); falling back to ShellExecuteExW");
+                sta::run(move |_| {
+                    let _ = exec(&path_owned, None, None);
+                });
+            }
+        });
+        return;
+    }
+    sta::run(move |_| {
+        let _ = exec(&path_owned, None, None);
+    });
+}
+
 /// Launch an executable elevated via `"runas"` on the shell STA thread.
 pub fn run_as_admin(path: &Path) {
     let path_owned = path.to_path_buf();

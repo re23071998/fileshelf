@@ -138,7 +138,15 @@ impl ExplorerShell {
             self.open_archive_member(archive, inner, window, cx);
             return;
         }
-        fe_win::open_path(&path);
+        let (sort_field, ascending) = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| {
+                let t = p.active_tab();
+                (t.sort_field(), t.sort_order() == fe_core::SortOrder::Asc)
+            })
+            .unwrap_or((fe_core::SortField::Name, true));
+        fe_win::open_path_with_sort(&path, sort_field, ascending);
     }
 
     pub(crate) fn enter_archive(

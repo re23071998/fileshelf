@@ -15,5 +15,6 @@ log.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
 windows.workspace = true
+windows-collections.workspace = true
 windows-core.workspace = true
 windows-registry.workspace = true

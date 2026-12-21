@@ -104,6 +104,12 @@ impl gpui_kit::AssetSource for FeAssets {
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == fe_win::neighbours::ARG)
+    {
+        std::process::exit(fe_win::neighbours::helper_main());
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     fe_core::set_char_collator(fe_win::collate::compare_chars);
     let dry_run = std::env::args().any(|a| a == "--dry-run")

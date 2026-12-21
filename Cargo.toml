@@ -43,9 +43,15 @@ notify = "8"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
 image = { version = "0.25", default-features = false }
+windows-collections = "0.3"
 windows-core = "0.62"
 windows-registry = "0.6"
 windows = { version = "0.62", features = [
+    "Foundation_Collections",
+    "Storage",
+    "Storage_Search",
+    "Storage_Streams",
+    "System",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

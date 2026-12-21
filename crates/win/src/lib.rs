@@ -7,6 +7,7 @@ pub mod icons;
 pub mod known;
 pub mod listing;
 pub mod localized;
+pub mod neighbours;
 pub mod netprobe;
 pub mod openwith;
 pub mod popup;
@@ -37,8 +38,8 @@ pub use popup::{
 pub use props::Editable as EditableProps;
 pub use recycle::RecycleItem;
 pub use shell::{
-    default_app_executable, default_open_icon, open_in_terminal, open_path, open_with_dialog,
-    properties, run_as_admin,
+    default_app_executable, default_open_icon, open_in_terminal, open_path, open_path_with_sort,
+    open_with_dialog, properties, run_as_admin,
 };
 pub use shortcut::{ShortcutInfo, is_shortcut};
 pub use watch::{DirWatch, watch_dir};

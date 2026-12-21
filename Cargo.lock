@@ -1696,6 +1696,7 @@ dependencies = [
  "notify 8.2.2",
  "parking_lot",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-registry 0.6.1",
 ]
