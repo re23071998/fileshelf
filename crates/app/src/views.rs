@@ -1778,6 +1778,8 @@ impl ExplorerShell {
         let is_virtual = VirtualLocation::from_path(&current_path).is_some();
         let is_recycle_bin =
             VirtualLocation::from_path(&current_path) == Some(VirtualLocation::RecycleBin);
+        let is_accessed_view = VirtualLocation::from_path(&current_path)
+            .is_some_and(VirtualLocation::is_accessed_sorted);
         let editing_address = self
             .address_bar
             .as_ref()
@@ -2471,50 +2473,78 @@ impl ExplorerShell {
                         true,
                         cx,
                     ))
-                    .child(self.render_sort_header(
-                        pane_id,
-                        if is_recycle_bin {
-                            "Date Deleted"
-                        } else {
-                            "Date Modified"
-                        },
-                        SortField::Modified,
-                        sort_field,
-                        sort_order,
-                        px(144.0),
-                        0.0,
-                        1.0,
-                        true,
-                        cx,
-                    ))
-                    .child(self.render_sort_header(
-                        pane_id,
-                        if is_recycle_bin {
-                            "Original Location"
-                        } else {
-                            "Type"
-                        },
-                        SortField::Type,
-                        sort_field,
-                        sort_order,
-                        if is_recycle_bin { px(200.0) } else { px(114.0) },
-                        0.0,
-                        1.0,
-                        true,
-                        cx,
-                    ))
-                    .child(self.render_sort_header(
-                        pane_id,
-                        "Size",
-                        SortField::Size,
-                        sort_field,
-                        sort_order,
-                        px(94.0),
-                        0.0,
-                        1.0,
-                        false,
-                        cx,
-                    )),
+                    .when(is_accessed_view, |hdr| {
+                        hdr.child(self.render_sort_header(
+                            pane_id,
+                            "Date Accessed",
+                            SortField::Modified,
+                            sort_field,
+                            sort_order,
+                            px(144.0),
+                            0.0,
+                            1.0,
+                            true,
+                            cx,
+                        ))
+                        .child(self.render_sort_header(
+                            pane_id,
+                            "Location",
+                            SortField::Type,
+                            sort_field,
+                            sort_order,
+                            px(240.0),
+                            0.35,
+                            1.0,
+                            false,
+                            cx,
+                        ))
+                    })
+                    .when(!is_accessed_view, |hdr| {
+                        hdr.child(self.render_sort_header(
+                            pane_id,
+                            if is_recycle_bin {
+                                "Date Deleted"
+                            } else {
+                                "Date Modified"
+                            },
+                            SortField::Modified,
+                            sort_field,
+                            sort_order,
+                            px(144.0),
+                            0.0,
+                            1.0,
+                            true,
+                            cx,
+                        ))
+                        .child(self.render_sort_header(
+                            pane_id,
+                            if is_recycle_bin {
+                                "Original Location"
+                            } else {
+                                "Type"
+                            },
+                            SortField::Type,
+                            sort_field,
+                            sort_order,
+                            if is_recycle_bin { px(200.0) } else { px(114.0) },
+                            0.0,
+                            1.0,
+                            true,
+                            cx,
+                        ))
+                        .child(self.render_sort_header(
+                            pane_id,
+                            "Size",
+                            SortField::Size,
+                            sort_field,
+                            sort_order,
+                            px(94.0),
+                            0.0,
+                            1.0,
+                            false,
+                            cx,
+                        ))
+                    }),
             )
             })
             // 4. Active View Body (Home / Details / Tree Details / Icons / Large Icons / Columns)
@@ -5237,63 +5267,113 @@ impl ExplorerShell {
                                                             },
                                                         ),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .flex_basis(px(144.0))
-                                                        .flex_grow_0()
-                                                        .flex_shrink(1.0)
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .px(px(8.0))
-                                                        .text_size(px(12.0))
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .truncate()
-                                                        .child(
-                                                            entry
-                                                                .modified_label_value()
-                                                                .to_string(),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_basis(if is_recycle_bin {
-                                                            px(200.0)
+                                                .when(is_accessed_view, |row| {
+                                                    let accessed_text = {
+                                                        use chrono::{Local, TimeZone};
+                                                        let ms = entry.accessed_ms();
+                                                        if ms <= 0 {
+                                                            String::new()
                                                         } else {
-                                                            px(114.0)
-                                                        })
-                                                        .flex_grow_0()
-                                                        .flex_shrink(1.0)
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .px(px(8.0))
-                                                        .text_size(px(12.0))
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .truncate()
-                                                        .child(if is_recycle_bin {
-                                                            this.recycle_items
-                                                                .get(&entry_path)
-                                                                .map(|r| {
-                                                                    r.original_location.clone()
+                                                            Local
+                                                                .timestamp_millis_opt(ms)
+                                                                .single()
+                                                                .map(|dt| {
+                                                                    dt.format("%Y-%m-%d %H:%M")
+                                                                        .to_string()
                                                                 })
                                                                 .unwrap_or_default()
-                                                        } else {
-                                                            entry.type_label()
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_basis(px(94.0))
-                                                        .flex_grow_0()
-                                                        .flex_shrink(1.0)
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .px(px(8.0))
-                                                        .text_size(px(12.0))
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .text_right()
-                                                        .truncate()
-                                                        .child(size_text),
-                                                ),
+                                                        }
+                                                    };
+                                                    let location_text = entry_path
+                                                        .parent()
+                                                        .map(|p| p.to_string_lossy().into_owned())
+                                                        .unwrap_or_default();
+                                                    row.child(
+                                                        div()
+                                                            .flex_basis(px(144.0))
+                                                            .flex_grow_0()
+                                                            .flex_shrink(1.0)
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .text_size(px(12.0))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(accessed_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_basis(px(240.0))
+                                                            .flex_grow(0.35)
+                                                            .flex_shrink(1.0)
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .text_size(px(12.0))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(location_text),
+                                                    )
+                                                })
+                                                .when(!is_accessed_view, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_basis(px(144.0))
+                                                            .flex_grow_0()
+                                                            .flex_shrink(1.0)
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .text_size(px(12.0))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(
+                                                                entry
+                                                                    .modified_label_value()
+                                                                    .to_string(),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_basis(if is_recycle_bin {
+                                                                px(200.0)
+                                                            } else {
+                                                                px(114.0)
+                                                            })
+                                                            .flex_grow_0()
+                                                            .flex_shrink(1.0)
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .text_size(px(12.0))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .truncate()
+                                                            .child(if is_recycle_bin {
+                                                                this.recycle_items
+                                                                    .get(&entry_path)
+                                                                    .map(|r| {
+                                                                        r.original_location.clone()
+                                                                    })
+                                                                    .unwrap_or_default()
+                                                            } else {
+                                                                entry.type_label()
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_basis(px(94.0))
+                                                            .flex_grow_0()
+                                                            .flex_shrink(1.0)
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(8.0))
+                                                            .text_size(px(12.0))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .text_right()
+                                                            .truncate()
+                                                            .child(size_text),
+                                                    )
+                                                }),
                                         )
                                         .into_any_element()
                                         }
@@ -5338,7 +5418,12 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pane_key = pane_id.0;
-        let is_active = field == active_field;
+        let sort_locked = self
+            .workspace
+            .pane(pane_id)
+            .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
+            .is_some_and(VirtualLocation::is_accessed_sorted);
+        let is_active = !sort_locked && field == active_field;
         let sort_icon = match active_order {
             SortOrder::Asc => IconName::SortAscending,
             SortOrder::Desc => IconName::SortDescending,
@@ -5359,10 +5444,12 @@ impl ExplorerShell {
                 this.border_r_1().border_color(cx.theme().table_row_border)
             })
             .when(field == SortField::Size, |this| this.justify_end())
-            .hover(|style| style.text_color(cx.theme().foreground))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_sort(pane_id, field, cx);
-            }))
+            .when(!sort_locked, |this| {
+                this.hover(|style| style.text_color(cx.theme().foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_sort(pane_id, field, cx);
+                    }))
+            })
             .child(div().min_w_0().truncate().child(label))
             .when(is_active, |this| {
                 this.child(Icon::new(sort_icon).size(px(12.0)).flex_shrink_0())

@@ -691,6 +691,8 @@ impl ExplorerShell {
         let sort_order = tab.sort_order();
         let show_hidden = tab.show_hidden();
         let show_dotfiles = tab.show_dotfiles();
+        let is_accessed_sorted =
+            VirtualLocation::from_path(&dir).is_some_and(VirtualLocation::is_accessed_sorted);
 
         if VirtualLocation::from_path(&dir) == Some(VirtualLocation::Home) {
             let entry = self.listings.entry(pane_id).or_default();
@@ -804,7 +806,9 @@ impl ExplorerShell {
                             } else {
                                 listing.entries.append(&mut batch);
                             }
-                            sort_entries(&mut listing.entries, sort_field, sort_order);
+                            if !is_accessed_sorted {
+                                sort_entries(&mut listing.entries, sort_field, sort_order);
+                            }
                             listing.error = None;
                             cx.notify();
                         });
@@ -1465,8 +1469,15 @@ impl ExplorerShell {
             self.refresh_open_subdirs(pane_id, cx);
         }
         for (pane_id, field, order) in panes_to_resort {
-            if let Some(listing) = self.listings.get_mut(&pane_id) {
-                sort_entries(&mut listing.entries, field, order);
+            let is_accessed_sorted = self
+                .workspace
+                .pane(pane_id)
+                .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
+                .is_some_and(VirtualLocation::is_accessed_sorted);
+            if !is_accessed_sorted {
+                if let Some(listing) = self.listings.get_mut(&pane_id) {
+                    sort_entries(&mut listing.entries, field, order);
+                }
             }
             for entries in self.subdir_cache.values_mut() {
                 sort_entries(entries, field, order);
@@ -1549,8 +1560,12 @@ impl ExplorerShell {
                 self.reload_pane(pane_id, cx);
                 self.refresh_open_subdirs(pane_id, cx);
             } else if prev.sort_field != next.sort_field || prev.sort_order != next.sort_order {
-                if let Some(listing) = self.listings.get_mut(&pane_id) {
-                    sort_entries(&mut listing.entries, next.sort_field, next.sort_order);
+                let is_accessed_sorted = VirtualLocation::from_path(&path)
+                    .is_some_and(VirtualLocation::is_accessed_sorted);
+                if !is_accessed_sorted {
+                    if let Some(listing) = self.listings.get_mut(&pane_id) {
+                        sort_entries(&mut listing.entries, next.sort_field, next.sort_order);
+                    }
                 }
                 for entries in self.subdir_cache.values_mut() {
                     sort_entries(entries, next.sort_field, next.sort_order);
@@ -1644,7 +1659,17 @@ impl ExplorerShell {
         window.push_notification("Saved current view as Global Default.", cx);
     }
 
+    fn is_pane_sort_locked(&self, pane_id: PaneId) -> bool {
+        self.workspace
+            .pane(pane_id)
+            .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
+            .is_some_and(VirtualLocation::is_accessed_sorted)
+    }
+
     pub(crate) fn toggle_sort(&mut self, pane_id: PaneId, field: SortField, cx: &mut Context<Self>) {
+        if self.is_pane_sort_locked(pane_id) {
+            return;
+        }
         self.workspace.set_active_pane(pane_id);
         self.mutate_pane_folder_view(
             pane_id,
@@ -1662,11 +1687,17 @@ impl ExplorerShell {
 
     pub(crate) fn set_sort_field(&mut self, field: SortField, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
+        if self.is_pane_sort_locked(pane_id) {
+            return;
+        }
         self.mutate_pane_folder_view(pane_id, |s| s.sort_field = field, cx);
     }
 
     pub(crate) fn set_sort_order(&mut self, order: SortOrder, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
+        if self.is_pane_sort_locked(pane_id) {
+            return;
+        }
         self.mutate_pane_folder_view(pane_id, |s| s.sort_order = order, cx);
     }
 

@@ -135,6 +135,7 @@ pub(crate) struct MenuViewState {
     pub show_extensions: bool,
     pub use_global_view: bool,
     pub is_home: bool,
+    pub sort_locked: bool,
 }
 
 pub(crate) fn populate_group_by_menu(
@@ -203,6 +204,24 @@ pub(crate) fn populate_sort_menu(
             .item(PopupMenuItem::new("Descending").disabled(true))
             .separator()
             .item(PopupMenuItem::new("Group by").disabled(true));
+    }
+    if state.sort_locked {
+        let f_group = focus.clone();
+        return menu
+            .action_context(focus)
+            .item(PopupMenuItem::new("Date accessed").checked(true).disabled(true))
+            .separator()
+            .item(PopupMenuItem::new("Name").disabled(true))
+            .item(PopupMenuItem::new("Date").disabled(true))
+            .item(PopupMenuItem::new("Type").disabled(true))
+            .item(PopupMenuItem::new("More").disabled(true))
+            .separator()
+            .item(PopupMenuItem::new("Ascending").disabled(true))
+            .item(PopupMenuItem::new("Descending").disabled(true))
+            .separator()
+            .submenu("Group by", window, cx, move |sub, _, _| {
+                populate_group_by_menu(sub, f_group.clone(), state.group_by, state.group_order)
+            });
     }
     let f_more = focus.clone();
     let f_group = focus.clone();
@@ -807,6 +826,8 @@ impl ExplorerShell {
             show_extensions: active_tab.show_extensions(),
             use_global_view: crate::settings::is_using_global_view(active_tab.path(), cx),
             is_home: VirtualLocation::from_path(active_tab.path()) == Some(VirtualLocation::Home),
+            sort_locked: VirtualLocation::from_path(active_tab.path())
+                .is_some_and(VirtualLocation::is_accessed_sorted),
         }
     }
 

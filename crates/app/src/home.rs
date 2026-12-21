@@ -1664,7 +1664,12 @@ impl ExplorerShell {
                 .into_any_element();
         }
 
-        sort_entries(&mut entries, widget.sort_field, widget.sort_order);
+        if !matches!(
+            widget.source,
+            HomeWidgetSource::Recent | HomeWidgetSource::Frequent
+        ) {
+            sort_entries(&mut entries, widget.sort_field, widget.sort_order);
+        }
         let show_extensions = crate::settings::global_view_settings(cx).show_extensions;
         let widget_id = widget.id;
         let body_id = ElementId::Name(

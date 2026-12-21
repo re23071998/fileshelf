@@ -12,8 +12,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW, ILFindLastID, ILFree, IShellFolder,
     OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SEE_MASK_INVOKEIDLIST,
-    SHBindToParent, SHCNE_UPDATEDIR, SHCNF_PATHW, SHChangeNotify, SHOpenWithDialog,
-    SHParseDisplayName, SHELLEXECUTEINFOW, ShellExecuteExW,
+    SHARD_PATHW, SHAddToRecentDocs, SHBindToParent, SHCNE_UPDATEDIR, SHCNF_PATHW, SHChangeNotify,
+    SHOpenWithDialog, SHParseDisplayName, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
@@ -56,11 +56,29 @@ pub fn exec(path: &Path, verb: Option<&str>, params: Option<&str>) -> anyhow::Re
     Ok(())
 }
 
+/// Record `path` in Windows' Recent items (`shell:Recent`, Explorer Home, Jump Lists, and
+/// Open/Save dialogs). Skips virtual `shell:` paths and files inside the system temp folder.
+pub fn add_to_recent(path: &Path) {
+    if path.as_os_str().is_empty() || fe_core::VirtualLocation::from_path(path).is_some() {
+        return;
+    }
+    let temp = std::env::temp_dir();
+    if path.starts_with(&temp) {
+        return;
+    }
+    let w = shell_name(path);
+    unsafe {
+        SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(w.as_ptr() as *const _));
+    }
+}
+
 /// Open a file or launch an executable via Windows `ShellExecuteExW` on the shell STA thread.
 pub fn open_path(path: &Path) {
     let path_owned = path.to_path_buf();
     sta::run(move |_| {
-        let _ = exec(&path_owned, None, None);
+        if exec(&path_owned, None, None).is_ok() {
+            add_to_recent(&path_owned);
+        }
     });
 }
 
@@ -72,17 +90,24 @@ pub fn open_path_with_sort(path: &Path, sort_field: fe_core::SortField, ascendin
     if crate::neighbours::opens_in_packaged_app(&path_owned) {
         let prop = crate::neighbours::sort_property(sort_field);
         std::thread::spawn(move || {
-            if let Err(err) = crate::neighbours::launch(&path_owned, prop, ascending) {
-                log::warn!("neighbor launch failed ({err:#}); falling back to ShellExecuteExW");
-                sta::run(move |_| {
-                    let _ = exec(&path_owned, None, None);
-                });
+            match crate::neighbours::launch(&path_owned, prop, ascending) {
+                Ok(()) => add_to_recent(&path_owned),
+                Err(err) => {
+                    log::warn!("neighbor launch failed ({err:#}); falling back to ShellExecuteExW");
+                    sta::run(move |_| {
+                        if exec(&path_owned, None, None).is_ok() {
+                            add_to_recent(&path_owned);
+                        }
+                    });
+                }
             }
         });
         return;
     }
     sta::run(move |_| {
-        let _ = exec(&path_owned, None, None);
+        if exec(&path_owned, None, None).is_ok() {
+            add_to_recent(&path_owned);
+        }
     });
 }
 
@@ -113,11 +138,18 @@ pub fn open_with_dialog(owner: HWND, path: &Path) -> anyhow::Result<()> {
     };
     let hwnd = if owner.0.is_null() { None } else { Some(owner) };
     match unsafe { SHOpenWithDialog(hwnd, &info) } {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            add_to_recent(path);
+            Ok(())
+        }
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
         Err(e) => {
             log::warn!("SHOpenWithDialog failed ({e}); falling back to openas verb");
-            exec(path, Some("openas"), None)
+            let res = exec(path, Some("openas"), None);
+            if res.is_ok() {
+                add_to_recent(path);
+            }
+            res
         }
     }
 }

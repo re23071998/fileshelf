@@ -149,6 +149,9 @@ pub fn invoke(ext: &str, name: &str, items: &[PathBuf]) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no Open With handler named {name:?} for {ext}"))?;
     let data = data_object_for(items)?;
     unsafe { handler.Invoke(Some(&data)) }?;
+    for item in items {
+        crate::shell::add_to_recent(item);
+    }
     Ok(())
 }
 

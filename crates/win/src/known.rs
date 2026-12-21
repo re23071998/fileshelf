@@ -35,6 +35,14 @@ const PKEY_HOME_IS_PINNED: PROPERTYKEY = PROPERTYKEY {
     pid: 4,
 };
 
+/// `System.DateAccessed` (`{B725F130-47EF-101A-A5F1-02608C9EEBAC}`, pid 16).
+/// On Windows 11, Explorer's Home/Recent namespace exposes the actual tracked access time here
+/// even when NTFS `last_access_time` on disk is throttled or not updated.
+const PKEY_DATE_ACCESSED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+    pid: 16,
+};
+
 fn take_pwstr(raw: PWSTR) -> Option<String> {
     if raw.is_null() {
         return None;
@@ -267,7 +275,7 @@ pub fn unpin_from_quick_access(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn file_entry_from_path(path: PathBuf) -> Option<FileEntry> {
+fn file_entry_from_path(path: PathBuf, shell_accessed_ms: Option<i64>) -> Option<FileEntry> {
     let meta = std::fs::metadata(&path).ok()?;
     let attr_bits = meta.file_attributes();
     let is_dir = meta.is_dir() || (attr_bits & attrs::DIRECTORY) != 0;
@@ -288,8 +296,13 @@ fn file_entry_from_path(path: PathBuf) -> Option<FileEntry> {
     let size_bytes = if is_dir { None } else { Some(meta.file_size()) };
     let w = meta.last_write_time();
     let c = meta.creation_time();
+    let a = meta.last_access_time();
     let modified_ms = filetime_to_unix_ms(w as u32, (w >> 32) as u32);
     let created_ms = filetime_to_unix_ms(c as u32, (c >> 32) as u32);
+    let fs_accessed_ms = filetime_to_unix_ms(a as u32, (a >> 32) as u32);
+    let accessed_ms = shell_accessed_ms
+        .filter(|&ms| ms > 0)
+        .unwrap_or(fs_accessed_ms);
     let modified_label = crate::listing::format_unix_ms(modified_ms);
     let label = if is_dir && (attr_bits & (attrs::READONLY | attrs::SYSTEM)) != 0 {
         crate::localized::folder_label(&path, Some(attr_bits))
@@ -302,6 +315,7 @@ fn file_entry_from_path(path: PathBuf) -> Option<FileEntry> {
             .size_bytes(size_bytes)
             .modified_ms_set(modified_ms)
             .created_ms_set(created_ms)
+            .accessed_ms_set(accessed_ms)
             .modified_label(modified_label)
             .attrs_set(attr_bits)
             .is_link_set(is_link)
@@ -359,9 +373,18 @@ pub fn list_virtual_location(location: VirtualLocation) -> anyhow::Result<Vec<Fi
             if path_str.is_empty() || !seen.insert(path_str.to_ascii_lowercase()) {
                 continue;
             }
-            if let Some(entry) = file_entry_from_path(PathBuf::from(path_str)) {
+            let shell_accessed_ms = item2
+                .GetFileTime(&PKEY_DATE_ACCESSED)
+                .ok()
+                .map(|ft| filetime_to_unix_ms(ft.dwLowDateTime, ft.dwHighDateTime))
+                .filter(|&ms| ms > 0);
+            if let Some(entry) = file_entry_from_path(PathBuf::from(path_str), shell_accessed_ms) {
                 entries.push(entry);
             }
+        }
+
+        if location.is_accessed_sorted() {
+            entries.sort_by(|a, b| b.accessed_ms().cmp(&a.accessed_ms()));
         }
 
         Ok(entries)

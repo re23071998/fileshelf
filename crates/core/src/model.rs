@@ -45,6 +45,8 @@ pub struct FileEntry {
     size_bytes: Option<u64>,
     modified_ms: i64,
     created_ms: i64,
+    #[serde(default)]
+    accessed_ms: i64,
     modified_label: Arc<str>,
     extension: Option<Arc<str>>,
     attrs: u32,
@@ -70,6 +72,7 @@ impl FileEntry {
             size_bytes: None,
             modified_ms: 0,
             created_ms: 0,
+            accessed_ms: 0,
             modified_label: Arc::from(""),
             extension,
             attrs: if kind == EntryKind::Directory {
@@ -94,6 +97,11 @@ impl FileEntry {
 
     pub fn created_ms_set(mut self, created_ms: i64) -> Self {
         self.created_ms = created_ms;
+        self
+    }
+
+    pub fn accessed_ms_set(mut self, accessed_ms: i64) -> Self {
+        self.accessed_ms = accessed_ms;
         self
     }
 
@@ -157,6 +165,10 @@ impl FileEntry {
 
     pub fn created_ms(&self) -> i64 {
         self.created_ms
+    }
+
+    pub fn accessed_ms(&self) -> i64 {
+        self.accessed_ms
     }
 
     pub fn modified_label_value(&self) -> &str {
@@ -430,6 +442,12 @@ impl VirtualLocation {
             Self::Frequent => "Frequent",
             Self::RecycleBin => "Recycle Bin",
         }
+    }
+
+    /// True for virtual views that are always ordered by Date Accessed (newest first)
+    /// with manual sorting disabled.
+    pub fn is_accessed_sorted(self) -> bool {
+        matches!(self, Self::Recent | Self::Frequent)
     }
 }
 
