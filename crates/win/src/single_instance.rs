@@ -38,13 +38,14 @@ pub(crate) fn names_for(app: &str) -> (String, String) {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
     let dir = std::env::var_os("FE_CONFIG_DIR");
     let suffix = match dir {
-        Some(dir) => {
+        Some(dir) if !dir.is_empty() => {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             dir.to_string_lossy().to_lowercase().hash(&mut h);
             format!("-{:08x}", h.finish() as u32)
         }
-        None => String::new(),
+        _ if cfg!(debug_assertions) => "-dev".into(),
+        _ => String::new(),
     };
     (
         format!("Local\\{app}-{user}{suffix}"),

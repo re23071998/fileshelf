@@ -12,6 +12,9 @@ use fe_core::{
 };
 use gpui_kit::*;
 
+#[cfg(debug_assertions)]
+const APP_CONFIG_DIR: &str = "file-explorer-re-dev";
+#[cfg(not(debug_assertions))]
 const APP_CONFIG_DIR: &str = "file-explorer-re";
 const FOLDER_VIEWS_FILE: &str = "folder_views.json";
 const APP_SETTINGS_FILE: &str = "settings.json";
@@ -46,11 +49,17 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn config_file_path(file_name: &str) -> PathBuf {
+fn config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("FE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(APP_CONFIG_DIR)
-        .join(file_name)
+}
+
+fn config_file_path(file_name: &str) -> PathBuf {
+    config_dir().join(file_name)
 }
 
 pub(crate) fn init_settings(cx: &mut App) {
