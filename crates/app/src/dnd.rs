@@ -694,6 +694,13 @@ impl ExplorerShell {
         let Some(marquee) = self.marquee.take() else {
             return;
         };
+        let dir = self
+            .workspace
+            .pane(marquee.pane_id)
+            .map(|p| p.active_tab().path().to_path_buf());
+        let before_paths: Vec<PathBuf> = marquee.initial_selection.iter().cloned().collect();
+        let before_primary = before_paths.first().cloned();
+        let before = dir.map(|d| (d, before_paths, before_primary));
         if !marquee.active && marquee.mode == MarqueeMode::Replace {
             if let Some(pane) = self.workspace.pane_mut(marquee.pane_id) {
                 if pane.active_tab().selected_count() > 0 {
@@ -702,6 +709,7 @@ impl ExplorerShell {
                 }
             }
         }
+        self.record_selection_undo(marquee.pane_id, before);
         cx.notify();
     }
 

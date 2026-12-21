@@ -1639,6 +1639,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crossbeam-channel",
+ "dirs 6.0.0",
  "env_logger",
  "fe-archive",
  "fe-core",
@@ -1679,6 +1680,7 @@ dependencies = [
  "chrono",
  "regex",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

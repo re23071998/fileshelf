@@ -49,7 +49,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [x] **Editable Address Bar (`Ctrl+L` / `Alt+D`)**
   - Clicking empty space in the breadcrumb strip or pressing `Ctrl+L` / `Alt+D` turns breadcrumbs into a text path bar.
-  - Supports path autocomplete (`Tab` / `Up` / `Down` / click), environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, archives, virtual locations, and quick shell commands (`cmd`, `wt`, `powershell`, `explorer`), plus per-breadcrumb context menus (`Open in new tab`, `Open in new window`, `Open to the Right`, `Open Below`, `Copy as path`, `Open in Terminal`, `Pin/Remove Quick Access`, `Properties`).
+  - Supports path autocomplete (`Tab` / `Up` / `Down` / click), environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, archives, virtual locations, and quick shell commands (`cmd`, `wt`, `powershell`, `explorer`), plus per-breadcrumb context menus (`Open in new tab`, `Open in new window`, `Open to the Right`, `Open Below`, `Copy as path`, `Open in Terminal`, `Pin/Remove Quick Access`, `Properties`) and clickable chevron (`>`) subfolder dropdowns.
 - [x] **Column View & Tree View Polish**
   - Column view file operations (`Paste`, `New Folder`, `New File`, `Open in Terminal`, `Properties`), empty-space context menus, and drag-and-drop now target the active column's directory instead of the root parent folder.
   - Reloading panes after file operations, DnD, or watcher events refreshes expanded Tree Details folders and open Column view subdirs in-place without collapsing them or flashing empty, and prunes deleted folders cleanly.
@@ -62,12 +62,13 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
   - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
 - [x] **Recursive Search (Quick-Open Popup)**
-  - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+P` / `Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming).
+  - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming).
   - Supports fuzzy, substring, `ext:` / `-ext:`, `*`/`?` glob, and `re:` regex queries with character-level match highlighting, shell icons, `—` relative path display, keyboard navigation (`Up`/`Down`/`Enter`/`Ctrl+Enter`/`Esc`), file-op shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+Shift+C`, `Delete`, `Shift+Delete`, `F2`, `Alt+Enter`), and **Open file location** on every result.
   - Optional future fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
-- [ ] **Settings Persistence & Session Restore**
-  - Persist user preferences (theme, view mode, sort/group defaults, show hidden/dotfiles/extensions, pane/sidebar widths & mode, Home mode/user location & Dashboard widget layout, status bar style, confirm-delete toggle, plain-drag copy/move policy) to a JSON config file in `%APPDATA%\file-explorer-re\`.
-  - Restore last open windows, tabs, and split layouts on startup.
+- [x] **Settings Persistence & Session Restore**
+  - **Folder view settings** (`%APPDATA%\file-explorer-re\folder_views.json`): persists global defaults and per-folder overrides (view mode, sort field/order, group by/order, show hidden/dotfiles/extensions, and `Icons` / `Large Icons` sizes & grid spacings) with LRU pruning. Checking **Use Global View Settings** preserves bypassed per-folder configs; edits in Global mode apply as a tab-scoped temporary view until the tab/pane/window closes; **Set as Global Default** updates persisted global defaults.
+  - **App settings** (`settings.json`): persists panel sizes & visibility (sidebar mode/width, right panel, tab bar, path bar, status bar style), Explorer sidebar section visibility/collapse states, Home mode/user location & Dashboard widget layout, and `Restore Last Session` toggle (on Home sidebar context menu). Remaining future prefs: theme, confirm-delete toggle, plain-drag copy/move policy.
+  - **Session restore** (`session.json`): restores last open windows, outer bounds/maximized state, recursive split layouts, and tabs on startup (with `Refresh` / `F5` unified into `refresh_all` clearing caches and reloading all panes).
 - [x] **Favorites & Windows Quick Access Sync (Sidebar & Context Menu)**
   - Wired Windows 11 Quick Access (`pintohome`/`unpinfromhome`, DnD reorder & between-item pinning), Favorites (`pintohomefile`/`unpinfromhomefile`), Recent, and Frequent folders.
 - [ ] **Single-Instance & CLI Path Arguments**
@@ -88,7 +89,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [x] **File-Op Resilience & Edge Cases**
   - **"File in use" / Locked-file handling**: wired `Tracker.in_use` to `open_in_use_dialog` (`Try Again` / `Skip`) during Delete and Move.
   - **Low disk space check**: wired `Tracker.no_room` to `open_low_disk_dialog` (`Try Again` / `Continue Anyway` / `Cancel`) during transfers.
-  - **Undo/Redo completeness**: 2-phase cyclic-swap-safe batch rename undo/redo, unified `UndoOp::GroupIntoFolder` for `New Folder from Selection`, and true shell-verb Recycle Bin restore (`fe_win::recycle::restore_by_keys`) on undo.
+  - **Undo/Redo completeness**: 2-phase cyclic-swap-safe batch rename undo/redo, unified `UndoOp::GroupIntoFolder` for `New Folder from Selection`, true shell-verb Recycle Bin restore (`fe_win::recycle::restore_by_keys`) on undo, and `UndoOp::Selection` for restoring previous/next selections.
 - [x] **In-Archive Editing & Deferred Drag-Out**
   - Wired `fe-archive::edit` into `fe-app`: paste or drag-and-drop disk files into open editable archives (`.zip`, `.7z`, `.tar*`), delete, inline rename, and create folders inside editable archives.
   - Dragging items *out* of an open archive extracts directly into disk folders (always copy) for in-app drops and launches `fe_win::dnd::drag_out_deferred` for outbound drags to Explorer/Desktop.
@@ -107,7 +108,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [ ] **Wire Remaining UI Placeholders**
   - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
-  - `Customize View…` (currently shows "not implemented yet" notification): column visibility, widths, and ordering in Details/Tree Details, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
+  - `Customize View…` (**Icons & Large Icons done** — live icon size & grid spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
   - `More Pane Actions` (`...` button on tab strip in `views.rs`, currently no-op): Close Pane, Close Other Tabs, Duplicate Tab, View/Sort shortcuts.
   - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog) and `Help → About` dialog.
   - `Pin to Start` (or remove if not needed).

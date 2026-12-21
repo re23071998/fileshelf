@@ -103,7 +103,12 @@ impl ExplorerShell {
         }
         let is_dir = path.is_dir();
         let (stem, ext) = split_ext(&original_name, is_dir);
-        let hidden_ext = (!self.show_file_extensions && !is_dir && !ext.is_empty())
+        let show_extensions = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().show_extensions())
+            .unwrap_or(true);
+        let hidden_ext = (!show_extensions && !is_dir && !ext.is_empty())
             .then(|| ext.to_string());
         let initial_text = if hidden_ext.is_some() {
             stem.to_string()

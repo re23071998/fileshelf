@@ -16,6 +16,7 @@ fe-archive.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+dirs.workspace = true
 crossbeam-channel.workspace = true
 image.workspace = true
 log.workspace = true

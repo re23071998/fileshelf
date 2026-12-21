@@ -178,9 +178,10 @@ impl ExplorerShell {
         let pane_id = self.workspace.active_pane_id();
         let root_dir = self.active_dir();
         let mut in_folder = Vec::new();
+        let show_extensions = self.workspace.active_pane().active_tab().show_extensions();
         if let Some(listing) = self.listings.get(&pane_id) {
             for entry in &listing.entries {
-                let name = entry.display_name(self.show_file_extensions);
+                let name = entry.display_name(show_extensions);
                 let raw_name = entry.name();
                 let m = parsed
                     .match_item(name, "", entry.is_dir())
@@ -245,8 +246,9 @@ impl ExplorerShell {
         });
         sort_and_trim(&mut self.search_popup.in_subfolders, MAX_SUBFOLDER_RESULTS);
 
-        let show_hidden = self.show_hidden;
-        let show_dotfiles = self.show_dotfiles;
+        let active_tab = self.workspace.active_pane().active_tab();
+        let show_hidden = active_tab.show_hidden();
+        let show_dotfiles = active_tab.show_dotfiles();
         let query_bg = parsed;
         let root_bg = root_dir.clone();
 

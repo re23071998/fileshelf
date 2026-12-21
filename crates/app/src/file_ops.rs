@@ -77,6 +77,7 @@ impl ExplorerShell {
 
     pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
+        let before = self.snapshot_selection(pane_id);
         let visible = if self.workspace.active_pane().active_tab().view_mode()
             == fe_core::ViewMode::Columns
         {
@@ -93,6 +94,7 @@ impl ExplorerShell {
                 .collect();
             tab.select_all(&next);
         }
+        self.record_selection_undo(pane_id, before);
         self.schedule_preview_upgrade(cx);
         cx.notify();
     }
@@ -1020,6 +1022,29 @@ impl ExplorerShell {
     }
 
     pub(crate) fn undo_last_op(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(UndoOp::Selection { .. }) = self.undo_stack.peek_undo() {
+            let Some(op) = self.undo_stack.pop_undo() else {
+                return;
+            };
+            if let UndoOp::Selection {
+                pane_id,
+                ref dir,
+                ref before,
+                ref before_primary,
+                ..
+            } = op
+            {
+                self.restore_selection_from_undo(
+                    fe_core::PaneId(pane_id),
+                    dir,
+                    before,
+                    before_primary.clone(),
+                    cx,
+                );
+            }
+            self.undo_stack.push_redo(op);
+            return;
+        }
         if self.dry_run {
             self.note_dry_run("Would undo last file operation", cx);
             return;
@@ -1048,6 +1073,29 @@ impl ExplorerShell {
     }
 
     pub(crate) fn redo_last_op(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(UndoOp::Selection { .. }) = self.undo_stack.peek_redo() {
+            let Some(op) = self.undo_stack.pop_redo() else {
+                return;
+            };
+            if let UndoOp::Selection {
+                pane_id,
+                ref dir,
+                ref after,
+                ref after_primary,
+                ..
+            } = op
+            {
+                self.restore_selection_from_undo(
+                    fe_core::PaneId(pane_id),
+                    dir,
+                    after,
+                    after_primary.clone(),
+                    cx,
+                );
+            }
+            self.undo_stack.push_undo_only(op);
+            return;
+        }
         if self.dry_run {
             self.note_dry_run("Would redo last file operation", cx);
             return;
@@ -1680,6 +1728,7 @@ fn apply_undo(op: &UndoOp) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        UndoOp::Selection { .. } => Ok(()),
     }
 }
 
@@ -1722,5 +1771,6 @@ fn apply_redo(op: &UndoOp) -> anyhow::Result<Option<UndoOp>> {
         UndoOp::Copy { .. } | UndoOp::NewItem { .. } => {
             anyhow::bail!("Redoing this operation is not supported")
         }
+        UndoOp::Selection { .. } => Ok(None),
     }
 }

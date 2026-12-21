@@ -8,10 +8,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel as channel;
 use fe_core::{
-    DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, GroupBy, HomeLayout, HomeWidgetId,
-    HomeWidgetSource, NameFilter, PaneId, QuickAccessItem, SortField, SortOrder, SplitDirection,
-    SplitNode, StatusBarStyle, ThumbLru, UndoStack, ViewMode, VirtualLocation, WorkspaceState,
-    attrs, build_display_rows, expand_tree_rows, sort_entries,
+    AppSettings, DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, FolderViewSettings,
+    FolderViewUpdateScope, GroupBy, HomeLayout, HomeMode, HomeWidgetId, HomeWidgetSource,
+    MAX_RIGHT_PANEL_WIDTH, MIN_RIGHT_PANEL_WIDTH, NameFilter, PaneId, QuickAccessItem, SavedWindow,
+    SortField, SortOrder, SplitDirection, SplitNode, StatusBarStyle, ThumbLru, UndoStack, ViewMode,
+    VirtualLocation, WorkspaceState, attrs, build_display_rows, expand_tree_rows,
+    normalize_folder_key, sort_entries,
 };
 use fe_win::{BgraImage, DirWatch, IconPool, ImageKind};
 use gpui_kit::component::{
@@ -33,21 +35,23 @@ use crate::actions::{
     CustomizeView, CutSelection, CycleWindows, DeleteSelection, ExtendFirst, ExtendLast,
     ExtendLeft, ExtendNext, ExtendPageDown, ExtendPageUp, ExtendPrev, ExtendRight,
     FocusAddressBar, FocusFirst, FocusLast, FocusLeft, FocusNext, FocusPageDown, FocusPageUp,
-    FocusPrev, FocusRight, FocusSearch, GoBack, GoForward, GoUp, GroupByCreated, GroupByModified,
-    GroupByName, GroupByNone, GroupBySize, GroupByType, InvertSelection, MergeAllWindows,
+    FocusPrev, FocusRight, FocusSearch, GoBack, GoForward, GoUp, GroupAscending, GroupByCreated,
+    GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, GroupDescending,
+    InvertSelection, MergeAllWindows,
     MoveTabToNewWindow, NewEmptyFile, NewFolder, NewFolderFromSelection, NewTab, NewWindow,
     NextTab, OpenCommandPalette, OpenInTerminal, OpenSelected, PasteItems,
     PermanentDeleteSelection, PrevTab, RedoAction, Refresh, RenameNext, RenamePrev,
     RenameSelection, SelectAll, SelectFirst, SelectLast, SelectLeft, SelectNext, SelectPageDown,
-    SelectPageUp, SelectPrev, SelectRight, ShowProperties, SortAscending, SortByCreated,
+    SelectPageUp, SelectPrev, SelectRight, SetAsGlobalViewDefault, ShowProperties, SortAscending,
+    SortByCreated,
     SortByModified, SortByName, SortBySize, SortByType, SortDescending, ToggleBottomPanel,
     ToggleDotfiles, ToggleDryRun, ToggleExplorerFavorites, ToggleExplorerFrequent,
     ToggleExplorerHome, ToggleExplorerQuickAccess, ToggleExplorerRecent, ToggleExplorerRecycleBin,
     ToggleExplorerThisPc,
     ToggleFileExtensions, ToggleFocusedSelection, ToggleHiddenFiles, TogglePathBar,
     ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar,
-    ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsPictures, ViewAsTreeDetails,
+    ToggleTabBar, ToggleUseGlobalViewSettings, UndoAction, ViewAsColumns, ViewAsDetails,
+    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +90,6 @@ pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 166.0;
 pub(crate) const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 const SIDEBAR_COLLAPSE_THRESHOLD: f32 = 75.0;
 const SIDEBAR_EXPAND_THRESHOLD: f32 = 88.0;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum HomeMode {
-    Dashboard,
-    #[default]
-    QuickAccess,
-    UserLocation,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct DraggedQuickAccessItem {
@@ -169,9 +165,6 @@ pub struct ExplorerShell {
     pub(crate) miller_scroll_handles: HashMap<PaneId, ScrollHandle>,
     pub(crate) pane_widths: HashMap<PaneId, Rc<Cell<f32>>>,
     pub(crate) preview_width: Rc<Cell<f32>>,
-    pub(crate) show_hidden: bool,
-    pub(crate) show_dotfiles: bool,
-    pub(crate) show_file_extensions: bool,
     pub(crate) filter_query: String,
     pub(crate) search_editing: bool,
     pub(crate) undo_stack: UndoStack,
@@ -193,6 +186,7 @@ pub struct ExplorerShell {
     pub(crate) pane_tab_bounds: HashMap<PaneId, Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>>,
     pub(crate) pane_item_bounds: HashMap<PaneId, Rc<RefCell<Vec<(PathBuf, Bounds<Pixels>)>>>>,
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    pub(crate) open_crumb_dropdown: Option<(PaneId, PathBuf)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
     pub(crate) recycle_items: HashMap<PathBuf, fe_win::RecycleItem>,
@@ -203,6 +197,7 @@ pub struct ExplorerShell {
     pub(crate) shell_split: Entity<ResizableState>,
     pub(crate) branch_splits: HashMap<u64, Entity<ResizableState>>,
     pub(crate) sidebar_width: f32,
+    pub(crate) right_panel_width: f32,
     wake_tx: channel::Sender<WakeEvent>,
     watches: HashMap<PaneId, DirWatch>,
     _wake_task: Task<()>,
@@ -243,7 +238,7 @@ pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) 
         {
             return (
                 format!("dirthumb:{}@{size}", path.to_string_lossy()),
-                ImageKind::Thumbnail,
+                ImageKind::FolderThumbnail,
             );
         }
         // In Windows, folders with READONLY or SYSTEM attributes can define a custom icon
@@ -282,16 +277,56 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start_dir = initial_dir.unwrap_or_else(|| VirtualLocation::QuickAccess.path());
+        let app_settings = crate::settings::app_settings(cx);
+        let default_home = match app_settings.home_mode {
+            HomeMode::Dashboard => VirtualLocation::Home.path(),
+            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::UserLocation => app_settings
+                .custom_home_dir
+                .clone()
+                .unwrap_or_else(|| VirtualLocation::QuickAccess.path()),
+        };
+        let start_dir = initial_dir.unwrap_or(default_home);
         let workspace = WorkspaceState::new(start_dir);
-        let initial_pane = workspace.active_pane_id();
+        Self::new_with_workspace(workspace, app_settings, dry_run, window, cx)
+    }
+
+    pub fn new_restored(
+        saved: SavedWindow,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let app_settings = crate::settings::app_settings(cx);
+        let fallback_dir = match app_settings.home_mode {
+            HomeMode::Dashboard => VirtualLocation::Home.path(),
+            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::UserLocation => app_settings
+                .custom_home_dir
+                .clone()
+                .unwrap_or_else(|| VirtualLocation::QuickAccess.path()),
+        };
+        let workspace =
+            WorkspaceState::from_saved_split(saved.root, saved.active_pane_index, fallback_dir);
+        Self::new_with_workspace(workspace, app_settings, dry_run, window, cx)
+    }
+
+    fn new_with_workspace(
+        mut workspace: WorkspaceState,
+        app_settings: AppSettings,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        workspace.apply_panel_settings(&app_settings);
+        let pane_ids = workspace.pane_ids();
         let drives = fe_win::list_drives();
         let quick_access = fe_win::fallback_quick_access_items();
         let focus_handle = cx.focus_handle();
 
         let (wake_tx, wake_rx) = channel::unbounded::<WakeEvent>();
         let icon_wake_tx = wake_tx.clone();
-        let icon_pool = IconPool::new(2, move || {
+        let icon_pool = IconPool::new(4, move || {
             let _ = icon_wake_tx.try_send(WakeEvent::IconsReady);
         });
 
@@ -416,13 +451,25 @@ impl ExplorerShell {
         });
 
         let mut scroll_handles = HashMap::new();
-        scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
         let mut grid_scroll_handles = HashMap::new();
-        grid_scroll_handles.insert(initial_pane, UniformListScrollHandle::new());
         let mut miller_scroll_handles = HashMap::new();
-        miller_scroll_handles.insert(initial_pane, ScrollHandle::new());
         let mut pane_widths = HashMap::new();
-        pane_widths.insert(initial_pane, Rc::new(Cell::new(1024.0)));
+        for pane_id in &pane_ids {
+            scroll_handles.insert(*pane_id, UniformListScrollHandle::new());
+            grid_scroll_handles.insert(*pane_id, UniformListScrollHandle::new());
+            miller_scroll_handles.insert(*pane_id, ScrollHandle::new());
+            pane_widths.insert(*pane_id, Rc::new(Cell::new(1024.0)));
+        }
+
+        let bounds_sub = cx.observe_window_bounds(window, |_, _, cx| {
+            crate::settings::schedule_session_save(cx);
+        });
+
+        let win_id = window.window_handle().window_id();
+        window.on_window_should_close(cx, move |window, cx| {
+            crate::settings::save_session_on_window_close(win_id, window.window_bounds(), cx);
+            true
+        });
 
         let shell_weak = cx.weak_entity();
         let drag_esc_sub = cx.intercept_keystrokes(move |event, window, cx| {
@@ -452,10 +499,10 @@ impl ExplorerShell {
             drives,
             quick_access,
             favorites_paths: HashSet::new(),
-            home_layout: HomeLayout::default(),
+            home_layout: app_settings.home_layout,
             home_editing: false,
-            custom_home_dir: None,
-            home_mode: HomeMode::QuickAccess,
+            custom_home_dir: app_settings.custom_home_dir,
+            home_mode: app_settings.home_mode,
             home_widget_entries: HashMap::new(),
             home_widget_loading: HashSet::new(),
             home_widget_scroll: HashMap::new(),
@@ -472,10 +519,7 @@ impl ExplorerShell {
             col_scroll_handles: HashMap::new(),
             miller_scroll_handles,
             pane_widths,
-            preview_width: Rc::new(Cell::new(274.0)),
-            show_hidden: false,
-            show_dotfiles: false,
-            show_file_extensions: true,
+            preview_width: Rc::new(Cell::new((app_settings.right_panel_width - 26.0).max(120.0))),
             filter_query: String::new(),
             search_editing: false,
             undo_stack: UndoStack::default(),
@@ -497,6 +541,7 @@ impl ExplorerShell {
             pane_tab_bounds: HashMap::new(),
             pane_item_bounds: HashMap::new(),
             context_menu: None,
+            open_crumb_dropdown: None,
             open_icon_cache: HashMap::new(),
             open_with_cache: HashMap::new(),
             recycle_items: HashMap::new(),
@@ -506,7 +551,10 @@ impl ExplorerShell {
             search_popup: crate::search_popup::SearchPopupState::default(),
             shell_split,
             branch_splits: HashMap::new(),
-            sidebar_width: SIDEBAR_MIN_WIDTH,
+            sidebar_width: app_settings.sidebar_width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
+            right_panel_width: app_settings
+                .right_panel_width
+                .clamp(MIN_RIGHT_PANEL_WIDTH, MAX_RIGHT_PANEL_WIDTH),
             wake_tx,
             watches: HashMap::new(),
             _wake_task: wake_task,
@@ -516,13 +564,37 @@ impl ExplorerShell {
             _subdir_tasks: HashMap::new(),
             last_selection_at: Instant::now() - Duration::from_secs(1),
             _preview_upgrade_task: None,
-            _subscriptions: vec![search_sub, drag_esc_sub],
+            _subscriptions: vec![search_sub, drag_esc_sub, bounds_sub],
         };
 
-        shell.reload_pane_and_watch(initial_pane, cx);
+        shell.sync_branch_states(true, cx);
+        for pane_id in pane_ids {
+            shell.reload_pane_and_watch(pane_id, cx);
+        }
         shell.refresh_quick_access(cx);
         shell.refresh_favorites(cx);
         shell
+    }
+
+    pub(crate) fn collect_app_settings(&self, cx: &App) -> AppSettings {
+        let mut settings = crate::settings::app_settings(cx);
+        self.workspace.copy_panel_settings_to(&mut settings);
+        settings.sidebar_width = self.sidebar_width;
+        settings.right_panel_width = self.right_panel_width;
+        settings.home_mode = self.home_mode;
+        settings.custom_home_dir = self.custom_home_dir.clone();
+        settings.home_layout = self.home_layout.clone();
+        settings.clamp_in_place();
+        settings
+    }
+
+    pub(crate) fn persist_app_settings(&self, debounced: bool, cx: &mut Context<Self>) {
+        let snapshot = self.collect_app_settings(cx);
+        if debounced {
+            crate::settings::update_app_settings_debounced(cx, |s| *s = snapshot);
+        } else {
+            crate::settings::update_app_settings(cx, |s| *s = snapshot);
+        }
     }
 
     fn sync_branch_states(&mut self, reset_all: bool, cx: &mut Context<Self>) {
@@ -586,9 +658,30 @@ impl ExplorerShell {
     pub(crate) fn reload_pane_and_watch(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         self.install_watch(pane_id);
         self.reload_pane(pane_id, cx);
+        crate::settings::schedule_session_save(cx);
+    }
+
+    fn sync_pane_tab_view_settings(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        let Some((path, session_global)) = self.workspace.pane(pane_id).map(|p| {
+            let tab = p.active_tab();
+            (tab.path().to_path_buf(), tab.session_global_view())
+        }) else {
+            return;
+        };
+        let resolved = crate::settings::touch_and_resolve_view_settings(&path, cx);
+        let effective = if crate::settings::is_using_global_view(&path, cx) {
+            session_global.unwrap_or(resolved)
+        } else {
+            resolved
+        };
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().apply_view_settings(effective);
+        }
     }
 
     pub(crate) fn reload_pane(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        self.icon_pool.cancel_pending_thumbnails();
+        self.sync_pane_tab_view_settings(pane_id, cx);
         let Some(pane) = self.workspace.pane(pane_id) else {
             return;
         };
@@ -596,8 +689,8 @@ impl ExplorerShell {
         let dir = tab.path().to_path_buf();
         let sort_field = tab.sort_field();
         let sort_order = tab.sort_order();
-        let show_hidden = self.show_hidden;
-        let show_dotfiles = self.show_dotfiles;
+        let show_hidden = tab.show_hidden();
+        let show_dotfiles = tab.show_dotfiles();
 
         if VirtualLocation::from_path(&dir) == Some(VirtualLocation::Home) {
             let entry = self.listings.entry(pane_id).or_default();
@@ -769,6 +862,7 @@ impl ExplorerShell {
         }
         self.custom_home_dir = Some(dir);
         self.home_mode = HomeMode::UserLocation;
+        self.persist_app_settings(false, cx);
         cx.notify();
     }
 
@@ -782,6 +876,7 @@ impl ExplorerShell {
             return;
         }
         self.home_mode = mode;
+        self.persist_app_settings(false, cx);
         let target = self.effective_home_path();
         let pane = self.workspace.active_pane_id();
         self.navigate_pane(pane, target, window, cx);
@@ -819,8 +914,9 @@ impl ExplorerShell {
             return;
         }
         self.home_widget_loading.insert(key_path.clone());
-        let show_hidden = self.show_hidden;
-        let show_dotfiles = self.show_dotfiles;
+        let global_view = crate::settings::global_view_settings(cx);
+        let show_hidden = global_view.show_hidden;
+        let show_dotfiles = global_view.show_dotfiles;
         let source_bg = source.clone();
         let key_for_update = key_path.clone();
 
@@ -859,6 +955,25 @@ impl ExplorerShell {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.drives = fe_win::list_drives();
+        self.icon_cache.clear();
+        self.icon_lru = ThumbLru::new(DEFAULT_BUDGET_BYTES);
+        self.photo_aspects.clear();
+        self.open_icon_cache.clear();
+        self.open_with_cache.clear();
+        self.subdir_cache.clear();
+        self.subdir_loading.clear();
+        self._subdir_tasks.clear();
+        self.right_panel.target = None;
+        self.refresh_quick_access(cx);
+        self.refresh_favorites(cx);
+        self.refresh_home_widgets(cx);
+        self.reload_all_panes(cx);
+        self.refresh_right_panel_metadata(cx);
+        cx.notify();
     }
 
     pub(crate) fn reload_all_panes(&mut self, cx: &mut Context<Self>) {
@@ -963,8 +1078,8 @@ impl ExplorerShell {
         };
         let sort_field = pane.active_tab().sort_field();
         let sort_order = pane.active_tab().sort_order();
-        let show_hidden = self.show_hidden;
-        let show_dotfiles = self.show_dotfiles;
+        let show_hidden = pane.active_tab().show_hidden();
+        let show_dotfiles = pane.active_tab().show_dotfiles();
 
         self.subdir_loading.insert(dir.clone());
         if !force {
@@ -1051,6 +1166,7 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         self.workspace.set_active_pane(pane_id);
+        let before = self.snapshot_selection(pane_id);
 
         // Ctrl+click toggles selection without collapsing open columns.
         if modifiers.control || modifiers.platform {
@@ -1059,6 +1175,7 @@ impl ExplorerShell {
                 tab.set_active_column(column_index);
                 tab.toggle_select(path);
             }
+            self.record_selection_undo(pane_id, before);
             self.schedule_preview_upgrade(cx);
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -1073,6 +1190,7 @@ impl ExplorerShell {
                 tab.set_active_column(column_index);
                 tab.select_range(&ordered, &path);
             }
+            self.record_selection_undo(pane_id, before);
             self.schedule_preview_upgrade(cx);
             window.focus(&self.focus_handle, cx);
             cx.notify();
@@ -1095,6 +1213,7 @@ impl ExplorerShell {
                 tab.set_column_selection(column_index, Some(path.clone()));
             }
         }
+        self.record_selection_undo(pane_id, before);
 
         let new_len = self
             .workspace
@@ -1212,6 +1331,7 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         self.workspace.open_new_tab_in_background(pane_id, path);
+        crate::settings::schedule_session_save(cx);
         cx.notify();
     }
 
@@ -1234,6 +1354,7 @@ impl ExplorerShell {
             self._load_tasks.remove(&pane_id);
             self.sync_branch_states(true, cx);
             self.schedule_preview_upgrade(cx);
+            crate::settings::schedule_session_save(cx);
             cx.notify();
         } else if tab_closed {
             self.reload_pane_and_watch(pane_id, cx);
@@ -1286,57 +1407,277 @@ impl ExplorerShell {
         }
     }
 
-    pub(crate) fn toggle_sort(&mut self, pane_id: PaneId, field: SortField, cx: &mut Context<Self>) {
-        self.workspace.set_active_pane(pane_id);
-        if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().toggle_sort(field);
-            let order = pane.active_tab().sort_order();
+    pub(crate) fn apply_view_settings_update(
+        &mut self,
+        target_path: &Path,
+        scope: FolderViewUpdateScope,
+        cx: &mut Context<Self>,
+    ) {
+        let target_key = normalize_folder_key(target_path);
+        let new_settings = scope.settings();
+        let pane_ids = self.workspace.pane_ids();
+        let mut panes_to_reload = Vec::new();
+        let mut panes_to_resort = Vec::new();
+        let mut global_listing_changed = false;
+
+        for pane_id in pane_ids {
+            let Some(pane) = self.workspace.pane_mut(pane_id) else {
+                continue;
+            };
+            let active_idx = pane.active_tab_index();
+            for (idx, tab) in pane.tabs_mut().iter_mut().enumerate() {
+                if VirtualLocation::from_path(tab.path()) == Some(VirtualLocation::Home) {
+                    continue;
+                }
+                let matches = match scope {
+                    FolderViewUpdateScope::Global(_) => {
+                        crate::settings::is_using_global_view(tab.path(), cx)
+                            && tab.session_global_view().is_none()
+                    }
+                    FolderViewUpdateScope::PerFolder(_) => {
+                        normalize_folder_key(tab.path()) == target_key
+                    }
+                };
+                if !matches {
+                    continue;
+                }
+                let prev = tab.view_settings();
+                tab.apply_view_settings(new_settings);
+                if idx == active_idx {
+                    if prev.show_hidden != new_settings.show_hidden
+                        || prev.show_dotfiles != new_settings.show_dotfiles
+                    {
+                        panes_to_reload.push(pane_id);
+                        if matches!(scope, FolderViewUpdateScope::Global(_)) {
+                            global_listing_changed = true;
+                        }
+                    } else if prev.sort_field != new_settings.sort_field
+                        || prev.sort_order != new_settings.sort_order
+                    {
+                        panes_to_resort.push((pane_id, new_settings.sort_field, new_settings.sort_order));
+                    }
+                }
+            }
+        }
+
+        for pane_id in panes_to_reload {
+            self.reload_pane(pane_id, cx);
+            self.refresh_open_subdirs(pane_id, cx);
+        }
+        for (pane_id, field, order) in panes_to_resort {
             if let Some(listing) = self.listings.get_mut(&pane_id) {
                 sort_entries(&mut listing.entries, field, order);
             }
             for entries in self.subdir_cache.values_mut() {
                 sort_entries(entries, field, order);
             }
+        }
+        if global_listing_changed {
+            self.refresh_home_widgets(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn update_active_folder_view_live(
+        &mut self,
+        persist: bool,
+        f: impl FnOnce(&mut FolderViewSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let Some(path) = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().path().to_path_buf())
+        else {
+            return;
+        };
+        if VirtualLocation::from_path(&path) == Some(VirtualLocation::Home) {
+            return;
+        }
+        let scope = crate::settings::update_folder_view_with_persist(&path, persist, cx, f);
+        // If Customize View… updated Global icon sizes/spacings while the active tab has a
+        // temporary session_global_view override, mirror the new icon sizes/spacings onto it
+        // so live slider drags reflect immediately without wiping the tab's temporary view mode/sort.
+        if let FolderViewUpdateScope::Global(global) = scope {
+            for pid in self.workspace.pane_ids() {
+                if let Some(pane) = self.workspace.pane_mut(pid) {
+                    for tab in pane.tabs_mut() {
+                        if let Some(mut sess) = tab.session_global_view() {
+                            sess.large_icons_size = global.large_icons_size;
+                            sess.large_icons_spacing = global.large_icons_spacing;
+                            sess.icons_size = global.icons_size;
+                            sess.icons_spacing = global.icons_spacing;
+                            tab.set_session_global_view(Some(sess));
+                            if crate::settings::is_using_global_view(tab.path(), cx) {
+                                tab.apply_view_settings(sess);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.apply_view_settings_update(&path, scope, cx);
+        crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
+    }
+
+    fn mutate_pane_folder_view(
+        &mut self,
+        pane_id: PaneId,
+        f: impl FnOnce(&mut FolderViewSettings),
+        cx: &mut Context<Self>,
+    ) -> Option<FolderViewUpdateScope> {
+        let path = self.workspace.pane(pane_id)?.active_tab().path().to_path_buf();
+        if VirtualLocation::from_path(&path) == Some(VirtualLocation::Home) {
+            return None;
+        }
+
+        // When Global View Settings is active on this folder, changes apply only to this
+        // tab's temporary session view (persisting as you navigate global-mode folders in
+        // this tab until the tab/pane/window closes, without altering saved global defaults).
+        if crate::settings::is_using_global_view(&path, cx) {
+            let pane = self.workspace.pane_mut(pane_id)?;
+            let tab = pane.active_tab_mut();
+            let prev = tab.view_settings();
+            let mut next = tab.session_global_view().unwrap_or(prev);
+            f(&mut next);
+            next.clamp_in_place();
+            tab.set_session_global_view(Some(next));
+            tab.apply_view_settings(next);
+
+            if prev.show_hidden != next.show_hidden || prev.show_dotfiles != next.show_dotfiles {
+                self.reload_pane(pane_id, cx);
+                self.refresh_open_subdirs(pane_id, cx);
+            } else if prev.sort_field != next.sort_field || prev.sort_order != next.sort_order {
+                if let Some(listing) = self.listings.get_mut(&pane_id) {
+                    sort_entries(&mut listing.entries, next.sort_field, next.sort_order);
+                }
+                for entries in self.subdir_cache.values_mut() {
+                    sort_entries(entries, next.sort_field, next.sort_order);
+                }
+            }
+            cx.notify();
+            return Some(FolderViewUpdateScope::Global(next));
+        }
+
+        let scope = crate::settings::update_folder_view(&path, cx, f);
+        self.apply_view_settings_update(&path, scope, cx);
+        crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
+        Some(scope)
+    }
+
+    pub(crate) fn toggle_use_global_view_settings(&mut self, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        let (path, current_settings, session_global) = {
+            let tab = self.workspace.active_pane().active_tab();
+            (
+                tab.path().to_path_buf(),
+                tab.view_settings(),
+                tab.session_global_view(),
+            )
+        };
+        if VirtualLocation::from_path(&path) == Some(VirtualLocation::Home) {
+            return;
+        }
+        let currently_global = crate::settings::is_using_global_view(&path, cx);
+        let next_use_global = !currently_global;
+        let resolved = crate::settings::set_use_global_view_with_seed(
+            &path,
+            next_use_global,
+            current_settings,
+            cx,
+        );
+        let effective_for_active = if next_use_global {
+            session_global.unwrap_or(resolved)
+        } else {
+            resolved
+        };
+        let scope = FolderViewUpdateScope::PerFolder(resolved);
+        self.apply_view_settings_update(&path, scope, cx);
+        if next_use_global {
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                let prev = tab.view_settings();
+                tab.apply_view_settings(effective_for_active);
+                if prev.show_hidden != effective_for_active.show_hidden
+                    || prev.show_dotfiles != effective_for_active.show_dotfiles
+                {
+                    self.reload_pane(pane_id, cx);
+                    self.refresh_open_subdirs(pane_id, cx);
+                } else if prev.sort_field != effective_for_active.sort_field
+                    || prev.sort_order != effective_for_active.sort_order
+                {
+                    if let Some(listing) = self.listings.get_mut(&pane_id) {
+                        sort_entries(
+                            &mut listing.entries,
+                            effective_for_active.sort_field,
+                            effective_for_active.sort_order,
+                        );
+                    }
+                }
+            }
             cx.notify();
         }
+        crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
+    }
+
+    pub(crate) fn set_current_view_as_global_default(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let (path, settings) = {
+            let tab = self.workspace.active_pane().active_tab();
+            (tab.path().to_path_buf(), tab.view_settings())
+        };
+        if VirtualLocation::from_path(&path) == Some(VirtualLocation::Home) {
+            return;
+        }
+        let saved = crate::settings::set_global_view_settings(settings, cx);
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            pane.active_tab_mut().set_session_global_view(None);
+        }
+        let scope = FolderViewUpdateScope::Global(saved);
+        self.apply_view_settings_update(&path, scope, cx);
+        crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
+        window.push_notification("Saved current view as Global Default.", cx);
+    }
+
+    pub(crate) fn toggle_sort(&mut self, pane_id: PaneId, field: SortField, cx: &mut Context<Self>) {
+        self.workspace.set_active_pane(pane_id);
+        self.mutate_pane_folder_view(
+            pane_id,
+            |s| {
+                if s.sort_field == field {
+                    s.sort_order = s.sort_order.toggled();
+                } else {
+                    s.sort_field = field;
+                    s.sort_order = SortOrder::Asc;
+                }
+            },
+            cx,
+        );
     }
 
     pub(crate) fn set_sort_field(&mut self, field: SortField, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
-        if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().set_sort_field(field);
-            let order = pane.active_tab().sort_order();
-            if let Some(listing) = self.listings.get_mut(&pane_id) {
-                sort_entries(&mut listing.entries, field, order);
-            }
-            for entries in self.subdir_cache.values_mut() {
-                sort_entries(entries, field, order);
-            }
-            cx.notify();
-        }
+        self.mutate_pane_folder_view(pane_id, |s| s.sort_field = field, cx);
     }
 
     pub(crate) fn set_sort_order(&mut self, order: SortOrder, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
-        if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().set_sort_order(order);
-            let field = pane.active_tab().sort_field();
-            if let Some(listing) = self.listings.get_mut(&pane_id) {
-                sort_entries(&mut listing.entries, field, order);
-            }
-            for entries in self.subdir_cache.values_mut() {
-                sort_entries(entries, field, order);
-            }
-            cx.notify();
-        }
+        self.mutate_pane_folder_view(pane_id, |s| s.sort_order = order, cx);
     }
 
     pub(crate) fn set_group_by(&mut self, group_by: GroupBy, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
-        if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().set_group_by(group_by);
-            cx.notify();
-        }
+        self.mutate_pane_folder_view(pane_id, |s| s.group_by = group_by, cx);
+    }
+
+    pub(crate) fn set_group_order(&mut self, order: SortOrder, cx: &mut Context<Self>) {
+        let pane_id = self.workspace.active_pane_id();
+        self.mutate_pane_folder_view(pane_id, |s| s.group_order = order, cx);
     }
 
     pub(crate) fn set_view_mode(
@@ -1346,12 +1687,12 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         let pane_id = self.workspace.active_pane_id();
-        if let Some(pane) = self.workspace.pane_mut(pane_id) {
-            pane.active_tab_mut().set_view_mode(mode);
-            if mode == ViewMode::Columns {
-                self.scroll_miller_to_right(pane_id, window);
-            }
-            cx.notify();
+        if self
+            .mutate_pane_folder_view(pane_id, |s| s.view_mode = mode, cx)
+            .is_some()
+            && mode == ViewMode::Columns
+        {
+            self.scroll_miller_to_right(pane_id, window);
         }
     }
 
@@ -1386,14 +1727,14 @@ impl ExplorerShell {
         let tab = pane.active_tab();
         let view_mode = tab.view_mode();
         let group_by = tab.group_by();
-        let sort_order = tab.sort_order();
+        let group_order = tab.group_order();
         let collapsed = tab.collapsed_groups();
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
 
-        let rows = build_display_rows(&filtered, group_by, sort_order, now_ms, collapsed);
+        let rows = build_display_rows(&filtered, group_by, group_order, now_ms, collapsed);
 
         match view_mode {
             ViewMode::TreeDetails => {
@@ -1443,18 +1784,23 @@ impl ExplorerShell {
     }
 
     pub(crate) fn grid_columns_for_pane(&self, pane_id: PaneId, mode: ViewMode) -> usize {
-        let tile_w: f32 = match mode {
-            ViewMode::LargeIcons => 136.0,
-            ViewMode::Icons => 96.0,
-            _ => return 1,
-        };
+        if !matches!(mode, ViewMode::LargeIcons | ViewMode::Icons) {
+            return 1;
+        }
+        let metrics = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().view_settings().icon_grid_metrics(mode))
+            .unwrap_or_else(|| FolderViewSettings::default().icon_grid_metrics(mode));
+        let tile_w = metrics.tile_w;
+        let min_gap = metrics.min_gap;
         let pane_w = self
             .pane_widths
             .get(&pane_id)
             .map(|c| c.get())
             .unwrap_or(1024.0);
         let inner_w = (pane_w - 24.0).max(tile_w);
-        (((inner_w + 8.0) / (tile_w + 8.0)).floor() as usize).max(1)
+        (((inner_w + min_gap) / (tile_w + min_gap)).floor() as usize).max(1)
     }
 
     pub(crate) fn best_cached_thumb(&self, path: &Path) -> Option<Arc<RenderImage>> {
@@ -1513,6 +1859,79 @@ impl ExplorerShell {
         self._preview_upgrade_task = Some(task);
     }
 
+    pub(crate) fn snapshot_selection(
+        &self,
+        pane_id: PaneId,
+    ) -> Option<(PathBuf, Vec<PathBuf>, Option<PathBuf>)> {
+        let tab = self.workspace.pane(pane_id)?.active_tab();
+        let mut paths: Vec<PathBuf> = tab.selected_paths().iter().cloned().collect();
+        paths.sort();
+        Some((
+            tab.path().to_path_buf(),
+            paths,
+            tab.selected_path().map(Path::to_path_buf),
+        ))
+    }
+
+    pub(crate) fn record_selection_undo(
+        &mut self,
+        pane_id: PaneId,
+        before: Option<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
+    ) {
+        let Some((before_dir, before_paths, before_primary)) = before else {
+            return;
+        };
+        let Some((after_dir, after_paths, after_primary)) = self.snapshot_selection(pane_id) else {
+            return;
+        };
+        if before_dir != after_dir || (before_paths == after_paths && before_primary == after_primary) {
+            return;
+        }
+        self.undo_stack.push(fe_core::UndoOp::Selection {
+            pane_id: pane_id.0,
+            dir: after_dir,
+            before: before_paths,
+            before_primary,
+            after: after_paths,
+            after_primary,
+        });
+    }
+
+    pub(crate) fn restore_selection_from_undo(
+        &mut self,
+        preferred_pane: PaneId,
+        dir: &Path,
+        paths: &[PathBuf],
+        primary: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let target_pane = if self
+            .workspace
+            .pane(preferred_pane)
+            .is_some_and(|p| p.active_tab().path() == dir)
+        {
+            Some(preferred_pane)
+        } else {
+            self.workspace.pane_ids().into_iter().find(|&pid| {
+                self.workspace
+                    .pane(pid)
+                    .is_some_and(|p| p.active_tab().path() == dir)
+            })
+        };
+        let Some(pane_id) = target_pane else {
+            return;
+        };
+        self.workspace.set_active_pane(pane_id);
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            let set: HashSet<PathBuf> = paths.iter().cloned().collect();
+            let resolved_primary = primary.or_else(|| paths.first().cloned());
+            pane.active_tab_mut()
+                .set_selected_paths(set, resolved_primary);
+        }
+        self.schedule_preview_upgrade(cx);
+        cx.notify();
+    }
+
     pub(crate) fn select_entry_with_modifiers(
         &mut self,
         pane_id: PaneId,
@@ -1522,6 +1941,7 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         self.workspace.set_active_pane(pane_id);
+        let before = self.snapshot_selection(pane_id);
         let ordered = if modifiers.shift {
             self.visible_entry_paths(pane_id)
         } else {
@@ -1537,6 +1957,7 @@ impl ExplorerShell {
                 tab.set_selected_path(Some(path));
             }
         }
+        self.record_selection_undo(pane_id, before);
         self.schedule_preview_upgrade(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1578,7 +1999,7 @@ impl ExplorerShell {
         let rows = build_display_rows(
             &filtered,
             tab.group_by(),
-            tab.sort_order(),
+            tab.group_order(),
             now_ms,
             tab.collapsed_groups(),
         );
@@ -1618,7 +2039,7 @@ impl ExplorerShell {
         build_display_rows(
             &entries,
             tab.group_by(),
-            tab.sort_order(),
+            tab.group_order(),
             now_ms,
             tab.collapsed_groups(),
         )
@@ -1702,14 +2123,13 @@ impl ExplorerShell {
         pane_id: PaneId,
         mode: ViewMode,
     ) -> Vec<(usize, Vec<PathBuf>)> {
-        const GRID_UNIT: f32 = 4.0;
-        let icon_px: f32 = if mode == ViewMode::LargeIcons {
-            96.0
-        } else {
-            48.0
-        };
+        let metrics = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| p.active_tab().view_settings().icon_grid_metrics(mode))
+            .unwrap_or_else(|| FolderViewSettings::default().icon_grid_metrics(mode));
         let header_units: usize = 9;
-        let tile_row_units: usize = (((icon_px + 54.0) / GRID_UNIT).ceil() as usize).max(16);
+        let tile_row_units: usize = metrics.tile_row_units;
         let cols = self.grid_columns_for_pane(pane_id, mode);
         let display_rows = self.display_rows_for_pane(pane_id);
 
@@ -1741,6 +2161,23 @@ impl ExplorerShell {
     }
 
     pub(crate) fn navigate_selection(
+        &mut self,
+        dir: NavDir,
+        nav_mode: SelectionNavMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.workspace.active_pane_id();
+        let before = if nav_mode != SelectionNavMode::FocusOnly {
+            self.snapshot_selection(pane_id)
+        } else {
+            None
+        };
+        self.navigate_selection_inner(dir, nav_mode, window, cx);
+        self.record_selection_undo(pane_id, before);
+    }
+
+    fn navigate_selection_inner(
         &mut self,
         dir: NavDir,
         nav_mode: SelectionNavMode,
@@ -2153,11 +2590,13 @@ impl ExplorerShell {
 
     pub(crate) fn toggle_focused_selection(&mut self, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
+        let before = self.snapshot_selection(pane_id);
         let changed = self
             .workspace
             .pane_mut(pane_id)
             .is_some_and(|p| p.active_tab_mut().toggle_focused_selection());
         if changed {
+            self.record_selection_undo(pane_id, before);
             self.schedule_preview_upgrade(cx);
             cx.notify();
         }
@@ -2481,21 +2920,18 @@ impl ExplorerShell {
             self.workspace.set_sidebar_expanded(true);
             self.sidebar_width = raw_width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
         }
+        self.persist_app_settings(true, cx);
         cx.notify();
     }
 
     pub(crate) fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {
-        if self.show_hidden != show_hidden {
-            self.show_hidden = show_hidden;
-            self.reload_all_panes(cx);
-        }
+        let pane_id = self.workspace.active_pane_id();
+        self.mutate_pane_folder_view(pane_id, |s| s.show_hidden = show_hidden, cx);
     }
 
     pub(crate) fn set_show_dotfiles(&mut self, show_dotfiles: bool, cx: &mut Context<Self>) {
-        if self.show_dotfiles != show_dotfiles {
-            self.show_dotfiles = show_dotfiles;
-            self.reload_all_panes(cx);
-        }
+        let pane_id = self.workspace.active_pane_id();
+        self.mutate_pane_folder_view(pane_id, |s| s.show_dotfiles = show_dotfiles, cx);
     }
 
     pub(crate) fn set_show_file_extensions(
@@ -2503,10 +2939,8 @@ impl ExplorerShell {
         show_file_extensions: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.show_file_extensions != show_file_extensions {
-            self.show_file_extensions = show_file_extensions;
-            cx.notify();
-        }
+        let pane_id = self.workspace.active_pane_id();
+        self.mutate_pane_folder_view(pane_id, |s| s.show_extensions = show_file_extensions, cx);
     }
 
     pub(crate) fn selected_entry(&self) -> Option<&FileEntry> {
@@ -2652,7 +3086,8 @@ impl ExplorerShell {
                                 .label("Files: Toggle Hidden Files (Ctrl+H)")
                                 .on_click(move |_, _, cx| {
                                     shell_hidden.update(cx, |this, cx| {
-                                        this.set_show_hidden(!this.show_hidden, cx);
+                                        let current = this.workspace.active_pane().active_tab().show_hidden();
+                                        this.set_show_hidden(!current, cx);
                                     });
                                 }),
                         )),
@@ -2747,8 +3182,8 @@ impl ExplorerShell {
                 resizable_panel()
                     .visible(right_visible)
                     .fixed()
-                    .size(px(300.0))
-                    .size_range(px(240.0)..px(520.0))
+                    .size(px(self.right_panel_width))
+                    .size_range(px(MIN_RIGHT_PANEL_WIDTH)..px(MAX_RIGHT_PANEL_WIDTH))
                     .child(right_child),
             );
 
@@ -2876,34 +3311,42 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.workspace.toggle_sidebar();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerHome, _, cx| {
                 this.workspace.toggle_explorer_home();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerFavorites, _, cx| {
                 this.workspace.toggle_explorer_favorites();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerRecent, _, cx| {
                 this.workspace.toggle_explorer_recent();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerFrequent, _, cx| {
                 this.workspace.toggle_explorer_frequent();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerRecycleBin, _, cx| {
                 this.workspace.toggle_explorer_recycle_bin();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerQuickAccess, _, cx| {
                 this.workspace.toggle_explorer_quick_access();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleExplorerThisPc, _, cx| {
                 this.workspace.toggle_explorer_this_pc();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SortByName, _, cx| {
@@ -2945,21 +3388,31 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &GroupBySize, _, cx| {
                 this.set_group_by(GroupBy::Size, cx);
             }))
+            .on_action(cx.listener(|this, _: &GroupAscending, _, cx| {
+                this.set_group_order(SortOrder::Asc, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GroupDescending, _, cx| {
+                this.set_group_order(SortOrder::Desc, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
                 this.workspace.toggle_right_panel();
                 this.schedule_preview_upgrade(cx);
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleStatusBar, _, cx| {
                 this.workspace.toggle_status_bar();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleTabBar, _, cx| {
                 this.workspace.toggle_tab_bar();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &TogglePathBar, _, cx| {
                 this.workspace.toggle_path_bar();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ViewAsPictures, window, cx| {
@@ -2980,11 +3433,18 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &ViewAsColumns, window, cx| {
                 this.set_view_mode(ViewMode::Columns, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &CustomizeView, window, cx| {
-                window.push_notification("Customize View... is not implemented yet.", cx);
+            .on_action(cx.listener(|this, _: &ToggleUseGlobalViewSettings, _, cx| {
+                this.toggle_use_global_view_settings(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetAsGlobalViewDefault, window, cx| {
+                this.set_current_view_as_global_default(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CustomizeView, window, cx| {
+                this.open_customize_view_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBottomPanel, _, cx| {
                 this.workspace.toggle_status_bar();
+                this.persist_app_settings(false, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSplitHorizontal, _, cx| {
@@ -3075,11 +3535,7 @@ impl Render for ExplorerShell {
                 this.go_up(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                this.drives = fe_win::list_drives();
-                this.refresh_quick_access(cx);
-                this.refresh_favorites(cx);
-                this.refresh_home_widgets(cx);
-                this.reload_all_panes(cx);
+                this.refresh_all(cx);
             }))
             .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
                 let pane_id = this.workspace.active_pane_id();
@@ -3092,13 +3548,16 @@ impl Render for ExplorerShell {
                 this.open_command_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleHiddenFiles, _, cx| {
-                this.set_show_hidden(!this.show_hidden, cx);
+                let current = this.workspace.active_pane().active_tab().show_hidden();
+                this.set_show_hidden(!current, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDotfiles, _, cx| {
-                this.set_show_dotfiles(!this.show_dotfiles, cx);
+                let current = this.workspace.active_pane().active_tab().show_dotfiles();
+                this.set_show_dotfiles(!current, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleFileExtensions, _, cx| {
-                this.set_show_file_extensions(!this.show_file_extensions, cx);
+                let current = this.workspace.active_pane().active_tab().show_extensions();
+                this.set_show_file_extensions(!current, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
                 if this.search_editing {
@@ -3334,9 +3793,11 @@ impl Render for ExplorerShell {
                 } else {
                     this.visible_entry_paths(pane_id)
                 };
+                let before = this.snapshot_selection(pane_id);
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
                     pane.active_tab_mut().select_all(&paths);
                 }
+                this.record_selection_undo(pane_id, before);
                 this.schedule_preview_upgrade(cx);
                 cx.notify();
             }))
@@ -3356,9 +3817,11 @@ impl Render for ExplorerShell {
                     return;
                 }
                 let pane_id = this.workspace.active_pane_id();
+                let before = this.snapshot_selection(pane_id);
                 if let Some(pane) = this.workspace.pane_mut(pane_id) {
                     pane.active_tab_mut().clear_selection();
                 }
+                this.record_selection_undo(pane_id, before);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| {

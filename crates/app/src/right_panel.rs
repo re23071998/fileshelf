@@ -4,6 +4,7 @@
 //! Windows 11 File Explorer's Details pane ordering, labels, and alignment.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use fe_core::{FileEntry, VirtualLocation, format_bytes};
@@ -177,12 +178,20 @@ impl ExplorerShell {
         let panel_measure_canvas = canvas(
             move |bounds, window, cx| {
                 // Subtract outer p(12) * 2 + card border(1) * 2 = 26px
-                let measured: f32 = (f32::from(bounds.size.width) - 26.0).max(120.0);
+                let outer_w: f32 = f32::from(bounds.size.width);
+                let measured: f32 = (outer_w - 26.0).max(120.0);
                 if (measured - width_cell.get()).abs() > 1.0 {
                     width_cell.set(measured);
                     let shell = panel_shell.clone();
                     window.defer(cx, move |_, cx| {
-                        let _ = shell.update(cx, |_, cx| cx.notify());
+                        let _ = shell.update(cx, |s, cx| {
+                            s.right_panel_width = outer_w.clamp(
+                                fe_core::MIN_RIGHT_PANEL_WIDTH,
+                                fe_core::MAX_RIGHT_PANEL_WIDTH,
+                            );
+                            s.persist_app_settings(true, cx);
+                            cx.notify();
+                        });
                     });
                 }
             },
@@ -286,22 +295,25 @@ impl ExplorerShell {
                                 let thumb_req = if is_media { 384 } else { 256 };
                                 let (preview_key, preview_kind) =
                                     image_cache_key(entry, thumb_req, is_media || entry.is_dir());
-                                let preview_img = match self.icon_cache.get(&preview_key) {
-                                    Some(cached) => cached.clone(),
-                                    None => {
-                                        if is_media {
-                                            self.best_cached_thumb(entry.path())
-                                        } else {
-                                            self.icon_pool.request(
-                                                preview_key,
-                                                entry_path.clone(),
-                                                thumb_req,
-                                                preview_kind,
-                                            );
-                                            None
+                                let (preview_img, preview_loading) =
+                                    match self.icon_cache.get(&preview_key) {
+                                        Some(cached) => (cached.clone(), false),
+                                        None => {
+                                            if is_media {
+                                                let best = self.best_cached_thumb(entry.path());
+                                                let loading = best.is_none();
+                                                (best, loading)
+                                            } else {
+                                                self.icon_pool.request(
+                                                    preview_key.clone(),
+                                                    entry_path.clone(),
+                                                    thumb_req,
+                                                    preview_kind,
+                                                );
+                                                (None, true)
+                                            }
                                         }
-                                    }
-                                };
+                                    };
 
                                 // Keep our adaptive thumbnail sizing logic (9:16–21:9 clamp) + progressive fallback.
                                 let preview_box = if is_media && preview_kind == ImageKind::Thumbnail
@@ -345,6 +357,33 @@ impl ExplorerShell {
                                                         .size_full()
                                                         .object_fit(ObjectFit::Contain)
                                                         .rounded(px(5.0))
+                                                        .into_any_element()
+                                                } else if preview_loading {
+                                                    svg()
+                                                        .path("icons/fe-spinner.svg")
+                                                        .size(px(28.0))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .with_animation(
+                                                            ElementId::Name(
+                                                                format!(
+                                                                    "spin-preview-{}",
+                                                                    entry_path.to_string_lossy()
+                                                                )
+                                                                .into(),
+                                                            ),
+                                                            Animation::new(Duration::from_millis(
+                                                                1000,
+                                                            ))
+                                                            .repeat(),
+                                                            |el, delta| {
+                                                                let step = (delta * 12.0).floor() / 12.0;
+                                                                el.with_transformation(
+                                                                    Transformation::rotate(
+                                                                        radians(step * std::f32::consts::TAU),
+                                                                    ),
+                                                                )
+                                                            },
+                                                        )
                                                         .into_any_element()
                                                 } else {
                                                     Icon::new(IconName::File)

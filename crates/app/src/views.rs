@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fe_core::{
     DisplayRow, EntryKind, FileEntry, NameFilter, PaneId, SortField, SortOrder, SplitDirection,
@@ -133,7 +133,7 @@ impl ExplorerShell {
         let can_back = active_tab.can_go_back();
         let can_forward = active_tab.can_go_forward();
         let can_up = active_tab.can_go_up();
-        let menu_view_state = self.menu_view_state();
+        let menu_view_state = self.menu_view_state(cx);
         let sidebar_open = menu_view_state.sidebar_open;
         let tab_bar_open = menu_view_state.tab_bar_open;
         let right_panel_open = menu_view_state.right_panel_open;
@@ -212,7 +212,7 @@ impl ExplorerShell {
                         .bg(cx.theme().muted)
                         .text_size(px(10.0))
                         .text_color(cx.theme().muted_foreground)
-                        .child("Ctrl+P"),
+                        .child("Ctrl+F"),
                 )
                 .into_any_element()
         };
@@ -363,8 +363,7 @@ impl ExplorerShell {
                                     false,
                                     "Refresh (F5)",
                                     |this, _, _, cx| {
-                                        this.drives = fe_win::list_drives();
-                                        this.reload_all_panes(cx);
+                                        this.refresh_all(cx);
                                     },
                                     cx,
                                 )),
@@ -393,6 +392,7 @@ impl ExplorerShell {
                                 } else {
                                     this.workspace.toggle_sidebar();
                                 }
+                                this.persist_app_settings(false, cx);
                                 cx.notify();
                             },
                             cx,
@@ -405,6 +405,7 @@ impl ExplorerShell {
                             "Toggle Tab Bar",
                             |this, _, _, cx| {
                                 this.workspace.toggle_tab_bar();
+                                this.persist_app_settings(false, cx);
                                 cx.notify();
                             },
                             cx,
@@ -422,6 +423,7 @@ impl ExplorerShell {
                             |this, _, _, cx| {
                                 this.workspace.toggle_right_panel();
                                 this.schedule_preview_upgrade(cx);
+                                this.persist_app_settings(false, cx);
                                 cx.notify();
                             },
                             cx,
@@ -1372,6 +1374,7 @@ impl ExplorerShell {
                             qa_expanded,
                             |this, _, _, cx| {
                                 this.workspace.toggle_explorer_quick_access_expanded();
+                                this.persist_app_settings(false, cx);
                                 cx.notify();
                             },
                             cx,
@@ -1583,6 +1586,7 @@ impl ExplorerShell {
                             pc_expanded,
                             |this, _, _, cx| {
                                 this.workspace.toggle_explorer_this_pc_expanded();
+                                this.persist_app_settings(false, cx);
                                 cx.notify();
                             },
                             cx,
@@ -1758,7 +1762,9 @@ impl ExplorerShell {
         let sort_field = active_tab.sort_field();
         let sort_order = active_tab.sort_order();
         let group_by = active_tab.group_by();
+        let group_order = active_tab.group_order();
         let view_mode = active_tab.view_mode();
+        let tab_view_settings = active_tab.view_settings();
         let collapsed_groups = active_tab.collapsed_groups().clone();
         let expanded_dirs = active_tab.expanded_dirs().clone();
         let column_chain = active_tab.column_chain().to_vec();
@@ -1777,7 +1783,7 @@ impl ExplorerShell {
             .as_ref()
             .is_some_and(|b| b.pane_id == pane_id);
         let path_bar_visible = (self.workspace.path_bar_visible() && !is_virtual) || editing_address;
-        let show_extensions = self.show_file_extensions;
+        let show_extensions = active_tab.show_extensions();
         let can_close_tab = tab_count > 1 || is_split;
 
         let listing = self.listings.get(&pane_id);
@@ -1800,7 +1806,7 @@ impl ExplorerShell {
         let display_rows = build_display_rows(
             &filtered_entries,
             group_by,
-            sort_order,
+            group_order,
             now_ms,
             &collapsed_groups,
         );
@@ -2243,117 +2249,198 @@ impl ExplorerShell {
                             this.open_address_bar(pane_id, window, cx);
                         }),
                     )
-                    .children(breadcrumbs.into_iter().enumerate().flat_map(|(ix, seg)| {
-                        let seg_path = seg.path().to_path_buf();
-                        let seg_path_ctx = seg_path.clone();
-                        let label = seg.label().to_string();
-                        let mut parts: Vec<AnyElement> = Vec::new();
-                        if ix > 0 {
-                            parts.push(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(12.0))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .into_any_element(),
-                            );
-                        }
-                        parts.push(
-                            div()
-                                .id(ElementId::Name(
-                                    format!("crumb-{pane_key}-{}", seg_path.to_string_lossy())
-                                        .into(),
-                                ))
-                                .px(px(4.0))
-                                .rounded(px(3.0))
-                                .text_size(px(BREADCRUMBS_FONT_SIZE))
-                                .text_color(cx.theme().muted_foreground)
-                                .hover(|style| {
-                                    style
-                                        .bg(cx.theme().list_hover)
-                                        .text_color(cx.theme().foreground)
-                                })
-                                .drag_over::<DraggedItems>({
-                                    let dest = seg_path.clone();
-                                    move |style, dragged, window, cx| {
-                                        if can_drop_into_dir(dragged, &dest, window.modifiers()) {
-                                            drop_target_style(style, cx)
-                                        } else {
+                    .children({
+                        let open_crumb = self.open_crumb_dropdown.clone();
+                        let next_paths: Vec<Option<std::path::PathBuf>> = (0..breadcrumbs.len())
+                            .map(|i| breadcrumbs.get(i + 1).map(|s| s.path().to_path_buf()))
+                            .collect();
+                        breadcrumbs
+                            .into_iter()
+                            .enumerate()
+                            .flat_map(|(ix, seg)| {
+                                let seg_path = seg.path().to_path_buf();
+                                let seg_path_ctx = seg_path.clone();
+                                let seg_path_chevron = seg_path.clone();
+                                let active_child = next_paths[ix].clone();
+                                let is_dropdown_open = open_crumb
+                                    .as_ref()
+                                    .is_some_and(|(pid, p)| *pid == pane_id && p == &seg_path);
+                                let label = seg.label().to_string();
+                                let mut parts: Vec<AnyElement> = Vec::new();
+                                parts.push(
+                                    div()
+                                        .id(ElementId::Name(
+                                            format!(
+                                                "crumb-{pane_key}-{}",
+                                                seg_path.to_string_lossy()
+                                            )
+                                            .into(),
+                                        ))
+                                        .px(px(4.0))
+                                        .rounded(px(3.0))
+                                        .text_size(px(BREADCRUMBS_FONT_SIZE))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .hover(|style| {
                                             style
-                                        }
-                                    }
-                                })
-                                .drag_over::<ExternalPaths>({
-                                    let dest = seg_path.clone();
-                                    move |style, external, window, cx| {
-                                        if can_drop_paths_into_dir(
-                                            external.paths(),
-                                            &dest,
-                                            window.modifiers(),
-                                        ) {
-                                            drop_target_style(style, cx)
+                                                .bg(cx.theme().list_hover)
+                                                .text_color(cx.theme().foreground)
+                                        })
+                                        .drag_over::<DraggedItems>({
+                                            let dest = seg_path.clone();
+                                            move |style, dragged, window, cx| {
+                                                if can_drop_into_dir(
+                                                    dragged,
+                                                    &dest,
+                                                    window.modifiers(),
+                                                ) {
+                                                    drop_target_style(style, cx)
+                                                } else {
+                                                    style
+                                                }
+                                            }
+                                        })
+                                        .drag_over::<ExternalPaths>({
+                                            let dest = seg_path.clone();
+                                            move |style, external, window, cx| {
+                                                if can_drop_paths_into_dir(
+                                                    external.paths(),
+                                                    &dest,
+                                                    window.modifiers(),
+                                                ) {
+                                                    drop_target_style(style, cx)
+                                                } else {
+                                                    style
+                                                }
+                                            }
+                                        })
+                                        .on_drop::<DraggedItems>({
+                                            let dest = seg_path.clone();
+                                            cx.listener(
+                                                move |this, dragged: &DraggedItems, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.handle_item_drop(
+                                                        dragged.paths.clone(),
+                                                        dest.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .on_drop::<ExternalPaths>({
+                                            let dest = seg_path.clone();
+                                            cx.listener(
+                                                move |this,
+                                                      external: &ExternalPaths,
+                                                      window,
+                                                      cx| {
+                                                    cx.stop_propagation();
+                                                    this.handle_item_drop(
+                                                        external.paths().to_vec(),
+                                                        dest.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_mouse_down(MouseButton::Middle, {
+                                            let mid_path = seg_path.clone();
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_new_tab_in_background(
+                                                    pane_id,
+                                                    mid_path.clone(),
+                                                    cx,
+                                                );
+                                            })
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_breadcrumb_context_menu(
+                                                        pane_id,
+                                                        seg_path_ctx.clone(),
+                                                        ev.position,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.navigate_pane(
+                                                pane_id,
+                                                seg_path.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(label)
+                                        .into_any_element(),
+                                );
+                                parts.push(
+                                    div()
+                                        .id(ElementId::Name(
+                                            format!(
+                                                "crumb-arrow-{pane_key}-{}",
+                                                seg_path_chevron.to_string_lossy()
+                                            )
+                                            .into(),
+                                        ))
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3.0))
+                                        .text_color(if is_dropdown_open {
+                                            cx.theme().foreground
                                         } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .when(is_dropdown_open, |el| el.bg(cx.theme().list_hover))
+                                        .hover(|style| {
                                             style
-                                        }
-                                    }
-                                })
-                                .on_drop::<DraggedItems>({
-                                    let dest = seg_path.clone();
-                                    cx.listener(move |this, dragged: &DraggedItems, window, cx| {
-                                        cx.stop_propagation();
-                                        this.handle_item_drop(
-                                            dragged.paths.clone(),
-                                            dest.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                })
-                                .on_drop::<ExternalPaths>({
-                                    let dest = seg_path.clone();
-                                    cx.listener(move |this, external: &ExternalPaths, window, cx| {
-                                        cx.stop_propagation();
-                                        this.handle_item_drop(
-                                            external.paths().to_vec(),
-                                            dest.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_mouse_down(MouseButton::Middle, {
-                                    let mid_path = seg_path.clone();
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_new_tab_in_background(
-                                            pane_id,
-                                            mid_path.clone(),
-                                            cx,
-                                        );
-                                    })
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.open_breadcrumb_context_menu(
-                                            pane_id,
-                                            seg_path_ctx.clone(),
-                                            ev.position,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate_pane(pane_id, seg_path.clone(), window, cx);
-                                }))
-                                .child(label)
-                                .into_any_element(),
-                        );
-                        parts
-                    })),
+                                                .bg(cx.theme().list_hover)
+                                                .text_color(cx.theme().foreground)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_breadcrumb_children_menu(
+                                                        pane_id,
+                                                        seg_path_chevron.clone(),
+                                                        active_child.clone(),
+                                                        ev.position,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            Icon::new(if is_dropdown_open {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size(px(12.0)),
+                                        )
+                                        .into_any_element(),
+                                );
+                                parts
+                            })
+                            .collect::<Vec<_>>()
+                    }),
             )
             })
             // 3. Column Header Bar (shown in Details and Tree Details views)
@@ -2757,17 +2844,17 @@ impl ExplorerShell {
                                                     as u32;
                                                 let (cache_key, img_kind) =
                                                     image_cache_key(entry, long, true);
-                                                let shell_icon =
+                                                let (shell_icon, is_loading) =
                                                     match this.icon_cache.get(&cache_key) {
-                                                        Some(cached) => cached.clone(),
+                                                        Some(cached) => (cached.clone(), false),
                                                         None => {
                                                             this.icon_pool.request(
-                                                                cache_key,
+                                                                cache_key.clone(),
                                                                 entry_path.clone(),
                                                                 long,
                                                                 img_kind,
                                                             );
-                                                            None
+                                                            (None, true)
                                                         }
                                                     };
 
@@ -2800,6 +2887,45 @@ impl ExplorerShell {
                                                             .rounded(px(4.0))
                                                             .into_any_element()
                                                     } else {
+                                                        let inner: AnyElement = if is_loading {
+                                                            svg()
+                                                                .path("icons/fe-spinner.svg")
+                                                                .size(px(26.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .with_animation(
+                                                                    ElementId::Name(
+                                                                        format!(
+                                                                            "spin-pic-{pane_key}-{}",
+                                                                            entry
+                                                                                .path()
+                                                                                .to_string_lossy()
+                                                                        )
+                                                                        .into(),
+                                                                    ),
+                                                                    Animation::new(
+                                                                        Duration::from_millis(1000),
+                                                                    )
+                                                                    .repeat(),
+                                                                    |el, delta| {
+                                                                        let step = (delta * 12.0).floor() / 12.0;
+                                                                        el.with_transformation(
+                                                                            Transformation::rotate(
+                                                                                radians(step * std::f32::consts::TAU),
+                                                                            ),
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            Icon::new(IconName::File)
+                                                                .size(px(32.0))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .into_any_element()
+                                                        };
                                                         div()
                                                             .size_full()
                                                             .flex()
@@ -2807,14 +2933,7 @@ impl ExplorerShell {
                                                             .justify_center()
                                                             .rounded(px(4.0))
                                                             .bg(cx.theme().secondary.opacity(0.35))
-                                                            .child(
-                                                                Icon::new(IconName::File)
-                                                                    .size(px(32.0))
-                                                                    .text_color(
-                                                                        cx.theme()
-                                                                            .muted_foreground,
-                                                                    ),
-                                                            )
+                                                            .child(inner)
                                                             .into_any_element()
                                                     };
 
@@ -2984,17 +3103,17 @@ impl ExplorerShell {
                                                     selected_for_pics.contains(entry.path());
                                                 let (cache_key, img_kind) =
                                                     image_cache_key(entry, icon_px, true);
-                                                let shell_icon =
+                                                let (shell_icon, is_loading) =
                                                     match this.icon_cache.get(&cache_key) {
-                                                        Some(cached) => cached.clone(),
+                                                        Some(cached) => (cached.clone(), false),
                                                         None => {
                                                             this.icon_pool.request(
-                                                                cache_key,
+                                                                cache_key.clone(),
                                                                 entry_path.clone(),
                                                                 icon_px,
                                                                 img_kind,
                                                             );
-                                                            None
+                                                            (None, true)
                                                         }
                                                     };
                                                 let drag_icon = shell_icon.clone();
@@ -3023,6 +3142,55 @@ impl ExplorerShell {
                                                             .size(px(icon_px as f32))
                                                             .object_fit(ObjectFit::Contain)
                                                             .flex_shrink_0()
+                                                            .into_any_element()
+                                                    } else if is_loading
+                                                        && matches!(
+                                                            img_kind,
+                                                            ImageKind::Thumbnail
+                                                                | ImageKind::FolderThumbnail
+                                                        )
+                                                    {
+                                                        let spin_px = ((icon_px as f32) * 0.45)
+                                                            .clamp(18.0, 32.0);
+                                                        div()
+                                                            .size(px(icon_px as f32))
+                                                            .flex()
+                                                            .flex_shrink_0()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/fe-spinner.svg")
+                                                                    .size(px(spin_px))
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    )
+                                                                    .with_animation(
+                                                                        ElementId::Name(
+                                                                            format!(
+                                                                                "spin-pic-other-{pane_key}-{}",
+                                                                                entry
+                                                                                    .path()
+                                                                                    .to_string_lossy()
+                                                                            )
+                                                                            .into(),
+                                                                        ),
+                                                                        Animation::new(
+                                                                            Duration::from_millis(
+                                                                                1000,
+                                                                            ),
+                                                                        )
+                                                                        .repeat(),
+                                                                        |el, delta| {
+                                                                            let step = (delta * 12.0).floor() / 12.0;
+                                                                            el.with_transformation(
+                                                                                Transformation::rotate(
+                                                                                    radians(step * std::f32::consts::TAU),
+                                                                                ),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            )
                                                             .into_any_element()
                                                     } else {
                                                         let fallback = match entry.kind() {
@@ -3326,11 +3494,12 @@ impl ExplorerShell {
                             })
                             .into_any_element()
                     } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
-                        let is_large = view_mode == ViewMode::LargeIcons;
-                        let tile_w_f32: f32 = if is_large { 136.0 } else { 96.0 };
+                        let grid_metrics = tab_view_settings.icon_grid_metrics(view_mode);
+                        let tile_w_f32: f32 = grid_metrics.tile_w;
                         let tile_w = px(tile_w_f32);
-                        let icon_px = if is_large { 96u32 } else { 48u32 };
-                        let min_gap: f32 = 8.0;
+                        let icon_px = grid_metrics.icon_px;
+                        let thumb_req_px = grid_metrics.thumb_request_px;
+                        let min_gap: f32 = grid_metrics.min_gap;
                         let pad_x: f32 = 12.0;
 
                         let width_cell = self.pane_widths.get(&pane_id).cloned();
@@ -3389,8 +3558,7 @@ impl ExplorerShell {
 
                         const GRID_UNIT: f32 = 4.0;
                         let header_units: usize = 9; // 36px
-                        let tile_row_units: usize =
-                            (((icon_px as f32 + 54.0) / GRID_UNIT).ceil() as usize).max(16);
+                        let tile_row_units: usize = grid_metrics.tile_row_units;
 
                         let mut grid_lines: Vec<GridLine> = Vec::new();
                         let mut total_units: usize = 0;
@@ -3544,7 +3712,7 @@ impl ExplorerShell {
                                             .w_full()
                                             .h(line_h)
                                             .px(px(pad_x))
-                                            .py(px(4.0))
+                                            .py(px((min_gap * 0.5).min(4.0)))
                                             .gap(col_gap)
                                             .items_start()
                                             .children(entries.iter().map(|entry| {
@@ -3553,18 +3721,18 @@ impl ExplorerShell {
                                                 let is_selected =
                                                     selected_for_grid.contains(entry.path());
                                                 let (cache_key, img_kind) =
-                                                    image_cache_key(entry, icon_px, true);
-                                                let shell_icon =
+                                                    image_cache_key(entry, thumb_req_px, true);
+                                                let (shell_icon, is_loading) =
                                                     match this.icon_cache.get(&cache_key) {
-                                                        Some(cached) => cached.clone(),
+                                                        Some(cached) => (cached.clone(), false),
                                                         None => {
                                                             this.icon_pool.request(
-                                                                cache_key,
+                                                                cache_key.clone(),
                                                                 entry_path.clone(),
-                                                                icon_px,
+                                                                thumb_req_px,
                                                                 img_kind,
                                                             );
-                                                            None
+                                                            (None, true)
                                                         }
                                                     };
                                                 let drag_icon = shell_icon.clone();
@@ -3661,6 +3829,55 @@ impl ExplorerShell {
                                                                 .child(base_img)
                                                                 .into_any_element()
                                                         }
+                                                    } else if is_loading
+                                                        && matches!(
+                                                            img_kind,
+                                                            ImageKind::Thumbnail
+                                                                | ImageKind::FolderThumbnail
+                                                        )
+                                                    {
+                                                        let spin_px =
+                                                            (box_px * 0.42).clamp(18.0, 32.0);
+                                                        div()
+                                                            .size(px(box_px))
+                                                            .flex()
+                                                            .flex_shrink_0()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/fe-spinner.svg")
+                                                                    .size(px(spin_px))
+                                                                    .text_color(
+                                                                        cx.theme().muted_foreground,
+                                                                    )
+                                                                    .with_animation(
+                                                                        ElementId::Name(
+                                                                            format!(
+                                                                                "spin-tile-{pane_key}-{}",
+                                                                                entry
+                                                                                    .path()
+                                                                                    .to_string_lossy()
+                                                                            )
+                                                                            .into(),
+                                                                        ),
+                                                                        Animation::new(
+                                                                            Duration::from_millis(
+                                                                                1000,
+                                                                            ),
+                                                                        )
+                                                                        .repeat(),
+                                                                        |el, delta| {
+                                                                            let step = (delta * 12.0).floor() / 12.0;
+                                                                            el.with_transformation(
+                                                                                Transformation::rotate(
+                                                                                    radians(step * std::f32::consts::TAU),
+                                                                                ),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .into_any_element()
                                                     } else {
                                                         let fallback = match entry.kind() {
                                                             EntryKind::Directory => {
@@ -3978,7 +4195,7 @@ impl ExplorerShell {
                             let sub_rows = build_display_rows(
                                 &sub_entries,
                                 group_by,
-                                sort_order,
+                                group_order,
                                 now_ms,
                                 &collapsed_groups,
                             );
@@ -4065,11 +4282,13 @@ impl ExplorerShell {
                                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
                                         this.workspace.set_active_pane(pane_id);
+                                        let before = this.snapshot_selection(pane_id);
                                         if let Some(pane) = this.workspace.pane_mut(pane_id) {
                                             let tab = pane.active_tab_mut();
                                             tab.set_active_column(col_ix);
                                             tab.clear_selection();
                                         }
+                                        this.record_selection_undo(pane_id, before);
                                         this.schedule_preview_upgrade(cx);
                                         this.open_background_context_menu(
                                             pane_id,
@@ -5160,7 +5379,8 @@ impl ExplorerShell {
 
         let text = if sel_count == 1 {
             if let Some(entry) = self.selected_entry() {
-                let name = entry.display_name(self.show_file_extensions);
+                let show_extensions = self.workspace.active_pane().active_tab().show_extensions();
+                let name = entry.display_name(show_extensions);
                 if let Some(size) = entry.size_bytes_value() {
                     format!("“{name}” selected ({})", format_bytes(size))
                 } else {
@@ -5251,7 +5471,7 @@ impl ExplorerShell {
         }
 
         bar.right(free_space)
-            .right(if self.show_hidden {
+            .right(if self.workspace.active_pane().active_tab().show_hidden() {
                 "Hidden: On"
             } else {
                 "Hidden: Off"

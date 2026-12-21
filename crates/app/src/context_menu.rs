@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fe_core::{GroupBy, PaneId, SortField, SortOrder, SplitDirection, ViewMode, VirtualLocation};
+use fe_core::{
+    GroupBy, HomeMode, PaneId, SortField, SortOrder, SplitDirection, ViewMode, VirtualLocation,
+};
 use fe_win::{openwith, sta};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -17,16 +19,18 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::actions::{
-    CopyAsPath, CreateShortcut, CustomizeView, GroupByCreated, GroupByModified, GroupByName,
-    GroupByNone, GroupBySize, GroupByType, NewEmptyFile, NewFolder, NewFolderFromSelection,
-    OpenInTerminal, OpenSelected, ShowProperties, SortAscending, SortByCreated, SortByModified,
+    CopyAsPath, CreateShortcut, CustomizeView, GroupAscending, GroupByCreated, GroupByModified,
+    GroupByName, GroupByNone, GroupBySize, GroupByType, GroupDescending, NewEmptyFile, NewFolder,
+    NewFolderFromSelection,
+    OpenInTerminal, OpenSelected, SetAsGlobalViewDefault, ShowProperties, SortAscending,
+    SortByCreated, SortByModified,
     SortByName, SortBySize, SortByType, SortDescending, ToggleDotfiles, ToggleFileExtensions,
     ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleStatusBar,
-    ToggleTabBar, UndoAction, ViewAsColumns, ViewAsDetails, ViewAsIcons, ViewAsLargeIcons,
-    ViewAsPictures, ViewAsTreeDetails,
+    ToggleTabBar, ToggleUseGlobalViewSettings, UndoAction, ViewAsColumns, ViewAsDetails,
+    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
 };
 use crate::open_explorer_window;
-use crate::shell::{ExplorerShell, HomeMode, bgra_to_render_image};
+use crate::shell::{ExplorerShell, bgra_to_render_image};
 
 const ARCHIVE_EXTS: &[&str] = &[
     "zip", "rar", "7z", "tar", "gz", "tgz", "xz", "txz", "zst", "tzst", "bz2", "tbz2", "tbz",
@@ -119,6 +123,7 @@ pub(crate) struct MenuViewState {
     pub sort_field: SortField,
     pub sort_order: SortOrder,
     pub group_by: GroupBy,
+    pub group_order: SortOrder,
     pub view_mode: ViewMode,
     pub sidebar_open: bool,
     pub right_panel_open: bool,
@@ -128,6 +133,7 @@ pub(crate) struct MenuViewState {
     pub show_hidden: bool,
     pub show_dotfiles: bool,
     pub show_extensions: bool,
+    pub use_global_view: bool,
     pub is_home: bool,
 }
 
@@ -135,8 +141,10 @@ pub(crate) fn populate_group_by_menu(
     menu: PopupMenu,
     focus: FocusHandle,
     active_group_by: GroupBy,
+    active_group_order: SortOrder,
 ) -> PopupMenu {
-    menu.action_context(focus)
+    let menu = menu
+        .action_context(focus)
         .menu_with_check("(None)", active_group_by == GroupBy::None, Box::new(GroupByNone))
         .separator()
         .menu_with_check("Name", active_group_by == GroupBy::Name, Box::new(GroupByName))
@@ -157,6 +165,23 @@ pub(crate) fn populate_group_by_menu(
             active_group_by == GroupBy::Modified,
             Box::new(GroupByModified),
         )
+        .separator();
+
+    if active_group_by == GroupBy::None {
+        menu.item(PopupMenuItem::new("Ascending").disabled(true))
+            .item(PopupMenuItem::new("Descending").disabled(true))
+    } else {
+        menu.menu_with_check(
+            "Ascending",
+            active_group_order == SortOrder::Asc,
+            Box::new(GroupAscending),
+        )
+        .menu_with_check(
+            "Descending",
+            active_group_order == SortOrder::Desc,
+            Box::new(GroupDescending),
+        )
+    }
 }
 
 pub(crate) fn populate_sort_menu(
@@ -216,7 +241,7 @@ pub(crate) fn populate_sort_menu(
         )
         .separator()
         .submenu("Group by", window, cx, move |sub, _, _| {
-            populate_group_by_menu(sub, f_group.clone(), state.group_by)
+            populate_group_by_menu(sub, f_group.clone(), state.group_by, state.group_order)
         })
 }
 
@@ -244,7 +269,7 @@ pub(crate) fn populate_view_menu(
             .size(px(14.0))
             .rotate(radians(std::f32::consts::PI))
     };
-    let mut menu = menu.action_context(focus);
+    let mut menu = menu.action_context(focus).max_h(px(1200.0));
     if state.is_home {
         menu = menu
             .item(
@@ -370,6 +395,16 @@ pub(crate) fn populate_view_menu(
             )
             .separator()
             .item(
+                PopupMenuItem::new("Set as Global Default")
+                    .icon(Icon::new(AssetIcon::Grid2x2Check).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
+                PopupMenuItem::new("Use Global View Settings")
+                    .icon(Icon::new(IconName::Globe).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
                 PopupMenuItem::new("Customize View…")
                     .icon(Icon::new(IconName::Settings2).size(px(14.0)))
                     .disabled(true),
@@ -393,6 +428,15 @@ pub(crate) fn populate_view_menu(
             view_item(Icon::new(IconName::FileText), "Show File Extensions"),
         )
         .separator()
+        .menu_element(
+            Box::new(SetAsGlobalViewDefault),
+            view_item(Icon::new(AssetIcon::Grid2x2Check), "Set as Global Default"),
+        )
+        .menu_element_with_check(
+            state.use_global_view,
+            Box::new(ToggleUseGlobalViewSettings),
+            view_item(Icon::new(IconName::Globe), "Use Global View Settings"),
+        )
         .menu_element(
             Box::new(CustomizeView),
             view_item(Icon::new(IconName::Settings2), "Customize View…"),
@@ -745,30 +789,118 @@ pub(crate) fn open_with_image_item(
 }
 
 impl ExplorerShell {
-    pub(crate) fn menu_view_state(&self) -> MenuViewState {
+    pub(crate) fn menu_view_state(&self, cx: &App) -> MenuViewState {
         let active_tab = self.workspace.active_pane().active_tab();
         MenuViewState {
             sort_field: active_tab.sort_field(),
             sort_order: active_tab.sort_order(),
             group_by: active_tab.group_by(),
+            group_order: active_tab.group_order(),
             view_mode: active_tab.view_mode(),
             sidebar_open: self.workspace.sidebar_expanded(),
             right_panel_open: self.workspace.right_panel_visible(),
             tab_bar_open: self.workspace.tab_bar_visible(),
             path_bar_open: self.workspace.path_bar_visible(),
             status_bar_open: self.workspace.status_bar_visible(),
-            show_hidden: self.show_hidden,
-            show_dotfiles: self.show_dotfiles,
-            show_extensions: self.show_file_extensions,
+            show_hidden: active_tab.show_hidden(),
+            show_dotfiles: active_tab.show_dotfiles(),
+            show_extensions: active_tab.show_extensions(),
+            use_global_view: crate::settings::is_using_global_view(active_tab.path(), cx),
             is_home: VirtualLocation::from_path(active_tab.path()) == Some(VirtualLocation::Home),
         }
     }
 
     pub(crate) fn dismiss_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_dropdown = self.open_crumb_dropdown.take().is_some();
         if self.context_menu.take().is_some() {
             window.focus(&self.focus_handle, cx);
             cx.notify();
+        } else if had_dropdown {
+            cx.notify();
         }
+    }
+
+    /// Dropdown menu opened when clicking a path-bar chevron arrow (`>`),
+    /// listing the immediate subfolders of `dir` for quick sibling/child navigation.
+    pub(crate) fn open_breadcrumb_children_menu(
+        &mut self,
+        pane_id: PaneId,
+        dir: PathBuf,
+        active_child: Option<PathBuf>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_crumb_dropdown.as_ref() == Some(&(pane_id, dir.clone()))
+            && self.context_menu.is_some()
+        {
+            self.dismiss_context_menu(window, cx);
+            return;
+        }
+
+        let (show_hidden, show_dotfiles) = self
+            .workspace
+            .pane(pane_id)
+            .map(|p| {
+                let t = p.active_tab();
+                (t.show_hidden(), t.show_dotfiles())
+            })
+            .unwrap_or((false, false));
+
+        let mut subdirs: Vec<(String, PathBuf)> =
+            if let Some((archive, inner)) = crate::archive_view::split(&dir) {
+                crate::archive_view::list_inside(&archive, &inner)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e.is_dir() && (show_dotfiles || !e.is_dotfile()))
+                    .map(|e| (e.name().to_string(), e.path().to_path_buf()))
+                    .collect()
+            } else {
+                fe_win::list_directory(&dir, SortField::Name, SortOrder::Asc, show_hidden, show_dotfiles)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| e.is_dir())
+                    .map(|e| (e.name().to_string(), e.path().to_path_buf()))
+                    .collect()
+            };
+        subdirs.sort_by(|a, b| fe_core::natural_cmp(&a.0, &b.0));
+
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+        let anchor_pos = point(position.x, position.y + px(8.0));
+        let active_key = active_child.as_deref().map(fe_core::normalize_folder_key);
+
+        self.show_context_menu(anchor_pos, window, cx, move |mut menu, _, _| {
+            menu = menu
+                .action_context(focus.clone())
+                .min_w(px(190.0))
+                .max_h(px(360.0))
+                .scrollable(true);
+            if subdirs.is_empty() {
+                return menu.item(PopupMenuItem::new("(No subfolders)").disabled(true));
+            }
+            for (name, child_path) in subdirs {
+                let is_active = active_key
+                    .as_deref()
+                    .is_some_and(|k| k == fe_core::normalize_folder_key(&child_path));
+                let s = shell.clone();
+                let target = child_path.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name)
+                        .icon(Icon::new(IconName::Folder).size(px(14.0)))
+                        .checked(is_active)
+                        .on_click(move |_, window, cx| {
+                            let target = target.clone();
+                            let _ = s.update(cx, |shell, cx| {
+                                shell.navigate_pane(pane_id, target, window, cx);
+                            });
+                        }),
+                );
+            }
+            menu
+        });
+        self.open_crumb_dropdown = Some((pane_id, dir));
+        cx.notify();
     }
 
     /// Ensure the default program icon and `Open with` handler list for `items` are cached,
@@ -1174,6 +1306,7 @@ impl ExplorerShell {
         let dry_run = self.dry_run;
         let path = self.effective_home_path();
         let home_mode = self.home_mode;
+        let restore_session = crate::settings::app_settings(cx).restore_last_session;
         let custom_label = self.custom_home_dir.as_ref().map(|p| {
             let name = p
                 .file_name()
@@ -1281,6 +1414,19 @@ impl ExplorerShell {
                         }),
                 )
                 .item(custom_item)
+                .separator()
+                .item(
+                    PopupMenuItem::new("Restore Last Session")
+                        .checked(restore_session)
+                        .on_click(move |_, _, cx| {
+                            crate::settings::update_app_settings(cx, |s| {
+                                s.restore_last_session = !s.restore_last_session;
+                            });
+                            if crate::settings::app_settings(cx).restore_last_session {
+                                crate::settings::schedule_session_save(cx);
+                            }
+                        }),
+                )
         });
     }
 
@@ -1397,7 +1543,7 @@ impl ExplorerShell {
             fe_win::clipboard::can_paste()
         };
         let undo_label = self.undo_stack.peek_undo().map(|op| op.label());
-        let view_state = self.menu_view_state();
+        let view_state = self.menu_view_state(cx);
         let pane_dir = self.pane_active_dir(pane_id);
         if VirtualLocation::from_path(&pane_dir) == Some(VirtualLocation::RecycleBin) {
             let focus = self.focus_handle.clone();
@@ -1497,7 +1643,12 @@ impl ExplorerShell {
                     window,
                     cx,
                     move |sub, _, _| {
-                        populate_group_by_menu(sub, f_group.clone(), view_state.group_by)
+                        populate_group_by_menu(
+                            sub,
+                            f_group.clone(),
+                            view_state.group_by,
+                            view_state.group_order,
+                        )
                     },
                 )
                 .separator();
@@ -2244,6 +2395,7 @@ impl ExplorerShell {
         build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) {
         self.context_menu = None;
+        self.open_crumb_dropdown = None;
         let menu = PopupMenu::build(window, cx, build);
         let menu_focus = menu.read(cx).focus_handle(cx);
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {

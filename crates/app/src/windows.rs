@@ -310,3 +310,119 @@ pub(crate) fn merge_all_windows_into(
         reg.entries.retain(|e| e.handle.window_id() == target_window);
     });
 }
+
+/// Sync updated folder view settings to every open `ExplorerShell` window other than `origin`.
+pub(crate) fn sync_other_windows_views(
+    origin: EntityId,
+    target_path: &std::path::Path,
+    scope: fe_core::FolderViewUpdateScope,
+    cx: &mut App,
+) {
+    let others: Vec<Entity<ExplorerShell>> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .filter_map(|e| e.shell.upgrade())
+                .filter(|shell| shell.entity_id() != origin)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for other in others {
+        other.update(cx, |shell, cx| {
+            shell.apply_view_settings_update(target_path, scope, cx);
+        });
+    }
+}
+
+/// Snapshot all currently open `ExplorerShell` windows for `session.json`.
+pub(crate) fn snapshot_all_windows(cx: &mut App) -> fe_core::SessionState {
+    let entries: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .filter_map(|e| e.shell.upgrade().map(|s| (e.handle, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut windows = Vec::with_capacity(entries.len());
+    for (handle, shell) in entries {
+        let bounds = handle
+            .update(cx, |_, window, _| {
+                crate::settings::window_bounds_to_saved(window.window_bounds())
+            })
+            .ok();
+        let (root, active_pane_index) = shell.read(cx).workspace.export_split_snapshot();
+        windows.push(fe_core::SavedWindow {
+            bounds,
+            root,
+            active_pane_index,
+        });
+    }
+    fe_core::SessionState {
+        version: fe_core::SESSION_SCHEMA_VERSION,
+        windows,
+    }
+}
+
+/// Snapshot open windows from `on_window_should_close` without re-entering the closing window.
+pub(crate) fn snapshot_for_closing_window(
+    closing_win_id: WindowId,
+    closing_bounds: WindowBounds,
+    cx: &mut App,
+) -> fe_core::SessionState {
+    let entries: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .filter_map(|e| e.shell.upgrade().map(|s| (e.handle, s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Flush the closing window's latest panel sizes/states into settings.json as well.
+    if let Some((_, closing_shell)) = entries
+        .iter()
+        .find(|(h, _)| h.window_id() == closing_win_id)
+    {
+        let snapshot = closing_shell.read(cx).collect_app_settings(cx);
+        crate::settings::update_app_settings(cx, |s| *s = snapshot);
+    }
+
+    let is_last_window = entries
+        .iter()
+        .filter(|(h, _)| h.window_id() != closing_win_id)
+        .count()
+        == 0;
+
+    let mut windows = Vec::new();
+    for (handle, shell) in entries {
+        let is_closing = handle.window_id() == closing_win_id;
+        if is_closing && !is_last_window {
+            continue;
+        }
+        let bounds = if is_closing {
+            Some(crate::settings::window_bounds_to_saved(closing_bounds))
+        } else {
+            handle
+                .update(cx, |_, window, _| {
+                    crate::settings::window_bounds_to_saved(window.window_bounds())
+                })
+                .ok()
+        };
+        let (root, active_pane_index) = shell.read(cx).workspace.export_split_snapshot();
+        windows.push(fe_core::SavedWindow {
+            bounds,
+            root,
+            active_pane_index,
+        });
+    }
+    fe_core::SessionState {
+        version: fe_core::SESSION_SCHEMA_VERSION,
+        windows,
+    }
+}

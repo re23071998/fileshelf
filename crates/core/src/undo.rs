@@ -19,6 +19,15 @@ pub enum UndoOp {
     },
     /// `(original_path, recycle_bin_path)` pairs recorded from `IFileOperation` post-delete sink.
     Recycle { pairs: Vec<(PathBuf, PathBuf)> },
+    /// Selection change in a pane/directory so `Ctrl+Z` / `Ctrl+Y` can restore previous selections.
+    Selection {
+        pane_id: u64,
+        dir: PathBuf,
+        before: Vec<PathBuf>,
+        before_primary: Option<PathBuf>,
+        after: Vec<PathBuf>,
+        after_primary: Option<PathBuf>,
+    },
 }
 
 impl UndoOp {
@@ -31,6 +40,7 @@ impl UndoOp {
             UndoOp::NewItem { .. } => "New Item",
             UndoOp::GroupIntoFolder { .. } => "New Folder from Selection",
             UndoOp::Recycle { .. } => "Delete",
+            UndoOp::Selection { .. } => "Selection",
         }
     }
 }

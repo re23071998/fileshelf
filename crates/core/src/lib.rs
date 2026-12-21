@@ -1,6 +1,8 @@
 mod filter;
+mod folder_views;
 mod group;
 mod model;
+mod persistence;
 mod rename;
 mod search;
 mod sort;
@@ -9,6 +11,21 @@ mod undo;
 mod workspace;
 
 pub use filter::NameFilter;
+pub use folder_views::{
+    DEFAULT_MAX_FOLDER_ENTRIES, FOLDER_VIEWS_SCHEMA_VERSION, FolderViewEntry, FolderViewSettings,
+    FolderViewUpdateScope, FolderViewsStore, ICONS_SIZE_DEFAULT, ICONS_SIZE_MAX, ICONS_SIZE_MIN,
+    ICONS_SIZE_STEP, ICONS_SPACING_DEFAULT, ICONS_SPACING_MAX, ICONS_SPACING_MIN,
+    ICONS_SPACING_STEP, IconGridMetrics, LARGE_ICONS_SIZE_DEFAULT, LARGE_ICONS_SIZE_MAX,
+    LARGE_ICONS_SIZE_MIN, LARGE_ICONS_SIZE_STEP, LARGE_ICONS_SPACING_DEFAULT,
+    LARGE_ICONS_SPACING_MAX, LARGE_ICONS_SPACING_MIN, LARGE_ICONS_SPACING_STEP,
+    normalize_folder_key,
+};
+pub use persistence::{
+    APP_SETTINGS_SCHEMA_VERSION, AppSettings, DEFAULT_RIGHT_PANEL_WIDTH, DEFAULT_SIDEBAR_WIDTH,
+    HomeMode, MAX_RIGHT_PANEL_WIDTH, MAX_SIDEBAR_WIDTH, MIN_RIGHT_PANEL_WIDTH, MIN_SIDEBAR_WIDTH,
+    SESSION_SCHEMA_VERSION, SavedPane, SavedSplitNode, SavedWindow, SavedWindowBounds,
+    SessionState,
+};
 pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
 pub use model::{
     BreadcrumbSegment, DriveInfo, DriveKind, EntryKind, FileEntry, HomeLayout, HomeViewMode,

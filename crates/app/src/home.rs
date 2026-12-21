@@ -194,7 +194,6 @@ impl ExplorerShell {
         match self.icon_cache.get(&key) {
             Some(img) => img.clone(),
             None => {
-                self.icon_cache.insert(key.clone(), None);
                 self.icon_pool
                     .request(key, path.to_path_buf(), req_px, ImageKind::Icon);
                 None
@@ -1666,7 +1665,7 @@ impl ExplorerShell {
         }
 
         sort_entries(&mut entries, widget.sort_field, widget.sort_order);
-        let show_extensions = self.show_file_extensions;
+        let show_extensions = crate::settings::global_view_settings(cx).show_extensions;
         let widget_id = widget.id;
         let body_id = ElementId::Name(
             format!("home-widget-body-{}-{}", pane_id.0, widget_id.0).into(),

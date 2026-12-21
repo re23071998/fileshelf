@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::{GroupBy, SortField, SortOrder, ViewMode, VirtualLocation};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AppSettings, FolderViewSettings, GroupBy, SavedPane, SavedSplitNode, SortField, SortOrder,
+    ViewMode, VirtualLocation,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ActivitySection {
@@ -10,7 +15,7 @@ pub enum ActivitySection {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SidebarMode {
     #[default]
     Expanded,
@@ -18,7 +23,7 @@ pub enum SidebarMode {
     Hidden,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum StatusBarStyle {
     Classic,
     #[default]
@@ -36,7 +41,7 @@ pub enum BottomTab {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct PaneId(pub u64);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SplitDirection {
     /// Side-by-side columns (VS Code `Orientation.HORIZONTAL`).
     #[default]
@@ -230,7 +235,18 @@ pub struct PaneTab {
     sort_field: SortField,
     sort_order: SortOrder,
     group_by: GroupBy,
+    group_order: SortOrder,
     view_mode: ViewMode,
+    show_hidden: bool,
+    show_dotfiles: bool,
+    show_extensions: bool,
+    large_icons_size: u32,
+    large_icons_spacing: u32,
+    icons_size: u32,
+    icons_spacing: u32,
+    /// Temporary tab-scoped view settings used when visiting global-mode folders
+    /// until this tab/pane/window is closed (does not overwrite saved global defaults).
+    session_global_view: Option<FolderViewSettings>,
     collapsed_groups: HashSet<String>,
     expanded_dirs: HashSet<PathBuf>,
     column_chain: Vec<PathBuf>,
@@ -252,7 +268,16 @@ impl PaneTab {
             sort_field: SortField::Name,
             sort_order: SortOrder::Asc,
             group_by: GroupBy::None,
+            group_order: SortOrder::Asc,
             view_mode: ViewMode::Details,
+            show_hidden: false,
+            show_dotfiles: false,
+            show_extensions: true,
+            large_icons_size: crate::LARGE_ICONS_SIZE_DEFAULT,
+            large_icons_spacing: crate::LARGE_ICONS_SPACING_DEFAULT,
+            icons_size: crate::ICONS_SIZE_DEFAULT,
+            icons_spacing: crate::ICONS_SPACING_DEFAULT,
+            session_global_view: None,
             collapsed_groups: HashSet::new(),
             expanded_dirs: HashSet::new(),
             column_chain: Vec::new(),
@@ -426,12 +451,83 @@ impl PaneTab {
         self.group_by
     }
 
+    pub fn group_order(&self) -> SortOrder {
+        self.group_order
+    }
+
     pub fn view_mode(&self) -> ViewMode {
         self.view_mode
     }
 
     pub fn set_view_mode(&mut self, mode: ViewMode) {
         self.view_mode = mode;
+    }
+
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    pub fn set_show_hidden(&mut self, show_hidden: bool) {
+        self.show_hidden = show_hidden;
+    }
+
+    pub fn show_dotfiles(&self) -> bool {
+        self.show_dotfiles
+    }
+
+    pub fn set_show_dotfiles(&mut self, show_dotfiles: bool) {
+        self.show_dotfiles = show_dotfiles;
+    }
+
+    pub fn show_extensions(&self) -> bool {
+        self.show_extensions
+    }
+
+    pub fn set_show_extensions(&mut self, show_extensions: bool) {
+        self.show_extensions = show_extensions;
+    }
+
+    pub fn view_settings(&self) -> FolderViewSettings {
+        FolderViewSettings {
+            view_mode: self.view_mode,
+            sort_field: self.sort_field,
+            sort_order: self.sort_order,
+            group_by: self.group_by,
+            group_order: self.group_order,
+            show_hidden: self.show_hidden,
+            show_dotfiles: self.show_dotfiles,
+            show_extensions: self.show_extensions,
+            large_icons_size: self.large_icons_size,
+            large_icons_spacing: self.large_icons_spacing,
+            icons_size: self.icons_size,
+            icons_spacing: self.icons_spacing,
+        }
+    }
+
+    pub fn apply_view_settings(&mut self, settings: FolderViewSettings) {
+        self.view_mode = settings.view_mode;
+        self.sort_field = settings.sort_field;
+        self.sort_order = settings.sort_order;
+        if self.group_by != settings.group_by {
+            self.group_by = settings.group_by;
+            self.collapsed_groups.clear();
+        }
+        self.group_order = settings.group_order;
+        self.show_hidden = settings.show_hidden;
+        self.show_dotfiles = settings.show_dotfiles;
+        self.show_extensions = settings.show_extensions;
+        self.large_icons_size = settings.large_icons_size;
+        self.large_icons_spacing = settings.large_icons_spacing;
+        self.icons_size = settings.icons_size;
+        self.icons_spacing = settings.icons_spacing;
+    }
+
+    pub fn session_global_view(&self) -> Option<FolderViewSettings> {
+        self.session_global_view
+    }
+
+    pub fn set_session_global_view(&mut self, settings: Option<FolderViewSettings>) {
+        self.session_global_view = settings;
     }
 
     pub fn collapsed_groups(&self) -> &HashSet<String> {
@@ -585,6 +681,10 @@ impl PaneState {
 
     pub fn tabs(&self) -> &[PaneTab] {
         &self.tabs
+    }
+
+    pub fn tabs_mut(&mut self) -> &mut [PaneTab] {
+        &mut self.tabs
     }
 
     pub fn active_tab_index(&self) -> usize {
@@ -764,6 +864,196 @@ impl WorkspaceState {
 
     pub fn active_pane_id(&self) -> PaneId {
         self.active_pane
+    }
+
+    /// Apply persisted panel visibility and sidebar section preferences.
+    pub fn apply_panel_settings(&mut self, settings: &AppSettings) {
+        self.sidebar_mode = settings.sidebar_mode;
+        self.right_panel_visible = settings.right_panel_visible;
+        self.tab_bar_visible = settings.tab_bar_visible;
+        self.path_bar_visible = settings.path_bar_visible;
+        self.status_bar_visible = settings.status_bar_visible;
+        self.status_bar_style = settings.status_bar_style;
+        self.explorer_show_home = settings.explorer_show_home;
+        self.explorer_show_favorites = settings.explorer_show_favorites;
+        self.explorer_show_recent = settings.explorer_show_recent;
+        self.explorer_show_frequent = settings.explorer_show_frequent;
+        self.explorer_show_recycle_bin = settings.explorer_show_recycle_bin;
+        self.explorer_show_quick_access = settings.explorer_show_quick_access;
+        self.explorer_show_this_pc = settings.explorer_show_this_pc;
+        self.explorer_quick_access_expanded = settings.explorer_quick_access_expanded;
+        self.explorer_this_pc_expanded = settings.explorer_this_pc_expanded;
+    }
+
+    /// Copy panel visibility and sidebar section preferences into `settings`.
+    pub fn copy_panel_settings_to(&self, settings: &mut AppSettings) {
+        settings.sidebar_mode = self.sidebar_mode;
+        settings.right_panel_visible = self.right_panel_visible;
+        settings.tab_bar_visible = self.tab_bar_visible;
+        settings.path_bar_visible = self.path_bar_visible;
+        settings.status_bar_visible = self.status_bar_visible;
+        settings.status_bar_style = self.status_bar_style;
+        settings.explorer_show_home = self.explorer_show_home;
+        settings.explorer_show_favorites = self.explorer_show_favorites;
+        settings.explorer_show_recent = self.explorer_show_recent;
+        settings.explorer_show_frequent = self.explorer_show_frequent;
+        settings.explorer_show_recycle_bin = self.explorer_show_recycle_bin;
+        settings.explorer_show_quick_access = self.explorer_show_quick_access;
+        settings.explorer_show_this_pc = self.explorer_show_this_pc;
+        settings.explorer_quick_access_expanded = self.explorer_quick_access_expanded;
+        settings.explorer_this_pc_expanded = self.explorer_this_pc_expanded;
+    }
+
+    /// Export the recursive split tree and the 0-based active pane leaf index for session persistence.
+    pub fn export_split_snapshot(&self) -> (SavedSplitNode, usize) {
+        fn build(node: &SplitNode, panes: &HashMap<PaneId, PaneState>) -> SavedSplitNode {
+            match node {
+                SplitNode::Leaf(id) => {
+                    let saved = panes
+                        .get(id)
+                        .map(|pane| SavedPane {
+                            tabs: pane.tabs().iter().map(|t| t.path().to_path_buf()).collect(),
+                            active_tab_index: pane.active_tab_index(),
+                        })
+                        .unwrap_or(SavedPane {
+                            tabs: Vec::new(),
+                            active_tab_index: 0,
+                        });
+                    SavedSplitNode::Leaf(saved)
+                }
+                SplitNode::Branch {
+                    orientation,
+                    children,
+                    ..
+                } => SavedSplitNode::Branch {
+                    orientation: *orientation,
+                    children: children.iter().map(|c| build(c, panes)).collect(),
+                },
+            }
+        }
+
+        let pane_order = self.pane_ids();
+        let active_idx = pane_order
+            .iter()
+            .position(|id| *id == self.active_pane)
+            .unwrap_or(0);
+        (build(&self.root, &self.panes), active_idx)
+    }
+
+    /// Reconstruct a `WorkspaceState` from a persisted split tree snapshot.
+    pub fn from_saved_split(
+        saved_root: SavedSplitNode,
+        active_pane_index: usize,
+        fallback_dir: PathBuf,
+    ) -> Self {
+        let mut next_tab_id = 1u64;
+        let mut next_pane_id = 1u64;
+        let mut next_branch_id = 1u64;
+        let mut panes = HashMap::new();
+        let mut leaf_order = Vec::new();
+
+        fn rebuild(
+            node: SavedSplitNode,
+            fallback_dir: &Path,
+            next_tab_id: &mut u64,
+            next_pane_id: &mut u64,
+            next_branch_id: &mut u64,
+            panes: &mut HashMap<PaneId, PaneState>,
+            leaf_order: &mut Vec<PaneId>,
+        ) -> Option<SplitNode> {
+            match node {
+                SavedSplitNode::Leaf(saved_pane) => {
+                    let pane_id = PaneId(*next_pane_id);
+                    *next_pane_id += 1;
+
+                    let paths = if saved_pane.tabs.is_empty() {
+                        vec![fallback_dir.to_path_buf()]
+                    } else {
+                        saved_pane.tabs
+                    };
+
+                    let mut iter = paths.into_iter();
+                    let first_path = iter.next().unwrap_or_else(|| fallback_dir.to_path_buf());
+                    let first_tab = PaneTab::new(*next_tab_id, first_path);
+                    *next_tab_id += 1;
+
+                    let mut pane = PaneState::new(pane_id, first_tab);
+                    for path in iter {
+                        let tab = PaneTab::new(*next_tab_id, path);
+                        *next_tab_id += 1;
+                        pane.open_tab_in_background(tab);
+                    }
+                    let target_idx = saved_pane
+                        .active_tab_index
+                        .min(pane.tabs().len().saturating_sub(1));
+                    pane.select_tab(target_idx);
+
+                    panes.insert(pane_id, pane);
+                    leaf_order.push(pane_id);
+                    Some(SplitNode::Leaf(pane_id))
+                }
+                SavedSplitNode::Branch {
+                    orientation,
+                    children,
+                } => {
+                    let mut built = Vec::with_capacity(children.len());
+                    for child in children {
+                        if let Some(c) = rebuild(
+                            child,
+                            fallback_dir,
+                            next_tab_id,
+                            next_pane_id,
+                            next_branch_id,
+                            panes,
+                            leaf_order,
+                        ) {
+                            built.push(c);
+                        }
+                    }
+                    match built.len() {
+                        0 => None,
+                        1 => Some(built.pop().unwrap()),
+                        _ => {
+                            let id = *next_branch_id;
+                            *next_branch_id += 1;
+                            Some(SplitNode::Branch {
+                                id,
+                                orientation,
+                                children: built,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+
+        let root = rebuild(
+            saved_root,
+            &fallback_dir,
+            &mut next_tab_id,
+            &mut next_pane_id,
+            &mut next_branch_id,
+            &mut panes,
+            &mut leaf_order,
+        );
+
+        let Some(root) = root else {
+            return Self::new(fallback_dir);
+        };
+        let active_pane = leaf_order
+            .get(active_pane_index)
+            .copied()
+            .or_else(|| leaf_order.first().copied())
+            .unwrap_or(PaneId(1));
+
+        let mut ws = Self::new(fallback_dir);
+        ws.next_tab_id = next_tab_id;
+        ws.next_pane_id = next_pane_id;
+        ws.next_branch_id = next_branch_id;
+        ws.root = root;
+        ws.panes = panes;
+        ws.active_pane = active_pane;
+        ws
     }
 
     pub fn set_active_pane(&mut self, pane: PaneId) {
