@@ -868,5 +868,11 @@ pub(crate) fn populate_help_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMe
     menu.action_context(focus)
         .min_w(px(180.0))
         .item(item_with_icon("Shortcuts", AssetIcon::Keyboard, None, true))
-        .item(item_with_icon("About", AssetIcon::Info, None, true))
+        .item(
+            PopupMenuItem::new("About")
+                .icon(Icon::new(AssetIcon::Info).size(px(14.0)))
+                .on_click(|_, window, cx| {
+                    crate::dialogs::open_about_dialog(window, cx);
+                }),
+        )
 }

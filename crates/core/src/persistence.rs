@@ -38,6 +38,8 @@ pub struct AppSettings {
     pub right_panel_visible: bool,
     pub right_panel_width: f32,
     pub tab_bar_visible: bool,
+    /// Show the 2 px top accent indicator on the selected tab.
+    pub show_tab_indicator: bool,
     pub path_bar_visible: bool,
     pub status_bar_visible: bool,
     pub status_bar_style: StatusBarStyle,
@@ -75,6 +77,7 @@ impl Default for AppSettings {
             right_panel_visible: false,
             right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,
             tab_bar_visible: true,
+            show_tab_indicator: false,
             path_bar_visible: true,
             status_bar_visible: true,
             status_bar_style: StatusBarStyle::Floating,

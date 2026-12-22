@@ -187,6 +187,7 @@ pub struct ExplorerShell {
     pub(crate) pane_tab_bounds: HashMap<PaneId, Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>>,
     pub(crate) pane_item_bounds: HashMap<PaneId, Rc<RefCell<Vec<(PathBuf, Bounds<Pixels>)>>>>,
     pub(crate) context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    pub(crate) open_title_menu: Option<(usize, Entity<PopupMenu>, Subscription)>,
     pub(crate) open_crumb_dropdown: Option<(PaneId, PathBuf)>,
     pub(crate) open_icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) open_with_cache: HashMap<String, Vec<crate::context_menu::CachedOpenWithApp>>,
@@ -581,6 +582,7 @@ impl ExplorerShell {
             pane_tab_bounds: HashMap::new(),
             pane_item_bounds: HashMap::new(),
             context_menu: None,
+            open_title_menu: None,
             open_crumb_dropdown: None,
             open_icon_cache: HashMap::new(),
             open_with_cache: HashMap::new(),
@@ -4185,7 +4187,7 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &ToggleDryRun, window, cx| {
                 this.toggle_dry_run(window, cx);
             }))
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex()

@@ -111,8 +111,11 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
   - `Customize View…` (**Icons & Large Icons done** — live icon size & grid spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
   - `More Pane Actions` (`...` button on tab strip in `views.rs`, currently no-op): Close Pane, Close Other Tabs, Duplicate Tab, View/Sort shortcuts.
-  - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog) and `Help → About` dialog.
+  - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog; `Help → About` & `Credits` done).
   - `Pin to Start` (or remove if not needed).
+- [ ] **Window Chrome & Settings Polish**
+  - **Windows 11 Snap Layouts when windowed**: Snap Layouts works when maximized via `WindowControlArea::Max`, but does not appear on non-maximized windows (also present in `rustyfiles` / `rf-gpui`); investigate `rf-gpui`'s `gpui_platform_windows` `WM_NCHITTEST` handling for windowed mode.
+  - **Settings toggle for Tab Bar Top Indicator**: `AppSettings.show_tab_indicator` is wired (default `false`); expose it in the future Settings UI.
 - [ ] **Status Bar Enhancements**
   - Add a View/Settings toggle to switch between the default Floating (Nautilus-style) pill and Classic bottom status bar.
   - Show item count vs. filtered count and optional quick view-mode buttons / icon-size zoom slider.

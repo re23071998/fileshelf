@@ -177,8 +177,10 @@ fn open_explorer_window_with_options(
         });
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
-        window_min_size: Some(size(px(860.0), px(540.0))),
-        ..TitleBar::window_options()
+        titlebar: Some(TitleBar::title_bar_options()),
+        window_min_size: Some(size(px(640.0), px(480.0))),
+        kind: WindowKind::Normal,
+        ..Default::default()
     };
 
     gpui_kit::open_window(options, cx, move |window, cx| {
@@ -376,11 +378,6 @@ fn main() {
             windows::init_registry(cx);
             settings::init_settings(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            {
-                let theme = Theme::global_mut(cx);
-                theme.colors.popover = theme.colors.title_bar.blend(theme.input_background());
-                theme.colors.border = hsla(0.0, 0.0, 0.23, 1.0);
-            }
             register_keybindings(cx);
 
             cx.on_action(|_: &actions::Quit, cx| {

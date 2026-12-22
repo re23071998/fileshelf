@@ -849,3 +849,279 @@ pub fn open_low_disk_dialog(
             )
     });
 }
+
+#[cfg(windows)]
+fn app_icon_render_image() -> Option<std::sync::Arc<RenderImage>> {
+    static ICON: std::sync::OnceLock<Option<std::sync::Arc<RenderImage>>> =
+        std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/fileshelf_128.bgra")).to_vec();
+        let buf = image::RgbaImage::from_raw(128, 128, bytes)?;
+        Some(std::sync::Arc::new(RenderImage::new(vec![
+            image::Frame::new(buf),
+        ])))
+    })
+    .clone()
+}
+
+#[cfg(not(windows))]
+fn app_icon_render_image() -> Option<std::sync::Arc<RenderImage>> {
+    None
+}
+
+const APP_REPOSITORY: &str = "https://github.com/re23071998/fileshelf";
+
+fn about_info_row(label: &'static str, value: String, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .text_xs()
+        .child(div().text_color(theme.muted_foreground).child(label))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(value),
+        )
+        .into_any_element()
+}
+
+/// Show the About dialog styled after xvw.
+pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let icon_img = app_icon_render_image();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let icon_img = icon_img.clone();
+        let platform = platform.clone();
+
+        let icon_el: AnyElement = if let Some(render_img) = icon_img {
+            div()
+                .size(px(64.0))
+                .rounded_lg()
+                .overflow_hidden()
+                .flex_shrink_0()
+                .child(img(render_img).size(px(64.0)))
+                .into_any_element()
+        } else {
+            div()
+                .size(px(64.0))
+                .rounded_lg()
+                .bg(theme.secondary)
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(
+                    Icon::new(IconName::Folder)
+                        .size(px(32.0))
+                        .text_color(theme.primary),
+                )
+                .into_any_element()
+        };
+
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .gap_3()
+            .child(icon_el)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.foreground)
+                                    .child("Fileshelf"),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("v{version}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("A multi-panel file manager for Windows."),
+                    ),
+            );
+
+        let repo_row = h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .text_xs()
+            .child(div().text_color(theme.muted_foreground).child("Repository"))
+            .child(
+                h_flex()
+                    .id("about-repo-link")
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(theme.link)
+                    .hover(|s| s.underline())
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(APP_REPOSITORY).build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.open_url(APP_REPOSITORY);
+                    })
+                    .child("re23071998/fileshelf")
+                    .child(Icon::new(IconName::ExternalLink).size(px(12.0))),
+            );
+
+        let info_card = v_flex()
+            .w_full()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar)
+            .p_3()
+            .gap_2()
+            .child(about_info_row("Version", version.to_string(), cx))
+            .child(about_info_row("Platform", platform, cx))
+            .child(about_info_row("License", "MIT".to_string(), cx))
+            .child(repo_row);
+
+        let credits_btn = Button::new("about-credits-btn")
+            .primary()
+            .label("Credits")
+            .on_click(|_, window, cx| {
+                window.close_dialog(cx);
+                window.refresh();
+                window.defer(cx, |window, cx| open_credits_dialog(window, cx));
+            });
+
+        dialog
+            .w(px(440.0))
+            .title(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(px(20.0))
+                            .text_color(theme.primary),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("About"),
+                    ),
+            )
+            .child(v_flex().w_full().gap_4().py_2().child(header).child(info_card))
+            .footer(DialogFooter::new().child(credits_btn))
+    });
+}
+
+/// Show the Credits dialog listing contributors, icon artist, and open-source projects.
+pub fn open_credits_dialog(window: &mut Window, cx: &mut App) {
+    const CREDITS: &[(&str, &str)] = &[
+        ("re", "Ideas & UI/UX"),
+        ("Gemini models", "Maintainers"),
+        ("gelenmedya (rustyfiles)", "Core, Win32, Archive & Dialog Base"),
+        ("HuhDept (WinRust)", "#32770 Dialog Catcher & IShellWindows"),
+        ("vinceliuice", "Application Icon"),
+        ("Zed Industries", "GPUI Framework"),
+        ("Longbridge", "GPUI Kit"),
+		("Lucide", "Lucide Icons"),
+        ("Microsoft", "windows-rs Win32 & COM Bindings"),
+        ("hxyulin", "hadris (ISO & UDF)"),
+        ("hasenbanck", "sevenz-rust2 & lzma-rust2"),
+        ("zip-rs, notify-rs & Linebender", "Archive, Watch & resvg Crates"),
+    ];
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let mut card = v_flex()
+            .w_full()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar)
+            .p_3()
+            .gap_2();
+
+        for &(name, role) in CREDITS {
+            card = card.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(name),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(role)),
+            );
+        }
+
+        let back_btn = Button::new("credits-back-btn")
+            .outline()
+            .label("Back")
+            .on_click(|_, window, cx| {
+                window.close_dialog(cx);
+                window.refresh();
+                window.defer(cx, |window, cx| open_about_dialog(window, cx));
+            });
+
+        let close_btn = Button::new("credits-close-btn")
+            .primary()
+            .label("Close")
+            .on_click(|_, window, cx| {
+                window.close_dialog(cx);
+                window.refresh();
+            });
+
+        dialog
+            .w(px(460.0))
+            .title(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(px(20.0))
+                            .text_color(theme.primary),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("Credits"),
+                    ),
+            )
+            .child(div().py_2().child(card))
+            .footer(DialogFooter::new().child(back_btn).child(close_btn))
+    });
+}

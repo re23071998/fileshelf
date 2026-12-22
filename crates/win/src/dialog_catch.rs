@@ -13,8 +13,9 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TryRecvError};
@@ -38,11 +39,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW, GW_OWNER, GetClassNameW,
     GetDlgItem, GetMessageW, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IDCANCEL, IDOK, IsWindow, IsWindowVisible, OBJID_WINDOW, PM_REMOVE, PeekMessageW,
-    PostThreadMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, SW_HIDE,
-    SW_SHOWNORMAL, SendMessageTimeoutW, SetPropW, ShowWindowAsync, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_COMMAND, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_SETTEXT,
+    IDCANCEL, IDOK, IsWindow, IsWindowVisible, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE,
+    PeekMessageW, PostThreadMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SMTO_ERRORONEXIT, SW_HIDE, SW_SHOWNORMAL, SendMessageTimeoutW, SetPropW, ShowWindowAsync,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_COMMAND,
+    WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
@@ -104,6 +105,12 @@ pub fn set(on: bool, handler: impl Fn(CaughtDialog, SyncSender<DialogReply>) + S
 /// Entry point for `fileshelf.exe --recover-dialog <parent_pid>`.
 /// Sleeps on stdin and restores the last marked `#32770` window if the parent exits unexpectedly.
 pub fn recover_main(token: usize) -> i32 {
+    // Immediately touch the Win32 message queue so Windows clears the IDC_APPSTARTING
+    // background-loading cursor for this GUI-subsystem helper process.
+    let mut msg = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+    }
     if token == 0 {
         return 0;
     }
@@ -435,13 +442,35 @@ impl Drop for Hidden {
     }
 }
 
-unsafe fn present(h: HWND, pipe: &mut ChildStdin, restored: &mut Restored) {
+fn ensure_recover_child(reader: &mut Option<Child>) -> Option<&mut std::process::ChildStdin> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if reader.is_none() {
+        let exe = std::env::current_exe().ok()?;
+        let pid = unsafe { GetCurrentProcessId() };
+        let child = Command::new(exe)
+            .arg(RECOVER_ARG)
+            .arg(pid.to_string())
+            .stdin(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()?;
+        *reader = Some(child);
+    }
+    reader.as_mut().and_then(|c| c.stdin.as_mut())
+}
+
+unsafe fn present(h: HWND, reader: &mut Option<Child>, restored: &mut Restored) {
     let Some(dialog) = (unsafe { identify(h, true) }) else {
         return;
     };
     let token = HANDLE(unsafe { GetCurrentProcessId() } as usize as *mut c_void);
-    if !unsafe { GetPropW(h, MARK) }.0.is_null()
-        || pipe.write_all(&(h.0 as usize).to_ne_bytes()).is_err()
+    if !unsafe { GetPropW(h, MARK) }.0.is_null() {
+        return;
+    }
+    let Some(pipe) = ensure_recover_child(reader) else {
+        return;
+    };
+    if pipe.write_all(&(h.0 as usize).to_ne_bytes()).is_err()
         || unsafe { SetPropW(h, MARK, Some(token)) }.is_err()
     {
         return;
@@ -574,19 +603,6 @@ unsafe extern "system" fn shown(
 }
 
 fn run_hook_thread() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let pid = unsafe { GetCurrentProcessId() };
-    let Ok(mut reader) = Command::new(exe)
-        .arg(RECOVER_ARG)
-        .arg(pid.to_string())
-        .stdin(Stdio::piped())
-        .spawn()
-    else {
-        return;
-    };
-
     let hook = unsafe {
         SetWinEventHook(
             EVENT_OBJECT_SHOW,
@@ -599,22 +615,19 @@ fn run_hook_thread() {
         )
     };
     if hook.is_invalid() {
-        drop(reader.stdin.take());
-        let _ = reader.wait();
         return;
     }
 
+    let mut reader: Option<Child> = None;
     let mut restored = Restored::default();
-    let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+    let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0).as_bool() } {
         if msg.hwnd.is_invalid() && msg.message == CHECK {
             if ON.load(Ordering::Relaxed) {
                 let h = HWND(msg.wParam.0 as *mut c_void);
-                if !restored.consume(h)
-                    && let Some(pipe) = reader.stdin.as_mut()
-                {
+                if !restored.consume(h) {
                     unsafe {
-                        present(h, pipe, &mut restored);
+                        present(h, &mut reader, &mut restored);
                     }
                 }
             }
@@ -629,8 +642,10 @@ fn run_hook_thread() {
     unsafe {
         let _ = UnhookWinEvent(hook);
     }
-    drop(reader.stdin.take());
-    let _ = reader.wait();
+    if let Some(mut child) = reader {
+        drop(child.stdin.take());
+        let _ = child.wait();
+    }
 }
 
 #[cfg(test)]

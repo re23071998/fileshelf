@@ -9,11 +9,11 @@ use fe_core::{
 };
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
-    menu::DropdownMenu as _,
+    menu::{DropdownMenu as _, PopupMenu},
     scroll::Scrollbar,
     status_bar::StatusBar,
     tooltip::Tooltip,
@@ -64,7 +64,7 @@ const RAIL_ITEM_BOX: f32 = 34.0;
 const RAIL_ICON_SIZE: f32 = 18.0;
 const RAIL_GAP: f32 = 4.0;
 
-const TAB_STRIP_HEIGHT: f32 = 32.0;
+const TAB_STRIP_HEIGHT: f32 = 34.0;
 const TAB_FONT_SIZE: f32 = 13.0;
 
 const BREADCRUMBS_HEIGHT: f32 = 22.0;
@@ -217,7 +217,53 @@ impl ExplorerShell {
             .child(icon.into().size(px(TOOLBAR_ICON_SIZE)).text_color(fg))
     }
 
-    pub(crate) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn open_title_menu_at(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+        let menu_view_state = self.menu_view_state(cx);
+        window.defer(cx, move |window, cx| {
+            let menu_shell = shell.clone();
+            let popup = PopupMenu::build(window, cx, move |menu, window, cx| match ix {
+                0 => populate_file_menu(menu, focus.clone(), menu_shell.clone(), window, cx),
+                1 => populate_edit_menu(menu, focus.clone(), menu_shell.clone(), cx),
+                2 => populate_sort_menu(menu, focus.clone(), menu_view_state, window, cx),
+                3 => populate_view_menu(menu, focus.clone(), menu_view_state, true),
+                4 => populate_go_menu(menu, focus.clone(), menu_shell.clone(), cx),
+                5 => populate_window_menu(menu, focus.clone(), menu_shell.clone(), window, cx),
+                6 => populate_help_menu(menu, focus.clone()),
+                _ => menu,
+            });
+            let popup_id = popup.entity_id();
+            popup.read(cx).focus_handle(cx).focus(window, cx);
+            let _ = shell.update(cx, |this, cx| {
+                let sub =
+                    cx.subscribe_in(&popup, window, move |this, _, _: &DismissEvent, _, cx| {
+                        if this
+                            .open_title_menu
+                            .as_ref()
+                            .is_some_and(|(_, cur, _)| cur.entity_id() == popup_id)
+                        {
+                            this.open_title_menu = None;
+                            cx.notify();
+                        }
+                    });
+                this.open_title_menu = Some((ix, popup, sub));
+                cx.notify();
+            });
+        });
+    }
+
+    pub(crate) fn render_title_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_maximized = matches!(window.window_bounds(), WindowBounds::Maximized(_));
         let active_tab = self.workspace.active_pane().active_tab();
         let folder_label = active_tab.title();
         let can_back = active_tab.can_go_back();
@@ -227,8 +273,6 @@ impl ExplorerShell {
         let sidebar_open = menu_view_state.sidebar_open;
         let tab_bar_open = menu_view_state.tab_bar_open;
         let right_panel_open = menu_view_state.right_panel_open;
-        let focus_for_menus = self.focus_handle.clone();
-        let shell_for_menus = cx.entity().downgrade();
 
         let menus = ["File", "Edit", "Sort", "View", "Go", "Window", "Help"];
 
@@ -236,7 +280,7 @@ impl ExplorerShell {
             div()
                 .relative()
                 .flex_1()
-                .min_w(px(240.0))
+                .min_w(px(120.0))
                 .max_w(px(460.0))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     this.handle_search_key_down(ev, window, cx);
@@ -263,7 +307,7 @@ impl ExplorerShell {
                     cx.stop_propagation();
                 })
                 .flex_1()
-                .min_w(px(240.0))
+                .min_w(px(120.0))
                 .max_w(px(460.0))
                 .h(px(COMMAND_CENTER_HEIGHT))
                 .px(px(8.0))
@@ -307,102 +351,96 @@ impl ExplorerShell {
                 .into_any_element()
         };
 
-        TitleBar::new().h(px(TITLE_BAR_HEIGHT)).child(
-            h_flex()
-                .w_full()
-                .h_full()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .pr(px(4.0))
-                // Left: Menus (File Edit Sort View Go Window Help) — rscode menubar.rs metrics
+        let title_bar_bg = cx.theme().title_bar;
+        let caption_fg = cx.theme().foreground;
+        let caption_hover_bg = cx.theme().secondary_hover;
+
+        h_flex()
+            .id("app-title-bar")
+            .w_full()
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .bg(title_bar_bg)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl(px(8.0))
+                    .pr(px(4.0))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .window_control_area(WindowControlArea::Drag)
+                // Left: Menus (File Edit Sort View Go Window Help) — glides on hover when open
                 .child(
                     h_flex()
                         .items_center()
                         .flex_shrink_0()
-                        .children(menus.into_iter().map(|label| {
-                            let focus = focus_for_menus.clone();
-                            let shell = shell_for_menus.clone();
-                            let btn = Button::new(ElementId::Name(format!("menu-{label}").into()))
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .min_w_0()
-                                .px(px(MENU_ITEM_PX))
-                                .h(px(MENU_ITEM_LINE_HEIGHT))
-                                .rounded(px(MENU_ITEM_RADIUS))
-                                .text_size(px(MENU_FONT_SIZE))
-                                .text_color(cx.theme().muted_foreground)
-                                .label(label);
+                        .children(menus.into_iter().enumerate().map(|(ix, label)| {
+                            let active_popup = self
+                                .open_title_menu
+                                .as_ref()
+                                .filter(|(open_ix, _, _)| *open_ix == ix)
+                                .map(|(_, popup, _)| popup.clone());
+                            let is_open = active_popup.is_some();
 
-                            let dropdown = match label {
-                                "File" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, window, cx| {
-                                        populate_file_menu(
-                                            menu,
-                                            focus.clone(),
-                                            shell.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ),
-                                "Edit" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, _, cx| {
-                                        populate_edit_menu(menu, focus.clone(), shell.clone(), cx)
-                                    },
-                                ),
-                                "Sort" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, window, cx| {
-                                        populate_sort_menu(
-                                            menu,
-                                            focus.clone(),
-                                            menu_view_state,
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ),
-                                "View" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, _, _| {
-                                        populate_view_menu(
-                                            menu,
-                                            focus.clone(),
-                                            menu_view_state,
-                                            true,
-                                        )
-                                    },
-                                ),
-                                "Go" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, _, cx| {
-                                        populate_go_menu(menu, focus.clone(), shell.clone(), cx)
-                                    },
-                                ),
-                                "Window" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, window, cx| {
-                                        populate_window_menu(
-                                            menu,
-                                            focus.clone(),
-                                            shell.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ),
-                                "Help" => btn.dropdown_menu_with_anchor(
-                                    Anchor::TopLeft,
-                                    move |menu, _, _| populate_help_menu(menu, focus.clone()),
-                                ),
-                                _ => unreachable!(),
-                            };
-
-                            div().occlude().child(dropdown).into_any_element()
+                            div()
+                                .id(ElementId::Name(format!("menu-wrap-{label}").into()))
+                                .relative()
+                                .occlude()
+                                .child(
+                                    Button::new(ElementId::Name(format!("menu-{label}").into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .min_w_0()
+                                        .px(px(MENU_ITEM_PX))
+                                        .h(px(MENU_ITEM_LINE_HEIGHT))
+                                        .rounded(px(MENU_ITEM_RADIUS))
+                                        .text_size(px(MENU_FONT_SIZE))
+                                        .selected(is_open)
+                                        .label(label)
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let already_open = this
+                                                .open_title_menu
+                                                .as_ref()
+                                                .is_some_and(|(cur, _, _)| *cur == ix);
+                                            if already_open {
+                                                this.open_title_menu = None;
+                                                cx.notify();
+                                            } else {
+                                                this.open_title_menu_at(ix, window, cx);
+                                            }
+                                        })),
+                                )
+                                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                                    if *hovered
+                                        && this
+                                            .open_title_menu
+                                            .as_ref()
+                                            .is_some_and(|(cur, _, _)| *cur != ix)
+                                    {
+                                        this.open_title_menu_at(ix, window, cx);
+                                    }
+                                }))
+                                .when_some(active_popup, |el, popup| {
+                                    el.child(deferred(
+                                        anchored()
+                                            .anchor(Anchor::TopLeft)
+                                            .snap_to_window_with_margin(px(8.0))
+                                            .child(div().occlude().top_1().child(popup)),
+                                    ))
+                                })
+                                .into_any_element()
                         })),
                 )
                 // Center: Navigation buttons (left of search) + flexible awacode-style search bar
@@ -468,11 +506,7 @@ impl ExplorerShell {
                         .flex_shrink_0()
                         .child(Self::render_toolbar_icon_button(
                             "title-toggle-sidebar",
-                            if sidebar_open {
-                                IconName::PanelLeftClose
-                            } else {
-                                IconName::PanelLeft
-                            },
+                            IconName::PanelLeft,
                             sidebar_open,
                             false,
                             "Toggle Left Sidebar (Ctrl+B, double-click to hide)",
@@ -502,11 +536,7 @@ impl ExplorerShell {
                         ))
                         .child(Self::render_toolbar_icon_button(
                             "title-toggle-right-panel",
-                            if right_panel_open {
-                                IconName::PanelRightClose
-                            } else {
-                                IconName::PanelRight
-                            },
+                            IconName::PanelRight,
                             right_panel_open,
                             false,
                             "Toggle Right Panel (Preview & Properties)",
@@ -519,7 +549,109 @@ impl ExplorerShell {
                             cx,
                         )),
                 ),
-        )
+            )
+            // Native-style Windows 11 caption controls (46 px wide) with WindowControlArea.
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("win-ctrl-min")
+                            .w(px(46.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(caption_fg)
+                            .window_control_area(WindowControlArea::Min)
+                            .hover(move |s| s.bg(caption_hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(|_, window, _| {
+                                window.minimize_window();
+                            })
+                            .child(div().w(px(10.0)).h(px(1.0)).bg(caption_fg)),
+                    )
+                    .child(
+                        div()
+                            .id("win-ctrl-max")
+                            .w(px(46.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(caption_fg)
+                            .window_control_area(WindowControlArea::Max)
+                            .hover(move |s| s.bg(caption_hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(|_, window, _| {
+                                window.zoom_window();
+                            })
+                            .child(if is_maximized {
+                                div()
+                                    .relative()
+                                    .size(px(10.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right_0()
+                                            .size(px(8.0))
+                                            .border_1()
+                                            .border_color(caption_fg)
+                                            .rounded(px(1.0)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom_0()
+                                            .left_0()
+                                            .size(px(8.0))
+                                            .bg(title_bar_bg)
+                                            .border_1()
+                                            .border_color(caption_fg)
+                                            .rounded(px(1.0)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size(px(10.0))
+                                    .border_1()
+                                    .border_color(caption_fg)
+                                    .rounded(px(1.0))
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("win-ctrl-close")
+                            .w(px(46.0))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(caption_fg)
+                            .window_control_area(WindowControlArea::Close)
+                            .hover(|s| s.bg(rgb(0xe81123)).text_color(white()))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(|_, window, cx| {
+                                window.defer(cx, |window, _| {
+                                    window.remove_window();
+                                });
+                            })
+                            .child(Icon::new(IconName::Close).size(px(14.0))),
+                    ),
+            )
     }
 
     pub(crate) fn quick_access_icon(item: &fe_core::QuickAccessItem) -> AssetIcon {
@@ -742,6 +874,32 @@ impl ExplorerShell {
             }))
     }
 
+    fn wrap_rail_indicator(
+        item: impl IntoElement,
+        is_active: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_active, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .w(px(3.0))
+                        .h(px(18.0))
+                        .rounded_r(px(2.0))
+                        .bg(cx.theme().foreground),
+                )
+            })
+            .child(item)
+            .into_any_element()
+    }
+
     fn render_sidebar_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_path = self.workspace.active_pane().active_tab().path().to_path_buf();
         let top_items = self.visible_explorer_top_items();
@@ -800,7 +958,7 @@ impl ExplorerShell {
                                         };
                                         let ctx_target = target_path.clone();
 
-                                        div()
+                                        let btn = div()
                                             .id(id)
                                             .size(px(RAIL_ITEM_BOX))
                                             .flex()
@@ -878,7 +1036,8 @@ impl ExplorerShell {
                                                 Icon::new(icon)
                                                     .size(px(RAIL_ICON_SIZE))
                                                     .text_color(icon_color),
-                                            )
+                                            );
+                                        Self::wrap_rail_indicator(btn, is_active, cx)
                                     },
                                 ))
                             })
@@ -1116,8 +1275,12 @@ impl ExplorerShell {
                                                         Icon::new(Self::quick_access_icon(item))
                                                             .size(px(RAIL_ICON_SIZE))
                                                             .text_color(icon_color),
-                                                    )
-                                                    .into_any_element();
+                                                    );
+                                                let btn = Self::wrap_rail_indicator(
+                                                    btn,
+                                                    is_active,
+                                                    cx,
+                                                );
 
                                                 let after_slot = self
                                                     .render_quick_access_drop_slot(
@@ -1164,7 +1327,7 @@ impl ExplorerShell {
                                         cx.theme().muted_foreground
                                     };
 
-                                    v_flex()
+                                    let btn = v_flex()
                                         .id(id)
                                         .w(px(36.0))
                                         .py(px(4.0))
@@ -1280,7 +1443,8 @@ impl ExplorerShell {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(fg)
                                                 .child(short_label),
-                                        )
+                                        );
+                                    Self::wrap_rail_indicator(btn, is_active, cx)
                                 }))
                             }),
                     ),
@@ -2006,6 +2170,8 @@ impl ExplorerShell {
                     .h(px(TAB_STRIP_HEIGHT))
                     .w_full()
                     .bg(cx.theme().tab_bar)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .items_center()
                     .justify_between()
                     .child(
@@ -2050,9 +2216,13 @@ impl ExplorerShell {
                                     .id(ElementId::Name(format!("tab-{pane_key}-{tab_id}").into()))
                                     .relative()
                                     .h_full()
-                                    .px(px(10.0))
-                                    .gap(px(6.0))
+                                    .min_w(px(110.0))
+                                    .max_w(px(220.0))
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
                                     .items_center()
+                                    .cursor_pointer()
                                     .border_r_1()
                                     .border_color(cx.theme().border)
                                     .child(
@@ -2115,29 +2285,34 @@ impl ExplorerShell {
                                         },
                                     ))
                                     .when(is_selected, |this| {
-                                        this.bg(cx.theme().background).text_color(if is_active_pane {
-                                            cx.theme().foreground
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
+                                        let show_tab_indicator =
+                                            crate::settings::app_settings(cx).show_tab_indicator;
+                                        this.bg(cx.theme().background)
+                                            .text_color(if is_active_pane {
+                                                cx.theme().foreground
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            })
+                                            .when(show_tab_indicator, |this| {
+                                                this.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .left_0()
+                                                        .right_0()
+                                                        .h(px(2.0))
+                                                        .bg(if is_active_pane {
+                                                            cx.theme().primary
+                                                        } else {
+                                                            cx.theme().primary.opacity(0.35)
+                                                        }),
+                                                )
+                                            })
                                     })
                                     .when(!is_selected, |this| {
                                         this.bg(cx.theme().tab_bar)
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .bottom_0()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .h(px(1.0))
-                                                    .bg(cx.theme().border),
-                                            )
                                             .text_color(cx.theme().muted_foreground)
-                                            .hover(|style| {
-                                                style
-                                                    .bg(cx.theme().secondary_hover)
-                                                    .text_color(cx.theme().foreground)
-                                            })
+                                            .hover(|style| style.bg(cx.theme().accent))
                                             .on_drag_move::<DraggedItems>(cx.listener(
                                                 move |this,
                                                       ev: &DragMoveEvent<DraggedItems>,
@@ -2221,8 +2396,9 @@ impl ExplorerShell {
                                     }))
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
                                             .text_size(px(TAB_FONT_SIZE))
-                                            .max_w(px(160.0))
                                             .truncate()
                                             .child(tab.title()),
                                     )
@@ -2260,8 +2436,6 @@ impl ExplorerShell {
                                     .flex_1()
                                     .items_center()
                                     .px(px(4.0))
-                                    .border_b_1()
-                                    .border_color(cx.theme().border)
                                     .child(Self::render_toolbar_icon_button(
                                         ElementId::Name(format!("new-tab-{pane_key}").into()),
                                         IconName::Plus,
@@ -2281,8 +2455,6 @@ impl ExplorerShell {
                             .items_center()
                             .gap(px(TOOLBAR_BUTTON_GAP))
                             .px(px(6.0))
-                            .border_b_1()
-                            .border_color(cx.theme().border)
                             .flex_shrink_0()
                             .child(Self::render_toolbar_icon_button(
                                 ElementId::Name(format!("split-h-{pane_key}").into()),

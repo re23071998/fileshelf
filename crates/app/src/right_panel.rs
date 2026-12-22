@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::shell::{ExplorerShell, image_cache_key};
 
-const TAB_STRIP_HEIGHT: f32 = 32.0;
+const TAB_STRIP_HEIGHT: f32 = 34.0;
 
 #[derive(Default)]
 pub(crate) struct RightPanelState {
