@@ -73,6 +73,90 @@ const BREADCRUMBS_FONT_SIZE: f32 = 12.0;
 const ROW_HEIGHT: f32 = 22.0;
 const ROW_FONT_SIZE: f32 = 13.0;
 const ROW_ICON_SIZE: f32 = 16.0;
+
+fn selection_bg(is_active_pane: bool, theme: &gpui_kit::component::Theme) -> Hsla {
+    if is_active_pane {
+        theme.table_active
+    } else {
+        theme.secondary_hover
+    }
+}
+
+fn selection_border(is_active_pane: bool, theme: &gpui_kit::component::Theme) -> Hsla {
+    if is_active_pane {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    }
+}
+
+fn approx_char_width_12px(ch: char) -> f32 {
+    match ch {
+        ' ' => 3.3,
+        'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => 3.2,
+        'j' | 't' | 'f' | 'r' | '-' | '(' | ')' | '[' | ']' | '/' | '\\' => 4.3,
+        '_' => 5.8,
+        '0'..='9' => 6.6,
+        'w' | 'm' | 'W' | 'M' | '@' | '%' => 9.5,
+        'A'..='Z' => 7.5,
+        c if c.is_ascii() => 6.3,
+        _ => 11.5,
+    }
+}
+
+/// Inserts a line break at a natural filename boundary (space, `_`, `-`, `/`, `.ext`, or camelCase)
+/// when a 2-line grid label would otherwise wrap mid-word and leave a 1-2 character orphan.
+fn wrap_grid_label(name: &str, max_width_px: f32) -> String {
+    let limit = (max_width_px - 4.0).max(24.0);
+    let total_w: f32 = name.chars().map(approx_char_width_12px).sum();
+    if total_w <= limit {
+        return name.to_string();
+    }
+
+    let mut best_break: Option<(usize, bool)> = None; // (byte_idx, drop_leading_space)
+    let mut width = 0.0f32;
+    let mut prev: Option<char> = None;
+
+    for (idx, ch) in name.char_indices() {
+        // Break BEFORE `.` (keep extension together) or camelCase uppercase transition.
+        if idx > 0 && width <= limit {
+            let is_dot_break = ch == '.';
+            let is_camel_break = prev.is_some_and(|p| p.is_ascii_lowercase()) && ch.is_ascii_uppercase();
+            if is_dot_break || is_camel_break {
+                best_break = Some((idx, false));
+            }
+        }
+
+        width += approx_char_width_12px(ch);
+        if width > limit {
+            break;
+        }
+
+        // Break AFTER space or separator (`_`, `-`, `/`).
+        let next_idx = idx + ch.len_utf8();
+        if next_idx < name.len() {
+            if ch == ' ' {
+                best_break = Some((idx, true));
+            } else if matches!(ch, '_' | '-' | '/') {
+                best_break = Some((next_idx, false));
+            }
+        }
+        prev = Some(ch);
+    }
+
+    if let Some((split_at, trim_space)) = best_break {
+        let left = &name[..split_at];
+        let right = if trim_space {
+            name[split_at..].trim_start()
+        } else {
+            &name[split_at..]
+        };
+        if !left.is_empty() && !right.is_empty() {
+            return format!("{left}\n{right}");
+        }
+    }
+    name.to_string()
+}
 const ROW_INSET_X: f32 = 2.0;
 
 const STATUS_BAR_HEIGHT: f32 = 26.0;
@@ -2467,9 +2551,9 @@ impl ExplorerShell {
                         SortField::Name,
                         sort_field,
                         sort_order,
-                        px(220.0),
+                        px(300.0),
                         1.0,
-                        0.05,
+                        0.02,
                         true,
                         cx,
                     ))
@@ -2480,9 +2564,9 @@ impl ExplorerShell {
                             SortField::Modified,
                             sort_field,
                             sort_order,
-                            px(144.0),
+                            px(132.0),
                             0.0,
-                            1.0,
+                            1.5,
                             true,
                             cx,
                         ))
@@ -2492,9 +2576,9 @@ impl ExplorerShell {
                             SortField::Type,
                             sort_field,
                             sort_order,
-                            px(240.0),
-                            0.35,
-                            1.0,
+                            px(200.0),
+                            0.25,
+                            1.8,
                             false,
                             cx,
                         ))
@@ -2510,9 +2594,9 @@ impl ExplorerShell {
                             SortField::Modified,
                             sort_field,
                             sort_order,
-                            px(144.0),
+                            px(132.0),
                             0.0,
-                            1.0,
+                            1.5,
                             true,
                             cx,
                         ))
@@ -2526,9 +2610,9 @@ impl ExplorerShell {
                             SortField::Type,
                             sort_field,
                             sort_order,
-                            if is_recycle_bin { px(200.0) } else { px(114.0) },
+                            if is_recycle_bin { px(180.0) } else { px(100.0) },
                             0.0,
-                            1.0,
+                            1.8,
                             true,
                             cx,
                         ))
@@ -2538,9 +2622,9 @@ impl ExplorerShell {
                             SortField::Size,
                             sort_field,
                             sort_order,
-                            px(94.0),
+                            px(82.0),
                             0.0,
-                            1.0,
+                            1.3,
                             false,
                             cx,
                         ))
@@ -2986,8 +3070,13 @@ impl ExplorerShell {
                                                         d.opacity(0.5)
                                                     })
                                                     .when(!is_selected && is_focused, |d| {
-                                                        d.border_2()
-                                                            .border_color(cx.theme().primary)
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
+                                                        d.border_2().border_color(selection_border(
+                                                            is_active_pane,
+                                                            cx.theme(),
+                                                        ))
                                                     })
                                                     .cursor_pointer()
                                                     .child(visual)
@@ -3013,17 +3102,26 @@ impl ExplorerShell {
                                                         )
                                                     })
                                                     .when(is_selected, |d| {
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
+                                                        let overlay_alpha =
+                                                            if is_active_pane { 0.35 } else { 0.45 };
                                                         d.child(
                                                             div()
                                                                 .absolute()
                                                                 .inset_0()
                                                                 .rounded(px(4.0))
                                                                 .border_2()
-                                                                .border_color(cx.theme().primary)
-                                                                .bg(cx
-                                                                    .theme()
-                                                                    .table_active
-                                                                    .opacity(0.35)),
+                                                                .border_color(selection_border(
+                                                                    is_active_pane,
+                                                                    cx.theme(),
+                                                                ))
+                                                                .bg(selection_bg(
+                                                                    is_active_pane,
+                                                                    cx.theme(),
+                                                                )
+                                                                .opacity(overlay_alpha)),
                                                         )
                                                     })
                                                     .when_some(
@@ -3261,12 +3359,25 @@ impl ExplorerShell {
                                                         t.opacity(0.5)
                                                     })
                                                     .when(is_selected, |t| {
-                                                        t.bg(cx.theme().table_active)
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
+                                                        t.bg(selection_bg(
+                                                            is_active_pane,
+                                                            cx.theme(),
+                                                        ))
                                                     })
                                                     .when(!is_selected, |t| {
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
                                                         t.when(is_focused, |t| {
-                                                            t.border_1()
-                                                                .border_color(cx.theme().primary)
+                                                            t.border_1().border_color(
+                                                                selection_border(
+                                                                    is_active_pane,
+                                                                    cx.theme(),
+                                                                ),
+                                                            )
                                                         })
                                                         .hover(|s| s.bg(cx.theme().table_hover))
                                                     })
@@ -3467,19 +3578,19 @@ impl ExplorerShell {
                                                                 .line_height(px(15.0))
                                                                 .text_center()
                                                                 .overflow_hidden()
+                                                                .text_ellipsis()
                                                                 .line_clamp(2)
                                                                 .text_color(if entry.is_hidden() {
                                                                     cx.theme().muted_foreground
                                                                 } else {
                                                                     cx.theme().foreground
                                                                 })
-                                                                .child(
-                                                                    entry
-                                                                        .display_name(
-                                                                            show_extensions,
-                                                                        )
-                                                                        .to_string(),
-                                                                )
+                                                                .child(wrap_grid_label(
+                                                                    &entry.display_name(
+                                                                        show_extensions,
+                                                                    ),
+                                                                    PHOTO_OTHER_W - 12.0,
+                                                                ))
                                                         },
                                                     );
                                                 row_el = row_el.child(tile);
@@ -3525,8 +3636,7 @@ impl ExplorerShell {
                             .into_any_element()
                     } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
                         let grid_metrics = tab_view_settings.icon_grid_metrics(view_mode);
-                        let tile_w_f32: f32 = grid_metrics.tile_w;
-                        let tile_w = px(tile_w_f32);
+                        let min_tile_w: f32 = grid_metrics.tile_w;
                         let icon_px = grid_metrics.icon_px;
                         let thumb_req_px = grid_metrics.thumb_request_px;
                         let min_gap: f32 = grid_metrics.min_gap;
@@ -3537,17 +3647,16 @@ impl ExplorerShell {
                             .as_ref()
                             .map(|c| c.get())
                             .unwrap_or(1024.0);
-                        let inner_w = (pane_w - pad_x * 2.0).max(tile_w_f32);
+                        let inner_w = (pane_w - pad_x * 2.0).max(min_tile_w);
                         let cols =
-                            (((inner_w + min_gap) / (tile_w_f32 + min_gap)).floor() as usize)
+                            (((inner_w + min_gap) / (min_tile_w + min_gap)).floor() as usize)
                                 .max(1);
-                        let col_gap_f32 = if cols > 1 {
-                            ((inner_w - (cols as f32) * tile_w_f32) / ((cols - 1) as f32))
-                                .max(min_gap)
-                        } else {
-                            min_gap
-                        };
-                        let col_gap = px(col_gap_f32.floor());
+                        let col_gap = px(min_gap);
+                        let tile_w_f32 =
+                            ((inner_w - ((cols - 1) as f32) * min_gap) / (cols as f32))
+                                .floor()
+                                .max(min_tile_w);
+                        let tile_w = px(tile_w_f32);
 
                         let shell_for_measure = cx.entity().downgrade();
                         let measure_canvas = width_cell.map(|cell| {
@@ -3951,12 +4060,25 @@ impl ExplorerShell {
                                                         tile.opacity(0.5)
                                                     })
                                                     .when(is_selected, |tile| {
-                                                        tile.bg(cx.theme().table_active)
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
+                                                        tile.bg(selection_bg(
+                                                            is_active_pane,
+                                                            cx.theme(),
+                                                        ))
                                                     })
                                                     .when(!is_selected, |tile| {
+                                                        let is_active_pane =
+                                                            this.workspace.active_pane_id()
+                                                                == pane_id;
                                                         tile.when(is_focused, |tile| {
-                                                            tile.border_1()
-                                                                .border_color(cx.theme().primary)
+                                                            tile.border_1().border_color(
+                                                                selection_border(
+                                                                    is_active_pane,
+                                                                    cx.theme(),
+                                                                ),
+                                                            )
                                                         })
                                                         .hover(|style| {
                                                             style.bg(cx.theme().table_hover)
@@ -4155,19 +4277,19 @@ impl ExplorerShell {
                                                                 .line_height(px(15.0))
                                                                 .text_center()
                                                                 .overflow_hidden()
+                                                                .text_ellipsis()
                                                                 .line_clamp(2)
                                                                 .text_color(if entry.is_hidden() {
                                                                     cx.theme().muted_foreground
                                                                 } else {
                                                                     cx.theme().foreground
                                                                 })
-                                                                .child(
-                                                                    entry
-                                                                        .display_name(
-                                                                            show_extensions,
-                                                                        )
-                                                                        .to_string(),
-                                                                )
+                                                                .child(wrap_grid_label(
+                                                                    &entry.display_name(
+                                                                        show_extensions,
+                                                                    ),
+                                                                    tile_w_f32 - 12.0,
+                                                                ))
                                                         },
                                                     )
                                             }))
@@ -4517,15 +4639,29 @@ impl ExplorerShell {
                                                                             row.opacity(0.5)
                                                                         })
                                                                         .when(is_selected, |row| {
-                                                                            row.bg(cx.theme().table_active)
+                                                                            let is_active_pane =
+                                                                                this.workspace.active_pane_id()
+                                                                                    == pane_id;
+                                                                            row.bg(selection_bg(
+                                                                                is_active_pane,
+                                                                                cx.theme(),
+                                                                            ))
                                                                         })
                                                                         .when(!is_selected, |row| {
+                                                                            let is_active_pane =
+                                                                                this.workspace.active_pane_id()
+                                                                                    == pane_id;
                                                                             row.when(is_in_chain, |row| {
                                                                                 row.bg(cx.theme().table_hover)
                                                                             })
                                                                             .when(is_focused, |row| {
                                                                                 row.border_1()
-                                                                                    .border_color(cx.theme().primary)
+                                                                                    .border_color(
+                                                                                        selection_border(
+                                                                                            is_active_pane,
+                                                                                            cx.theme(),
+                                                                                        ),
+                                                                                    )
                                                                             })
                                                                             .hover(|style| {
                                                                                 style.bg(
@@ -4969,21 +5105,31 @@ impl ExplorerShell {
                                                 .when(this.cut_paths.contains(&entry_path), |row| {
                                                     row.opacity(0.5)
                                                 })
-                                                .when(is_selected, |this| {
-                                                    this.bg(cx.theme().table_active)
+                                                .when(is_selected, |this_el| {
+                                                    let is_active_pane =
+                                                        this.workspace.active_pane_id() == pane_id;
+                                                    this_el
+                                                        .bg(selection_bg(is_active_pane, cx.theme()))
                                                         .text_color(cx.theme().foreground)
                                                 })
-                                                .when(!is_selected, |this| {
-                                                    this.when(ix % 2 == 1, |row| {
-                                                        row.bg(cx.theme().secondary.opacity(0.28))
-                                                    })
-                                                    .when(is_focused, |row| {
-                                                        row.border_1()
-                                                            .border_color(cx.theme().primary)
-                                                    })
-                                                    .hover(|style| {
-                                                        style.bg(cx.theme().table_hover)
-                                                    })
+                                                .when(!is_selected, |this_el| {
+                                                    let is_active_pane =
+                                                        this.workspace.active_pane_id() == pane_id;
+                                                    this_el
+                                                        .when(ix % 2 == 1, |row| {
+                                                            row.bg(cx.theme().secondary.opacity(0.28))
+                                                        })
+                                                        .when(is_focused, |row| {
+                                                            row.border_1().border_color(
+                                                                selection_border(
+                                                                    is_active_pane,
+                                                                    cx.theme(),
+                                                                ),
+                                                            )
+                                                        })
+                                                        .hover(|style| {
+                                                            style.bg(cx.theme().table_hover)
+                                                        })
                                                 })
                                                 .when(!is_renaming, |row| {
                                                     let payload = DraggedItems::from_selection(
@@ -5154,15 +5300,33 @@ impl ExplorerShell {
                                                 ))
                                                 .child(
                                                     h_flex()
-                                                        .flex_basis(px(220.0))
+                                                        .relative()
+                                                        .h_full()
+                                                        .flex_basis(px(300.0))
                                                         .flex_grow(1.0)
-                                                        .flex_shrink(0.05)
+                                                        .flex_shrink(0.02)
                                                         .min_w_0()
                                                         .overflow_hidden()
                                                         .px(px(8.0))
                                                         .pl(px(8.0 + indent_px))
                                                         .gap(px(6.0))
                                                         .items_center()
+                                                        .when(is_tree_details && *depth > 0, |row| {
+                                                            let guide_color =
+                                                                cx.theme().sidebar_border;
+                                                            row.children((0..*depth).map(|level| {
+                                                                div()
+                                                                    .absolute()
+                                                                    .top_0()
+                                                                    .bottom_0()
+                                                                    .left(px(
+                                                                        8.0 + (level as f32) * 16.0
+                                                                            + 7.5,
+                                                                    ))
+                                                                    .w(px(1.0))
+                                                                    .bg(guide_color)
+                                                            }))
+                                                        })
                                                         .when(is_tree_details, |row| {
                                                             let chev_path = entry_path.clone();
                                                             row.child(
@@ -5290,9 +5454,9 @@ impl ExplorerShell {
                                                         .unwrap_or_default();
                                                     row.child(
                                                         div()
-                                                            .flex_basis(px(144.0))
+                                                            .flex_basis(px(132.0))
                                                             .flex_grow_0()
-                                                            .flex_shrink(1.0)
+                                                            .flex_shrink(1.5)
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .px(px(8.0))
@@ -5303,9 +5467,9 @@ impl ExplorerShell {
                                                     )
                                                     .child(
                                                         div()
-                                                            .flex_basis(px(240.0))
-                                                            .flex_grow(0.35)
-                                                            .flex_shrink(1.0)
+                                                            .flex_basis(px(200.0))
+                                                            .flex_grow(0.25)
+                                                            .flex_shrink(1.8)
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .px(px(8.0))
@@ -5318,9 +5482,9 @@ impl ExplorerShell {
                                                 .when(!is_accessed_view, |row| {
                                                     row.child(
                                                         div()
-                                                            .flex_basis(px(144.0))
+                                                            .flex_basis(px(132.0))
                                                             .flex_grow_0()
-                                                            .flex_shrink(1.0)
+                                                            .flex_shrink(1.5)
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .px(px(8.0))
@@ -5336,12 +5500,12 @@ impl ExplorerShell {
                                                     .child(
                                                         div()
                                                             .flex_basis(if is_recycle_bin {
-                                                                px(200.0)
+                                                                px(180.0)
                                                             } else {
-                                                                px(114.0)
+                                                                px(100.0)
                                                             })
                                                             .flex_grow_0()
-                                                            .flex_shrink(1.0)
+                                                            .flex_shrink(1.8)
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .px(px(8.0))
@@ -5361,9 +5525,9 @@ impl ExplorerShell {
                                                     )
                                                     .child(
                                                         div()
-                                                            .flex_basis(px(94.0))
+                                                            .flex_basis(px(82.0))
                                                             .flex_grow_0()
-                                                            .flex_shrink(1.0)
+                                                            .flex_shrink(1.3)
                                                             .min_w_0()
                                                             .overflow_hidden()
                                                             .px(px(8.0))

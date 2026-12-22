@@ -868,54 +868,139 @@ impl ExplorerShell {
             })
             .unwrap_or((false, false));
 
-        let mut subdirs: Vec<(String, PathBuf)> =
+        let is_archive = crate::archive_view::split(&dir).is_some();
+        let mut subdirs: Vec<(String, PathBuf, String)> =
             if let Some((archive, inner)) = crate::archive_view::split(&dir) {
                 crate::archive_view::list_inside(&archive, &inner)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|e| e.is_dir() && (show_dotfiles || !e.is_dotfile()))
-                    .map(|e| (e.name().to_string(), e.path().to_path_buf()))
+                    .map(|e| {
+                        let key = crate::shell::icon_cache_key(&e);
+                        (e.name().to_string(), e.path().to_path_buf(), key)
+                    })
                     .collect()
             } else {
-                fe_win::list_directory(&dir, SortField::Name, SortOrder::Asc, show_hidden, show_dotfiles)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|e| e.is_dir())
-                    .map(|e| (e.name().to_string(), e.path().to_path_buf()))
-                    .collect()
+                fe_win::list_directory(
+                    &dir,
+                    SortField::Name,
+                    SortOrder::Asc,
+                    show_hidden,
+                    show_dotfiles,
+                )
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.is_dir())
+                .map(|e| {
+                    let key = crate::shell::icon_cache_key(&e);
+                    (e.name().to_string(), e.path().to_path_buf(), key)
+                })
+                .collect()
             };
         subdirs.sort_by(|a, b| fe_core::natural_cmp(&a.0, &b.0));
+
+        // Pre-request any uncached Windows shell folder icons so custom desktop.ini icons
+        // (Desktop, Documents, Downloads, Pictures, etc.) appear immediately or pop in on load.
+        if !is_archive {
+            for (_, child_path, cache_key) in &subdirs {
+                if !self.icon_cache.contains_key(cache_key) {
+                    self.icon_pool.request(
+                        cache_key.clone(),
+                        child_path.clone(),
+                        24,
+                        fe_win::ImageKind::Icon,
+                    );
+                }
+            }
+        }
 
         let focus = self.focus_handle.clone();
         let shell = cx.entity().downgrade();
         let anchor_pos = point(position.x, position.y + px(8.0));
+        // Compute remaining height below the path bar (leaving room for PopupMenu padding and the
+        // 6px snap_to_window margin) so the menu never overflows and gets pushed up over the bar.
+        let max_h = (window.viewport_size().height - anchor_pos.y - px(24.0)).max(px(160.0));
         let active_key = active_child.as_deref().map(fe_core::normalize_folder_key);
 
         self.show_context_menu(anchor_pos, window, cx, move |mut menu, _, _| {
             menu = menu
                 .action_context(focus.clone())
-                .min_w(px(190.0))
-                .max_h(px(360.0))
+                .min_w(px(200.0))
+                .max_h(max_h)
                 .scrollable(true);
             if subdirs.is_empty() {
                 return menu.item(PopupMenuItem::new("(No subfolders)").disabled(true));
             }
-            for (name, child_path) in subdirs {
+            for (name, child_path, cache_key) in subdirs {
                 let is_active = active_key
                     .as_deref()
                     .is_some_and(|k| k == fe_core::normalize_folder_key(&child_path));
                 let s = shell.clone();
+                let s_icon = shell.clone();
                 let target = child_path.clone();
+                let label: SharedString = name.into();
                 menu = menu.item(
-                    PopupMenuItem::new(name)
-                        .icon(Icon::new(IconName::Folder).size(px(14.0)))
-                        .checked(is_active)
-                        .on_click(move |_, window, cx| {
-                            let target = target.clone();
-                            let _ = s.update(cx, |shell, cx| {
-                                shell.navigate_pane(pane_id, target, window, cx);
-                            });
-                        }),
+                    PopupMenuItem::element(move |_, cx| {
+                        let shell_icon = s_icon.upgrade().and_then(|sh| {
+                            let guard = sh.read(cx);
+                            guard
+                                .icon_cache
+                                .get(&cache_key)
+                                .and_then(|o| o.clone())
+                                .or_else(|| {
+                                    guard
+                                        .icon_cache
+                                        .get("__folder__@24")
+                                        .and_then(|o| o.clone())
+                                })
+                        });
+                        let icon_el: AnyElement = if let Some(img_arc) = shell_icon {
+                            img(img_arc)
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .object_fit(ObjectFit::Contain)
+                                .flex_shrink_0()
+                                .into_any_element()
+                        } else {
+                            Icon::new(IconName::Folder)
+                                .size(px(14.0))
+                                .text_color(cx.theme().foreground)
+                                .flex_shrink_0()
+                                .into_any_element()
+                        };
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_el),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(if is_active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(label.clone()),
+                            )
+                    })
+                    .checked(is_active)
+                    .on_click(move |_, window, cx| {
+                        let target = target.clone();
+                        let _ = s.update(cx, |shell, cx| {
+                            shell.navigate_pane(pane_id, target, window, cx);
+                        });
+                    }),
                 );
             }
             menu

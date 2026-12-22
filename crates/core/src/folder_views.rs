@@ -128,11 +128,9 @@ impl FolderViewSettings {
             .find(|&bucket| bucket >= icon_px)
             .unwrap_or(256);
 
-        let row_h = if spacing < 8 {
-            icon_px as f32 + 42.0 + (spacing as f32 * 1.5)
-        } else {
-            icon_px as f32 + 46.0 + spacing as f32
-        };
+        // Tile height is icon_px + 46px (6px top/bottom padding + 4px gap + 30px 2-line label).
+        // Always reserve at least that height plus spacing so selection highlights never overlap vertically.
+        let row_h = icon_px as f32 + 46.0 + spacing as f32;
         let tile_row_units = ((row_h / GRID_UNIT).ceil() as usize).max(16);
 
         IconGridMetrics {
@@ -555,5 +553,18 @@ mod tests {
         assert_eq!(large.tile_w, 136.0);
         assert_eq!(large.min_gap, 8.0);
         assert_eq!(large.thumb_request_px, 96);
+
+        let tight = FolderViewSettings {
+            icons_spacing: 0,
+            large_icons_spacing: 0,
+            ..Default::default()
+        };
+        for mode in [ViewMode::Icons, ViewMode::LargeIcons] {
+            let m = tight.icon_grid_metrics(mode);
+            assert!(
+                (m.tile_row_units as f32 * 4.0) >= (m.icon_px as f32 + 46.0),
+                "row height must not be smaller than tile height at spacing 0"
+            );
+        }
     }
 }
