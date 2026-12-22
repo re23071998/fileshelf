@@ -2864,6 +2864,22 @@ impl ExplorerShell {
         .detach();
     }
 
+    fn sync_jump_list(&self) {
+        if self.dry_run {
+            return;
+        }
+        let items: Vec<(String, PathBuf)> = self
+            .quick_access
+            .iter()
+            .map(|item| (item.name().to_string(), item.path().to_path_buf()))
+            .collect();
+        fe_win::sta::run(move |_| {
+            if let Err(err) = fe_win::jump_list::update(&items) {
+                log::warn!("jump_list::update failed: {err}");
+            }
+        });
+    }
+
     pub(crate) fn refresh_quick_access(&self, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<QuickAccessItem>>(1);
@@ -2874,6 +2890,7 @@ impl ExplorerShell {
             if let Some(items) = cx.background_spawn(async move { rx.recv().ok() }).await {
                 let _ = this.update(cx, |shell, cx| {
                     shell.quick_access = items;
+                    shell.sync_jump_list();
                     cx.notify();
                 });
             }
@@ -2942,6 +2959,7 @@ impl ExplorerShell {
         if !changed {
             return;
         }
+        self.sync_jump_list();
         cx.notify();
         if self.dry_run || to_pin.is_empty() {
             return;
@@ -2968,6 +2986,7 @@ impl ExplorerShell {
         let insert_at = if to_slot > from { to_slot - 1 } else { to_slot }
             .min(self.quick_access.len());
         self.quick_access.insert(insert_at, item);
+        self.sync_jump_list();
         cx.notify();
     }
 
@@ -2979,6 +2998,7 @@ impl ExplorerShell {
         if self.quick_access.len() == before {
             return;
         }
+        self.sync_jump_list();
         cx.notify();
         if self.dry_run {
             return;

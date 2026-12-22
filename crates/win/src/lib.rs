@@ -8,6 +8,7 @@ pub mod drives;
 pub mod explorer_catch;
 pub mod fileops;
 pub mod icons;
+pub mod jump_list;
 pub mod known;
 pub mod listing;
 pub mod localized;

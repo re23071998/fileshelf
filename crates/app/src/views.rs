@@ -90,6 +90,12 @@ fn selection_border(is_active_pane: bool, theme: &gpui_kit::component::Theme) ->
     }
 }
 
+const HIDDEN_ICON_OPACITY: f32 = 0.55;
+
+fn is_dimmed_entry(entry: &FileEntry) -> bool {
+    entry.is_hidden() || entry.is_dotfile()
+}
+
 fn approx_char_width_12px(ch: char) -> f32 {
     match ch {
         ' ' => 3.3,
@@ -3079,7 +3085,14 @@ impl ExplorerShell {
                                                         ))
                                                     })
                                                     .cursor_pointer()
-                                                    .child(visual)
+                                                    .child(
+                                                        div()
+                                                            .size_full()
+                                                            .when(is_dimmed_entry(entry), |d| {
+                                                                d.opacity(HIDDEN_ICON_OPACITY)
+                                                            })
+                                                            .child(visual),
+                                                    )
                                                     .when(is_video, |d| {
                                                         d.child(
                                                             div()
@@ -3554,7 +3567,14 @@ impl ExplorerShell {
                                                             }
                                                         },
                                                     ))
-                                                    .child(icon_el)
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .when(is_dimmed_entry(entry), |d| {
+                                                                d.opacity(HIDDEN_ICON_OPACITY)
+                                                            })
+                                                            .child(icon_el),
+                                                    )
                                                     .child(
                                                         if let Some(rename_el) = this
                                                             .render_inline_rename_input(
@@ -3580,7 +3600,7 @@ impl ExplorerShell {
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
                                                                 .line_clamp(2)
-                                                                .text_color(if entry.is_hidden() {
+                                                                .text_color(if is_dimmed_entry(entry) {
                                                                     cx.theme().muted_foreground
                                                                 } else {
                                                                     cx.theme().foreground
@@ -4253,7 +4273,14 @@ impl ExplorerShell {
                                                             }
                                                         },
                                                     ))
-                                                    .child(icon_el)
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .when(is_dimmed_entry(entry), |d| {
+                                                                d.opacity(HIDDEN_ICON_OPACITY)
+                                                            })
+                                                            .child(icon_el),
+                                                    )
                                                     .child(
                                                         if let Some(rename_el) = this
                                                             .render_inline_rename_input(
@@ -4279,7 +4306,7 @@ impl ExplorerShell {
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
                                                                 .line_clamp(2)
-                                                                .text_color(if entry.is_hidden() {
+                                                                .text_color(if is_dimmed_entry(entry) {
                                                                     cx.theme().muted_foreground
                                                                 } else {
                                                                     cx.theme().foreground
@@ -4606,6 +4633,15 @@ impl ExplorerShell {
                                                                     )
                                                                     .into_any_element()
                                                                 };
+                                                            let icon_el: AnyElement = if is_dimmed_entry(entry) {
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .opacity(HIDDEN_ICON_OPACITY)
+                                                                    .child(icon_el)
+                                                                    .into_any_element()
+                                                            } else {
+                                                                icon_el
+                                                            };
 
                                                             div()
                                                                 .w_full()
@@ -4651,7 +4687,10 @@ impl ExplorerShell {
                                                                             let is_active_pane =
                                                                                 this.workspace.active_pane_id()
                                                                                     == pane_id;
-                                                                            row.when(is_in_chain, |row| {
+                                                                            row.when(!is_in_chain && ix % 2 == 1, |row| {
+                                                                                row.bg(cx.theme().secondary.opacity(0.28))
+                                                                            })
+                                                                            .when(is_in_chain, |row| {
                                                                                 row.bg(cx.theme().table_hover)
                                                                             })
                                                                             .when(is_focused, |row| {
@@ -4867,6 +4906,15 @@ impl ExplorerShell {
                                                                                     } else {
                                                                                         div()
                                                                                             .truncate()
+                                                                                            .when(
+                                                                                                is_dimmed_entry(entry),
+                                                                                                |d| {
+                                                                                                    d.text_color(
+                                                                                                        cx.theme()
+                                                                                                            .muted_foreground,
+                                                                                                    )
+                                                                                                },
+                                                                                            )
                                                                                             .child(
                                                                                                 entry
                                                                                                     .display_name(
@@ -5384,7 +5432,14 @@ impl ExplorerShell {
                                                                     }),
                                                             )
                                                         })
-                                                        .child(icon_el)
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .when(is_dimmed_entry(entry), |d| {
+                                                                    d.opacity(HIDDEN_ICON_OPACITY)
+                                                                })
+                                                                .child(icon_el),
+                                                        )
                                                         .child(
                                                             if let Some(rename_el) = this
                                                                 .render_inline_rename_input(
@@ -5401,7 +5456,7 @@ impl ExplorerShell {
                                                             } else {
                                                                 div()
                                                                     .truncate()
-                                                                    .when(entry.is_hidden(), |this| {
+                                                                    .when(is_dimmed_entry(entry), |this| {
                                                                         this.text_color(
                                                                             cx.theme()
                                                                                 .muted_foreground,
