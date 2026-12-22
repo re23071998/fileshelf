@@ -1854,13 +1854,14 @@ impl ExplorerShell {
         let in_archive = items
             .iter()
             .any(|p| crate::archive_view::split_inside(p).is_some());
-        let in_virtual = self
+        let tab_virtual = self
             .workspace
             .pane(pane_id)
-            .is_some_and(|p| VirtualLocation::from_path(p.active_tab().path()).is_some());
-        let in_recycle_bin = self.workspace.pane(pane_id).is_some_and(|p| {
-            VirtualLocation::from_path(p.active_tab().path()) == Some(VirtualLocation::RecycleBin)
-        });
+            .and_then(|p| VirtualLocation::from_path(p.active_tab().path()));
+        let in_virtual = tab_virtual.is_some();
+        let in_recycle_bin = tab_virtual == Some(VirtualLocation::RecycleBin);
+        let in_recent = tab_virtual == Some(VirtualLocation::Recent);
+        let in_frequent = tab_virtual == Some(VirtualLocation::Frequent);
         if in_recycle_bin {
             let keys: Vec<String> = items
                 .iter()
@@ -2037,7 +2038,10 @@ impl ExplorerShell {
                                 cx,
                                 move |window, cx| {
                                     let _ = m_ren.update(cx, |_, cx| cx.emit(DismissEvent));
-                                    let _ = s_ren.update(cx, |s, cx| s.start_rename(window, cx));
+                                    let s_ren = s_ren.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        let _ = s_ren.update(cx, |s, cx| s.start_rename(window, cx));
+                                    });
                                 },
                             ))
                             .child(sep(cx))
@@ -2133,6 +2137,20 @@ impl ExplorerShell {
                     if !in_archive {
                         let s_qa = shell.clone();
                         let qa_paths = items_for_menu.clone();
+                        if in_frequent {
+                            let s_freq = shell.clone();
+                            let freq_paths = items_for_menu.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Remove from Frequent")
+                                    .icon(Icon::new(AssetIcon::X).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = freq_paths.clone();
+                                        let _ = s_freq.update(cx, |s, cx| {
+                                            s.remove_from_frequent(paths, cx);
+                                        });
+                                    }),
+                            );
+                        }
                         if all_pinned_to_qa {
                             menu = menu.item(
                                 PopupMenuItem::new("Remove from Quick Access")
@@ -2300,6 +2318,20 @@ impl ExplorerShell {
                     }
 
                     if !in_archive && !fav_files.is_empty() {
+                        if in_recent {
+                            let s_rec = shell.clone();
+                            let rec_paths = items_for_menu.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Remove from Recent")
+                                    .icon(Icon::new(AssetIcon::X).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = rec_paths.clone();
+                                        let _ = s_rec.update(cx, |s, cx| {
+                                            s.remove_from_recent(paths, cx);
+                                        });
+                                    }),
+                            );
+                        }
                         menu = menu
                             .item(favorites_menu_item(
                                 all_favorited,
@@ -2394,7 +2426,22 @@ impl ExplorerShell {
 
                         menu = menu
                             .separator()
-                            .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true))
+                            .item(item_with_icon("Pin to Start", AssetIcon::Pin, None, true));
+                        if in_recent {
+                            let s_rec = shell.clone();
+                            let rec_paths = items_for_menu.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new("Remove from Recent")
+                                    .icon(Icon::new(AssetIcon::X).size(px(14.0)))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = rec_paths.clone();
+                                        let _ = s_rec.update(cx, |s, cx| {
+                                            s.remove_from_recent(paths, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        menu = menu
                             .item(favorites_menu_item(
                                 all_favorited,
                                 shell.clone(),

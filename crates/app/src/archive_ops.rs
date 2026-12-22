@@ -126,6 +126,7 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_slow_rename = None;
         if is_dir {
             self.navigate_pane(pane_id, path, window, cx);
             return;

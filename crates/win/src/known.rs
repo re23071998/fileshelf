@@ -275,6 +275,63 @@ pub fn unpin_from_quick_access(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Remove a file from Windows Explorer's Recent list (`Grouping == 3 && !IsPinned`)
+/// via the native `"remove"` shell verb on the matching Home namespace item.
+pub fn remove_from_recent(path: &Path) -> anyhow::Result<()> {
+    invoke_home_item_verb(path, 3, false, c"remove")
+}
+
+/// Remove an unpinned folder from Windows Explorer's Frequent list (`Grouping == 1 && !IsPinned`)
+/// via the `"removefromhome"` shell verb on the matching Home namespace item.
+pub fn remove_from_frequent(path: &Path) -> anyhow::Result<()> {
+    invoke_home_item_verb(path, 1, false, c"removefromhome")
+}
+
+fn invoke_home_item_verb(
+    path: &Path,
+    want_grouping: u32,
+    want_pinned: bool,
+    verb: &std::ffi::CStr,
+) -> anyhow::Result<()> {
+    ensure_com();
+    let target = path.to_string_lossy();
+    unsafe {
+        let home: IShellItem = SHCreateItemFromParsingName(QUICK_ACCESS_NAMESPACE, None)?;
+        let enum_items: IEnumShellItems = home.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut batch: [Option<IShellItem>; 1] = [None];
+            let mut fetched = 0u32;
+            if enum_items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = batch[0].take() else {
+                break;
+            };
+            let Ok(item2) = item.cast::<IShellItem2>() else {
+                continue;
+            };
+            let grouping = item2.GetUInt32(&PKEY_HOME_GROUPING).unwrap_or(0);
+            let is_pinned = item2
+                .GetBool(&PKEY_HOME_IS_PINNED)
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            if grouping != want_grouping || is_pinned != want_pinned {
+                continue;
+            }
+            let Ok(path_raw) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                continue;
+            };
+            let Some(path_str) = take_pwstr(path_raw) else {
+                continue;
+            };
+            if path_str.eq_ignore_ascii_case(&target) {
+                return invoke_shell_item_verb(&item, verb);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn file_entry_from_path(path: PathBuf, shell_accessed_ms: Option<i64>) -> Option<FileEntry> {
     let meta = std::fs::metadata(&path).ok()?;
     let attr_bits = meta.file_attributes();

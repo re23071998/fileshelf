@@ -174,6 +174,7 @@ pub struct ExplorerShell {
     pub(crate) dry_run_clipboard: Option<(Vec<PathBuf>, fe_win::Transfer)>,
     pub(crate) dry_run_note: Option<String>,
     pub(crate) inline_rename: Option<crate::rename::InlineRename>,
+    pub(crate) pending_slow_rename: Option<(PaneId, PathBuf, Task<()>)>,
     pub(crate) address_bar: Option<crate::address_bar::AddressBarState>,
     pub(crate) drag_tab_hover: Option<(PaneId, usize, Task<()>)>,
     pub(crate) drag_folder_hover: Option<(PaneId, PathBuf, Task<()>)>,
@@ -558,6 +559,7 @@ impl ExplorerShell {
             dry_run_clipboard: None,
             dry_run_note: dry_run.then(|| "Simulation active — no disk changes".to_string()),
             inline_rename: None,
+            pending_slow_rename: None,
             address_bar: None,
             drag_tab_hover: None,
             drag_folder_hover: None,
@@ -1231,6 +1233,10 @@ impl ExplorerShell {
             return;
         }
 
+        let was_only_selected = before
+            .as_ref()
+            .is_some_and(|(_, paths, _)| paths.len() == 1 && paths[0] == path);
+
         let prev_len = self
             .workspace
             .pane(pane_id)
@@ -1260,7 +1266,12 @@ impl ExplorerShell {
 
         window.focus(&self.focus_handle, cx);
         if is_dir {
-            self.ensure_subdir_loaded(pane_id, path, cx);
+            self.ensure_subdir_loaded(pane_id, path.clone(), cx);
+        }
+        if was_only_selected && self.inline_rename.is_none() {
+            self.schedule_slow_rename(pane_id, path, window, cx);
+        } else {
+            self.pending_slow_rename = None;
         }
         self.schedule_preview_upgrade(cx);
         cx.notify();
@@ -2009,6 +2020,11 @@ impl ExplorerShell {
     ) {
         self.workspace.set_active_pane(pane_id);
         let before = self.snapshot_selection(pane_id);
+        let plain_click = !modifiers.control && !modifiers.platform && !modifiers.shift;
+        let was_only_selected = plain_click
+            && before
+                .as_ref()
+                .is_some_and(|(_, paths, _)| paths.len() == 1 && paths[0] == path);
         let ordered = if modifiers.shift {
             self.visible_entry_paths(pane_id)
         } else {
@@ -2017,14 +2033,19 @@ impl ExplorerShell {
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             let tab = pane.active_tab_mut();
             if modifiers.control || modifiers.platform {
-                tab.toggle_select(path);
+                tab.toggle_select(path.clone());
             } else if modifiers.shift {
                 tab.select_range(&ordered, &path);
             } else {
-                tab.set_selected_path(Some(path));
+                tab.set_selected_path(Some(path.clone()));
             }
         }
         self.record_selection_undo(pane_id, before);
+        if was_only_selected && self.inline_rename.is_none() {
+            self.schedule_slow_rename(pane_id, path, window, cx);
+        } else {
+            self.pending_slow_rename = None;
+        }
         self.schedule_preview_upgrade(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -2858,6 +2879,83 @@ impl ExplorerShell {
             if cx.background_spawn(async move { rx.recv().ok() }).await.is_some() {
                 let _ = this.update(cx, |shell, cx| {
                     shell.reload_favorites_panes(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reload_virtual_location_panes(
+        &mut self,
+        loc: VirtualLocation,
+        source: HomeWidgetSource,
+        cx: &mut Context<Self>,
+    ) {
+        let loc_path = loc.path();
+        self.home_widget_entries.remove(&loc_path);
+        self.home_widget_loading.remove(&loc_path);
+        self.ensure_home_widget_loaded(&source, cx);
+        for pane_id in self.workspace.pane_ids() {
+            if self
+                .workspace
+                .pane(pane_id)
+                .is_some_and(|p| p.active_tab().path() == loc_path.as_path())
+            {
+                self.reload_pane(pane_id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn remove_from_recent(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.dry_run {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        fe_win::sta::run(move |_| {
+            for path in &paths {
+                if let Err(err) = fe_win::remove_from_recent(path) {
+                    log::warn!("remove_from_recent({path:?}) failed: {err}");
+                }
+            }
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |_, cx| {
+            if cx.background_spawn(async move { rx.recv().ok() }).await.is_some() {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.reload_virtual_location_panes(
+                        VirtualLocation::Recent,
+                        HomeWidgetSource::Recent,
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_from_frequent(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.dry_run {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        fe_win::sta::run(move |_| {
+            for path in &paths {
+                if let Err(err) = fe_win::remove_from_frequent(path) {
+                    log::warn!("remove_from_frequent({path:?}) failed: {err}");
+                }
+            }
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |_, cx| {
+            if cx.background_spawn(async move { rx.recv().ok() }).await.is_some() {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.reload_virtual_location_panes(
+                        VirtualLocation::Frequent,
+                        HomeWidgetSource::Frequent,
+                        cx,
+                    );
                 });
             }
         })

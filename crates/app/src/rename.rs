@@ -87,6 +87,52 @@ impl ExplorerShell {
         self.start_inline_rename_for(pane_id, selected[0].clone(), window, cx);
     }
 
+    pub(crate) fn schedule_slow_rename(
+        &mut self,
+        pane_id: PaneId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_rename.is_some() {
+            return;
+        }
+        if self
+            .pending_slow_rename
+            .as_ref()
+            .is_some_and(|(p, target, _)| *p == pane_id && target == &path)
+        {
+            return;
+        }
+        let target = path.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.pending_slow_rename = None;
+                if shell.inline_rename.is_some()
+                    || shell.context_menu.is_some()
+                    || cx.has_active_drag()
+                {
+                    return;
+                }
+                let still_single_selected = shell
+                    .workspace
+                    .pane(pane_id)
+                    .map(|p| {
+                        let sel = p.active_tab().selected_paths();
+                        sel.len() == 1 && sel.contains(&target)
+                    })
+                    .unwrap_or(false);
+                if still_single_selected {
+                    shell.start_inline_rename_for(pane_id, target, window, cx);
+                }
+            });
+        });
+        self.pending_slow_rename = Some((pane_id, path, task));
+    }
+
     pub(crate) fn start_inline_rename_for(
         &mut self,
         pane_id: PaneId,
@@ -94,6 +140,7 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_slow_rename = None;
         let original_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

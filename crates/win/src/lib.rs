@@ -34,7 +34,8 @@ pub use icons::{
 };
 pub use known::{
     add_to_favorites, fallback_quick_access_items, list_virtual_location, pin_to_quick_access,
-    quick_access_items, remove_from_favorites, unpin_from_quick_access,
+    quick_access_items, remove_from_favorites, remove_from_frequent, remove_from_recent,
+    unpin_from_quick_access,
 };
 pub use listing::{default_start_dir, list_directory, list_directory_streamed};
 pub use localized::{folder_label, label_if_known, warm as warm_folder_labels};
