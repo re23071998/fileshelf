@@ -13,13 +13,18 @@ pub mod proto;
 #[cfg_attr(test, allow(dead_code))]
 mod ipc;
 
-/// Appends one diagnostic line to `%LOCALAPPDATA%\file-explorer-re\dialog.log` (capped at 256 KiB).
+/// Appends one diagnostic line to `%LOCALAPPDATA%\fileshelf\dialog.log` (capped at 256 KiB).
 pub(crate) fn log(line: &str) {
     use std::io::Write;
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return;
     };
-    let dir = std::path::PathBuf::from(base).join("file-explorer-re");
+    let folder = if cfg!(debug_assertions) {
+        "fileshelf-dev"
+    } else {
+        "fileshelf"
+    };
+    let dir = std::path::PathBuf::from(base).join(folder);
     let path = dir.join("dialog.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 << 10) {
         let _ = std::fs::remove_file(&path);
@@ -549,7 +554,7 @@ mod com {
             }
             let Some(resp) = answer else {
                 crate::log(&format!(
-                    "show: no answer from file-explorer-re ({:?}), falling back to Windows dialog",
+                    "show: no answer from fileshelf ({:?}), falling back to Windows dialog",
                     req.mode
                 ));
                 return unsafe { self.real.Show(Some(owner)) };
@@ -1401,7 +1406,7 @@ mod com {
             ] {
                 assert!(is_shell(exe));
             }
-            for exe in ["notepad.exe", "chrome.exe", "file-explorer-re.exe", ""] {
+            for exe in ["notepad.exe", "chrome.exe", "fileshelf.exe", ""] {
                 assert!(!is_shell(exe));
             }
         }

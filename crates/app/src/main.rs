@@ -175,9 +175,9 @@ fn open_explorer_window_with_options(
 
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(if dry_run {
-            "file-explorer-re [DRY RUN]"
+            "Fileshelf [DRY RUN]"
         } else {
-            "file-explorer-re"
+            "Fileshelf"
         });
         let win_handle = window.window_handle();
         let entity = cx.new(|cx| match saved {
@@ -198,6 +198,7 @@ fn open_explorer_window_with_options(
         window.activate_window();
         let hwnd = crate::picker::hwnd_of(window);
         if hwnd != 0 {
+            fe_win::window::apply_app_icon(hwnd);
             std::thread::spawn(move || fe_win::window::bring_to_front(hwnd));
         }
         entity
@@ -306,7 +307,7 @@ fn main() {
         && (fe_win::single_instance::runs_elevated_elsewhere(&instance_name)
             || fe_win::single_instance::elevated_copy_runs())
     {
-        log::warn!("an elevated copy of file-explorer-re is already running; proceeding carefully");
+        log::warn!("an elevated copy of Fileshelf is already running; proceeding carefully");
     }
 
     let _instance_guard = match fe_win::single_instance::acquire(&ipc_msg) {

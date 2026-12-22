@@ -60,7 +60,7 @@ pub(crate) fn list_windows(current: WindowId, cx: &App) -> Vec<WindowSummary> {
         if let Some(shell) = entry.shell.upgrade() {
             let title = shell.read(cx).workspace.active_pane().active_tab().title();
             let title = if title.is_empty() {
-                "file-explorer-re".to_string()
+                "Fileshelf".to_string()
             } else {
                 title
             };

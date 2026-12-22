@@ -13,9 +13,9 @@ use fe_core::{
 use gpui_kit::*;
 
 #[cfg(debug_assertions)]
-const APP_CONFIG_DIR: &str = "file-explorer-re-dev";
+const APP_CONFIG_DIR: &str = "fileshelf-dev";
 #[cfg(not(debug_assertions))]
-const APP_CONFIG_DIR: &str = "file-explorer-re";
+const APP_CONFIG_DIR: &str = "fileshelf";
 const FOLDER_VIEWS_FILE: &str = "folder_views.json";
 const APP_SETTINGS_FILE: &str = "settings.json";
 const SESSION_FILE: &str = "session.json";

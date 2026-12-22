@@ -1,7 +1,7 @@
 //! Open / Save / Folder picker dialog mode (`--pick <pipe>`).
 //!
-//! When `file_explorer_re_dialog.dll` intercepts `IFileOpenDialog` / `IFileSaveDialog` inside
-//! another app, it creates an overlapped named pipe and launches `file-explorer-re.exe --pick <pipe>`
+//! When `fileshelf_dialog.dll` intercepts `IFileOpenDialog` / `IFileSaveDialog` inside
+//! another app, it creates an overlapped named pipe and launches `fileshelf.exe --pick <pipe>`
 //! (or forwards `\u{1}pick:<pipe>` to the running primary instance). We read the `Request`, open
 //! an `ExplorerShell` window in picker mode with a bottom bar, and write the `Response` back
 //! synchronously before closing.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use fe_core::{FileEntry, VirtualLocation};
-use file_explorer_re_dialog::proto::{Mode, Request, Response, first_ext, matches, read_msg, write_msg};
+use fileshelf_dialog::proto::{Mode, Request, Response, first_ext, matches, read_msg, write_msg};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, WindowExt,
@@ -117,10 +117,10 @@ impl Drop for PickSession {
     }
 }
 
-/// Strictly validates that `pipe` is a dialog pipe created by `file_explorer_re_dialog.dll`.
+/// Strictly validates that `pipe` is a dialog pipe created by `fileshelf_dialog.dll`.
 /// Rejects arbitrary paths or UNC shares (prevents SMB credential leaks via crafted `--pick`).
 pub fn is_pick_pipe(pipe: &str) -> bool {
-    const PREFIX: &str = r"\\.\pipe\file-explorer-re-pick-";
+    const PREFIX: &str = r"\\.\pipe\fileshelf-pick-";
     pipe.len() > PREFIX.len()
         && pipe.len() < 200
         && pipe[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
@@ -138,11 +138,11 @@ pub fn hwnd_of(window: &Window) -> isize {
     }
 }
 
-/// Mirrors `AppSettings::dialog_windows_apps` to `%LOCALAPPDATA%\file-explorer-re\dialog-windows-apps.txt`
+/// Mirrors `AppSettings::dialog_windows_apps` to `%LOCALAPPDATA%\fileshelf\dialog-windows-apps.txt`
 /// so the COM DLL can read it without parsing `settings.json`.
 pub fn mirror_windows_apps(apps: Vec<String>) {
     std::thread::spawn(move || {
-        let Some(path) = file_explorer_re_dialog::proto::windows_apps_path() else {
+        let Some(path) = fileshelf_dialog::proto::windows_apps_path() else {
             return;
         };
         if apps.is_empty() && !path.exists() {
@@ -153,7 +153,7 @@ pub fn mirror_windows_apps(apps: Vec<String>) {
         }
         if let Err(e) = std::fs::write(
             &path,
-            file_explorer_re_dialog::proto::windows_apps_text(&apps),
+            fileshelf_dialog::proto::windows_apps_text(&apps),
         ) {
             log::warn!("failed to write dialog-windows-apps.txt: {e}");
         }
@@ -319,6 +319,7 @@ fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
         window.set_window_title(&title);
         let hwnd = hwnd_of(window);
         if hwnd != 0 {
+            fe_win::window::apply_app_icon(hwnd);
             if owner != 0 {
                 fe_win::window::set_owner(hwnd, owner);
                 if fe_win::window::owner_chain_topmost(owner) {
@@ -979,11 +980,11 @@ mod tests {
     #[test]
     fn validates_pick_pipe_strictly() {
         assert!(is_pick_pipe(
-            r"\\.\pipe\file-explorer-re-pick-1234-0-0123456789abcdef0123456789abcdef"
+            r"\\.\pipe\fileshelf-pick-1234-0-0123456789abcdef0123456789abcdef"
         ));
         assert!(!is_pick_pipe(r"\\host\share\x"));
         assert!(!is_pick_pipe(r"C:\Users\me\secret.txt"));
-        assert!(!is_pick_pipe(r"\\.\pipe\file-explorer-re-pick-..\x"));
+        assert!(!is_pick_pipe(r"\\.\pipe\fileshelf-pick-..\x"));
         assert!(!is_pick_pipe(r"\\.\pipe\other"));
     }
 

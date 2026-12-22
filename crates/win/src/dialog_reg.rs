@@ -7,7 +7,7 @@
 use windows_registry::CURRENT_USER;
 
 pub const CLASSES: &str = r"Software\Classes";
-pub const DLL_NAME: &str = "file_explorer_re_dialog.dll";
+pub const DLL_NAME: &str = "fileshelf_dialog.dll";
 const CLSIDS: [&str; 2] = [
     "{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}",
     "{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}",

@@ -75,17 +75,17 @@ pub struct Response {
 
 pub const WINDOWS_APPS_FILE: &str = "dialog-windows-apps.txt";
 
-/// Path to the per-app Windows-dialog bypass list (`%LOCALAPPDATA%\file-explorer-re\dialog-windows-apps.txt`
-/// in release builds, `%LOCALAPPDATA%\file-explorer-re-dev\dialog-windows-apps.txt` in debug builds,
+/// Path to the per-app Windows-dialog bypass list (`%LOCALAPPDATA%\fileshelf\dialog-windows-apps.txt`
+/// in release builds, `%LOCALAPPDATA%\fileshelf-dev\dialog-windows-apps.txt` in debug builds,
 /// or `%FE_CONFIG_DIR%\dialog-windows-apps.txt`).
 pub fn windows_apps_path() -> Option<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("FE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(std::path::PathBuf::from(dir).join(WINDOWS_APPS_FILE));
     }
     let folder = if cfg!(debug_assertions) {
-        "file-explorer-re-dev"
+        "fileshelf-dev"
     } else {
-        "file-explorer-re"
+        "fileshelf"
     };
     std::env::var_os("LOCALAPPDATA").map(|base| {
         std::path::PathBuf::from(base)
@@ -108,7 +108,7 @@ pub fn windows_app_listed(text: &str, exe: &str) -> bool {
 /// Serializes the per-app Windows-dialog bypass list.
 pub fn windows_apps_text(apps: &[String]) -> String {
     let mut out = String::from(
-        "# Programs whose Open / Save windows stay Windows' own. Written by file-explorer-re.\n",
+        "# Programs whose Open / Save windows stay Windows' own. Written by Fileshelf.\n",
     );
     for a in apps {
         let trimmed = a.trim();

@@ -251,11 +251,11 @@ fn same_program_runs_elevated() -> bool {
     }
 }
 
-/// `"file-explorer-re"`, or `"file-explorer-re-<NAME>"` when `FE_INSTANCE` is set.
+/// `"fileshelf"`, or `"fileshelf-<NAME>"` when `FE_INSTANCE` is set.
 pub fn instance_name() -> String {
     match std::env::var("FE_INSTANCE") {
-        Ok(n) if !n.is_empty() => format!("file-explorer-re-{n}"),
-        _ => "file-explorer-re".to_string(),
+        Ok(n) if !n.is_empty() => format!("fileshelf-{n}"),
+        _ => "fileshelf".to_string(),
     }
 }
 

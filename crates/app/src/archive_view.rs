@@ -251,7 +251,7 @@ pub fn list_inside(archive: &Path, inner: &Path) -> anyhow::Result<Vec<FileEntry
 // ---------- Temp extraction for opening/copying items from archives ----------
 
 fn temp_root() -> PathBuf {
-    std::env::temp_dir().join("file-explorer-re-archive")
+    std::env::temp_dir().join("fileshelf-archive")
 }
 
 const TEMP_MAX_BYTES: u64 = 2 << 30;

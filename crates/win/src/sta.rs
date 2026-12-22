@@ -96,7 +96,7 @@ fn start(name: &str, shell_thread: bool) -> ShellThread {
             ON_SHELL_THREAD.with(|c| c.set(shell_thread));
             let _ = OleInitialize(None);
             let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let class = w!("file_explorer_re.ShellOwner");
+            let class = w!("fileshelf.ShellOwner");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst.into(),

@@ -186,3 +186,48 @@ pub fn monitor_of_window(hwnd: isize) -> Option<isize> {
     let m = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
     (!m.is_invalid()).then_some(m.0 as isize)
 }
+
+/// Applies the executable's embedded application icon (resource ID 1) to `hwnd` so the
+/// taskbar, Alt+Tab switcher, and window chrome show the app icon instead of the default icon.
+pub fn apply_app_icon(hwnd: isize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW,
+        PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+    use windows::core::PCWSTR;
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let Ok(hmod) = GetModuleHandleW(None) else {
+            return;
+        };
+        let target = Some(HWND(hwnd as *mut _));
+        let res_id = PCWSTR(1 as *const u16);
+        let flags = LR_DEFAULTCOLOR | LR_SHARED;
+
+        let big_w = GetSystemMetrics(SM_CXICON);
+        let big_h = GetSystemMetrics(SM_CYICON);
+        if let Ok(icon) = LoadImageW(Some(hmod.into()), res_id, IMAGE_ICON, big_w, big_h, flags) {
+            let _ = PostMessageW(
+                target,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+
+        let sm_w = GetSystemMetrics(SM_CXSMICON);
+        let sm_h = GetSystemMetrics(SM_CYSMICON);
+        if let Ok(icon) = LoadImageW(Some(hmod.into()), res_id, IMAGE_ICON, sm_w, sm_h, flags) {
+            let _ = PostMessageW(
+                target,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+    }
+}

@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "file-explorer-re"
+name = "fileshelf"
 path = "src/main.rs"
 
 [dependencies]
@@ -23,3 +23,7 @@ image.workspace = true
 log.workspace = true
 env_logger.workspace = true
 raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.build-dependencies]
+resvg = "0.51"
+winresource = "0.1"

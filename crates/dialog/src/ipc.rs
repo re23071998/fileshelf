@@ -196,28 +196,28 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     plain(a).eq_ignore_ascii_case(&plain(b))
 }
 
-/// Asks `file-explorer-re.exe` to run the picker dialog. Returns `None` if it cannot be reached
+/// Asks `fileshelf.exe` to run the picker dialog. Returns `None` if it cannot be reached
 /// or fails (caller falls back to Windows' own dialog).
 pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
     static N: AtomicU32 = AtomicU32::new(0);
     let name = format!(
-        r"\\.\pipe\file-explorer-re-pick-{}-{}-{}",
+        r"\\.\pipe\fileshelf-pick-{}-{}-{}",
         unsafe { GetCurrentProcessId() },
         N.fetch_add(1, Ordering::Relaxed),
         unguessable()
     );
     let dir = own_dir()?;
-    let exe = Some(dir.join("file-explorer-re.exe"))
+    let exe = Some(dir.join("fileshelf.exe"))
         .filter(|p| p.exists())
         .or_else(|| {
-            std::fs::read_to_string(dir.join("file-explorer-re-exe.txt"))
+            std::fs::read_to_string(dir.join("fileshelf-exe.txt"))
                 .ok()
                 .map(|s| PathBuf::from(s.trim()))
                 .filter(|p| p.exists())
         });
     let Some(exe) = exe else {
         crate::log(&format!(
-            "pick: no file-explorer-re.exe found from {}",
+            "pick: no fileshelf.exe found from {}",
             dir.display()
         ));
         return None;
@@ -255,7 +255,7 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event.0, Some(CONNECT_TIMEOUT)) {
-                    crate::log("pick: file-explorer-re didn't connect");
+                    crate::log("pick: fileshelf didn't connect");
                     abandon(pipe.0, &ov);
                     return None;
                 }
@@ -267,7 +267,7 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Some(img) if same_file(&img, &exe) => {}
             other => {
                 crate::log(&format!(
-                    "pick: pipe client is not file-explorer-re ({other:?}); falling back to Windows dialog"
+                    "pick: pipe client is not fileshelf ({other:?}); falling back to Windows dialog"
                 ));
                 return None;
             }

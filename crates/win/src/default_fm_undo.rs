@@ -24,9 +24,9 @@ pub const ARCHIVE_EXTS: [&str; 13] = [
     ".zst",
 ];
 
-pub const PROGID: &str = "file-explorer-re.Archive";
-pub const APP_NAME: &str = "file-explorer-re";
-pub const APP_SUBSTR: &str = "file-explorer-re";
+pub const PROGID: &str = "Fileshelf.Archive";
+pub const APP_NAME: &str = "Fileshelf";
+pub const APP_SUBSTR: &str = "fileshelf";
 
 /// `Software` for `Software\Classes` (tests pass a scratch root).
 pub fn software_root(classes_root: &str) -> &str {

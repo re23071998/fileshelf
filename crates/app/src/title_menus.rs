@@ -401,7 +401,7 @@ pub(crate) fn populate_file_menu(
                                     .title("Dialog DLL Not Found")
                                     .w(px(460.0))
                                     .child(div().text_sm().child(format!(
-                                        "Could not find {} next to file-explorer-re.exe.\nExpected path:\n{expected}\n\nBuild the workspace with `cargo build` so the DLL is placed beside the executable.",
+                                        "Could not find {} next to fileshelf.exe.\nExpected path:\n{expected}\n\nBuild the workspace with `cargo build` so the DLL is placed beside the executable.",
                                         fe_win::dialog_reg::DLL_NAME
                                     )))
                                     .footer(

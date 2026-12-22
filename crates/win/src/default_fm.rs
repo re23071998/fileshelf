@@ -255,7 +255,7 @@ pub fn is_shell_place(arg: &str) -> bool {
 }
 
 fn forward_log() -> std::path::PathBuf {
-    std::env::temp_dir().join("file-explorer-re-forward.txt")
+    std::env::temp_dir().join("fileshelf-forward.txt")
 }
 
 fn now_ms() -> u128 {
@@ -317,10 +317,10 @@ mod tests {
             h.program,
             Some(std::path::PathBuf::from(r"E:\apps\other\OtherFM.exe"))
         );
-        take_over_folders(r"C:\x\file-explorer-re.exe", &root).unwrap();
+        take_over_folders(r"C:\x\fileshelf.exe", &root).unwrap();
         assert_eq!(other_folder_handler(&root), None);
         // Repeated take_over_folders must not overwrite the original backup
-        take_over_folders(r"C:\x\file-explorer-re.exe", &root).unwrap();
+        take_over_folders(r"C:\x\fileshelf.exe", &root).unwrap();
         disable(&root).unwrap();
         assert_eq!(
             other_folder_handler(&root).map(|h| h.command),
@@ -332,28 +332,28 @@ mod tests {
     #[test]
     fn enable_disable_heal_in_scratch_key() {
         let root = format!(r"Software\fe-test-fm-{}\Classes", std::process::id());
-        enable(r"C:\x\file-explorer-re.exe", &root).unwrap();
+        enable(r"C:\x\fileshelf.exe", &root).unwrap();
         assert!(is_enabled(&root));
         let k = CURRENT_USER
             .open(format!(r"{root}\{WIN_E_CLSID}\shell\opennewwindow\command"))
             .unwrap();
-        assert_eq!(k.get_string("").unwrap(), "\"C:\\x\\file-explorer-re.exe\"");
+        assert_eq!(k.get_string("").unwrap(), "\"C:\\x\\fileshelf.exe\"");
         assert_eq!(
             verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")).as_deref(),
-            Some(r#""C:\x\file-explorer-re.exe" "shell:RecycleBinFolder""#)
+            Some(r#""C:\x\fileshelf.exe" "shell:RecycleBinFolder""#)
         );
         assert_eq!(
             verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")).as_deref(),
-            Some(r#""C:\x\file-explorer-re.exe" "shell:MyComputerFolder""#)
+            Some(r#""C:\x\fileshelf.exe" "shell:MyComputerFolder""#)
         );
-        assert!(app_registered(r"C:\x\file-explorer-re.exe", &root));
+        assert!(app_registered(r"C:\x\fileshelf.exe", &root));
 
         // Missing open verb while explore verb is ours -> healed
         let base = CURRENT_USER.create(&root).unwrap();
         let _ = base.remove_tree(r"Folder\shell\open\command");
         assert!(!is_enabled(&root));
         let me = std::env::current_exe().unwrap();
-        let fake = std::env::temp_dir().join(format!("file-explorer-re-heal-{}.exe", std::process::id()));
+        let fake = std::env::temp_dir().join(format!("fileshelf-heal-{}.exe", std::process::id()));
         std::fs::copy(&me, &fake).unwrap();
         assert!(heal(&fake.display().to_string(), &root));
         assert!(is_enabled(&root));

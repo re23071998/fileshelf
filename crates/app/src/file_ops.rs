@@ -27,9 +27,9 @@ impl ExplorerShell {
             .dry_run
             .then(|| "Simulation active — no disk changes".to_string());
         window.set_window_title(if self.dry_run {
-            "file-explorer-re [DRY RUN]"
+            "Fileshelf [DRY RUN]"
         } else {
-            "file-explorer-re"
+            "Fileshelf"
         });
         cx.notify();
     }

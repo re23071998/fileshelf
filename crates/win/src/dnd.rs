@@ -799,7 +799,7 @@ mod tests {
                 h
             };
             let picture = make(w!("SysDragImage"));
-            let other = make(w!("file_explorer_re.NotADragImage"));
+            let other = make(w!("fileshelf.NotADragImage"));
             assert!(IsWindowVisible(picture).as_bool());
             assert!(hide_drag_images() >= 1);
             assert!(
