@@ -193,6 +193,7 @@ pub struct ExplorerShell {
     pub(crate) recycle_items: HashMap<PathBuf, fe_win::RecycleItem>,
     pub(crate) right_panel: crate::right_panel::RightPanelState,
     pub(crate) picker: Option<Rc<crate::picker::PickSession>>,
+    pub(crate) window_hwnd: isize,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_popup: crate::search_popup::SearchPopupState,
@@ -210,6 +211,14 @@ pub struct ExplorerShell {
     last_selection_at: Instant,
     _preview_upgrade_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for ExplorerShell {
+    fn drop(&mut self) {
+        if self.picker.is_none() && self.window_hwnd != 0 {
+            fe_win::shell_windows::unregister_window(self.window_hwnd);
+        }
+    }
 }
 
 pub(crate) fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> {
@@ -578,6 +587,7 @@ impl ExplorerShell {
             recycle_items: HashMap::new(),
             right_panel: crate::right_panel::RightPanelState::default(),
             picker,
+            window_hwnd: crate::picker::hwnd_of(window),
             focus_handle,
             search_input,
             search_popup: crate::search_popup::SearchPopupState::default(),
@@ -690,6 +700,20 @@ impl ExplorerShell {
     pub(crate) fn reload_pane_and_watch(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         self.install_watch(pane_id);
         self.reload_pane(pane_id, cx);
+        if self.picker.is_none()
+            && self.window_hwnd != 0
+            && pane_id == self.workspace.active_pane_id()
+        {
+            if let Some(pane) = self.workspace.pane(pane_id) {
+                let p = pane.active_tab().path();
+                if VirtualLocation::from_path(p).is_none()
+                    && crate::archive_view::split(p).is_none()
+                    && p.is_dir()
+                {
+                    fe_win::shell_windows::update_window(self.window_hwnd, p.to_path_buf());
+                }
+            }
+        }
         crate::settings::schedule_session_save(cx);
     }
 

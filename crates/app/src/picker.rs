@@ -10,9 +10,10 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::SyncSender;
 
 use fe_core::{FileEntry, VirtualLocation};
-use fileshelf_dialog::proto::{Mode, Request, Response, first_ext, matches, read_msg, write_msg};
+use fileshelf_dialog::proto::{Filter, Mode, Request, Response, first_ext, matches, read_msg, write_msg};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, WindowExt,
@@ -31,10 +32,15 @@ pub const PICK_PREFIX: &str = "\u{1}pick:";
 /// Maximum number of open explorer folders brought into the picker as extra tabs.
 const MORE_TABS: usize = 8;
 
+enum ReplyChannel {
+    Pipe(File),
+    InProcess(SyncSender<fe_win::dialog_catch::DialogReply>),
+}
+
 pub struct PickSession {
     pub req: Request,
     /// Taken once when answering; `Drop` sends cancel if still `Some`.
-    pipe: RefCell<Option<File>>,
+    reply: RefCell<Option<ReplyChannel>>,
     pub name_input: Entity<InputState>,
     /// 1-based active filter index, matching COM's `SetFileTypeIndex`.
     pub filter_ix: Cell<u32>,
@@ -90,18 +96,35 @@ impl PickSession {
         spec.trim().is_empty() || matches(&spec, entry.name())
     }
 
-    /// Writes `resp` synchronously to the calling app's pipe before the window closes.
+    /// Writes `resp` synchronously to the calling app's pipe (or in-process catcher channel) before closing.
     pub fn answer(&self, resp: Response) {
-        if let Some(mut f) = self.pipe.borrow_mut().take() {
-            if self.req.owner != 0 {
-                let _ = fe_win::window::hand_foreground(self.req.owner);
-            }
-            if let Err(e) = write_msg(&mut f, &resp) {
-                log::warn!("picker answer write failed: {e}");
+        match self.reply.borrow_mut().take() {
+            Some(ReplyChannel::Pipe(mut f)) => {
                 if self.req.owner != 0 {
-                    fe_win::window::enable(self.req.owner);
+                    let _ = fe_win::window::hand_foreground(self.req.owner);
+                }
+                if let Err(e) = write_msg(&mut f, &resp) {
+                    log::warn!("picker answer write failed: {e}");
+                    if self.req.owner != 0 {
+                        fe_win::window::enable(self.req.owner);
+                    }
                 }
             }
+            Some(ReplyChannel::InProcess(tx)) => {
+                let reply = if resp.windows {
+                    fe_win::dialog_catch::DialogReply::Windows
+                } else if resp.ok {
+                    if let Some(first) = resp.paths.into_iter().next() {
+                        fe_win::dialog_catch::DialogReply::File(PathBuf::from(first))
+                    } else {
+                        fe_win::dialog_catch::DialogReply::Cancel
+                    }
+                } else {
+                    fe_win::dialog_catch::DialogReply::Cancel
+                };
+                let _ = tx.send(reply);
+            }
+            None => {}
         }
     }
 }
@@ -251,14 +274,60 @@ pub fn begin(pipe: String, dry_run: bool, cx: &mut App) {
     });
     cx.spawn(async move |cx| match task.await {
         Ok((f, req)) => {
-            let _ = cx.update(|cx| open_picker_window(f, req, dry_run, cx));
+            let _ = cx.update(|cx| open_picker_window(ReplyChannel::Pipe(f), req, true, dry_run, cx));
         }
         Err(e) => log::warn!("picker pipe read failed: {e}"),
     })
     .detach();
 }
 
-fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
+/// Entry point for an out-of-process `#32770` Open dialog caught by `fe_win::dialog_catch`.
+pub fn begin_caught(
+    caught: fe_win::dialog_catch::CaughtDialog,
+    reply_tx: SyncSender<fe_win::dialog_catch::DialogReply>,
+    dry_run: bool,
+    cx: &mut App,
+) {
+    let app_key = caught.app.trim().to_lowercase();
+    if !app_key.is_empty()
+        && crate::settings::app_settings(cx)
+            .dialog_windows_apps
+            .iter()
+            .any(|a| a.trim().eq_ignore_ascii_case(&app_key))
+    {
+        let _ = reply_tx.send(fe_win::dialog_catch::DialogReply::Windows);
+        return;
+    }
+    let req = Request {
+        mode: Mode::Open,
+        multi: false,
+        title: caught.title,
+        ok_label: String::new(),
+        folder: Some(caught.folder.to_string_lossy().into_owned()),
+        folder_from_app: Some(true),
+        file_name: String::new(),
+        default_ext: String::new(),
+        filters: caught
+            .filters
+            .into_iter()
+            .map(|(name, spec)| Filter { name, spec })
+            .collect(),
+        filter_index: 1,
+        owner: caught.owner_hwnd,
+        app: caught.app,
+        folder_label: String::new(),
+        overwrite_prompt: false,
+    };
+    open_picker_window(ReplyChannel::InProcess(reply_tx), req, false, dry_run, cx);
+}
+
+fn open_picker_window(
+    reply: ReplyChannel,
+    req: Request,
+    attach_owner: bool,
+    dry_run: bool,
+    cx: &mut App,
+) {
     let app_settings = crate::settings::app_settings(cx);
     let key = app_key(&req);
     let pinned = app_settings.dialog_folders.get(&key).cloned();
@@ -314,13 +383,13 @@ fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
         .take(MORE_TABS)
         .collect();
 
-    let pipe_cell = RefCell::new(Some(pipe));
+    let reply_cell = RefCell::new(Some(reply));
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
         let hwnd = hwnd_of(window);
         if hwnd != 0 {
             fe_win::window::apply_app_icon(hwnd);
-            if owner != 0 {
+            if attach_owner && owner != 0 {
                 fe_win::window::set_owner(hwnd, owner);
                 if fe_win::window::owner_chain_topmost(owner) {
                     let _ = fe_win::window::set_topmost(hwnd, true);
@@ -330,13 +399,13 @@ fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
             // GPUI's WndProc (WM_NCHITTEST / WM_ACTIVATE) while `open_window` borrows `App`.
             std::thread::spawn(move || {
                 fe_win::window::bring_to_front(hwnd);
-                if owner != 0 {
+                if attach_owner && owner != 0 {
                     fe_win::window::raise_above_owner(hwnd);
                 }
             });
         }
 
-        let pipe = pipe_cell.borrow_mut().take();
+        let reply = reply_cell.borrow_mut().take();
         cx.new(|cx| {
             let placeholder = if req.mode == Mode::Folder {
                 "Folder name"
@@ -352,7 +421,7 @@ fn open_picker_window(pipe: File, req: Request, dry_run: bool, cx: &mut App) {
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
                 req,
-                pipe: RefCell::new(pipe),
+                reply: RefCell::new(reply),
                 name_input: name_input.clone(),
                 last_selection: RefCell::new(Vec::new()),
                 touched: Cell::new(false),

@@ -34,12 +34,17 @@ use crate::shell::ExplorerShell;
 
 const SELECT_PREFIX: &str = "\u{1}select:";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum LaunchCommand {
     Normal,
     OpenPath(PathBuf),
     Select(PathBuf),
+    SelectInWindow(isize, PathBuf),
     Pick(String),
+    CaughtDialog(
+        fe_win::dialog_catch::CaughtDialog,
+        std::sync::mpsc::SyncSender<fe_win::dialog_catch::DialogReply>,
+    ),
 }
 
 impl LaunchCommand {
@@ -47,8 +52,11 @@ impl LaunchCommand {
         match self {
             Self::Normal => String::new(),
             Self::OpenPath(p) => p.to_string_lossy().into_owned(),
-            Self::Select(p) => format!("{SELECT_PREFIX}{}", p.to_string_lossy()),
+            Self::Select(p) | Self::SelectInWindow(_, p) => {
+                format!("{SELECT_PREFIX}{}", p.to_string_lossy())
+            }
             Self::Pick(pipe) => format!("{}{pipe}", picker::PICK_PREFIX),
+            Self::CaughtDialog(_, _) => String::new(),
         }
     }
 
@@ -199,6 +207,22 @@ fn open_explorer_window_with_options(
         let hwnd = crate::picker::hwnd_of(window);
         if hwnd != 0 {
             fe_win::window::apply_app_icon(hwnd);
+            let active_dir = entity
+                .read(cx)
+                .workspace
+                .active_pane()
+                .active_tab()
+                .path()
+                .to_path_buf();
+            let reg_dir = if fe_core::VirtualLocation::from_path(&active_dir).is_none()
+                && crate::archive_view::split(&active_dir).is_none()
+                && active_dir.is_dir()
+            {
+                active_dir
+            } else {
+                fe_win::default_start_dir()
+            };
+            fe_win::shell_windows::register_window(hwnd, reg_dir);
             std::thread::spawn(move || fe_win::window::bring_to_front(hwnd));
         }
         entity
@@ -251,6 +275,18 @@ fn dispatch_command(cmd: LaunchCommand, dry_run: bool, cx: &mut App) {
         LaunchCommand::Pick(pipe) => {
             picker::begin(pipe, dry_run, cx);
         }
+        LaunchCommand::CaughtDialog(caught, reply_tx) => {
+            picker::begin_caught(caught, reply_tx, dry_run, cx);
+        }
+        LaunchCommand::SelectInWindow(hwnd, target) => {
+            if !windows::select_in_window_by_hwnd(hwnd, target.clone(), cx) {
+                let parent = target
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(fe_win::default_start_dir);
+                open_explorer_window_selecting(parent, target, dry_run, cx);
+            }
+        }
         LaunchCommand::Select(target) => {
             let parent = target
                 .parent()
@@ -268,11 +304,17 @@ fn dispatch_command(cmd: LaunchCommand, dry_run: bool, cx: &mut App) {
 }
 
 fn main() {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == fe_win::neighbours::ARG)
-    {
-        std::process::exit(fe_win::neighbours::helper_main());
+    if let Some(first_arg) = std::env::args_os().nth(1) {
+        if first_arg == fe_win::neighbours::ARG {
+            std::process::exit(fe_win::neighbours::helper_main());
+        }
+        if first_arg == fe_win::dialog_catch::RECOVER_ARG {
+            let token = std::env::args()
+                .nth(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            std::process::exit(fe_win::dialog_catch::recover_main(token));
+        }
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     fe_core::set_char_collator(fe_win::collate::compare_chars);
@@ -342,12 +384,34 @@ fn main() {
             register_keybindings(cx);
 
             cx.on_action(|_: &actions::Quit, cx| {
+                fe_win::shell_windows::shutdown();
                 settings::save_session_now(cx);
                 cx.quit();
             });
 
             let app_settings = settings::app_settings(cx);
             picker::mirror_windows_apps(app_settings.dialog_windows_apps.clone());
+
+            // Register live windows and common folder stand-ins in Windows' IShellWindows
+            // so `SHOpenFolderAndSelectItems` ("Show in folder") selects directly in Fileshelf.
+            {
+                let sw_tx = ipc_tx.clone();
+                fe_win::shell_windows::init(move |hwnd, target| {
+                    let cmd = match hwnd {
+                        Some(h) if h != 0 => LaunchCommand::SelectInWindow(h, target),
+                        _ => LaunchCommand::Select(target),
+                    };
+                    let _ = sw_tx.send(cmd);
+                });
+            }
+
+            // Start out-of-process `#32770` Open dialog catcher alongside the COM DLL when enabled.
+            if fe_win::dialog_reg::is_enabled(fe_win::dialog_reg::CLASSES) {
+                let dlg_tx = ipc_tx.clone();
+                fe_win::dialog_catch::set(true, move |caught, reply_tx| {
+                    let _ = dlg_tx.send(LaunchCommand::CaughtDialog(caught, reply_tx));
+                });
+            }
 
             // Start optional hardcoded `explorer.exe` catcher if enabled in settings.
             if app_settings.explorer_catch_enabled {
@@ -380,6 +444,18 @@ fn main() {
             match launch_cmd {
                 LaunchCommand::Pick(pipe) => {
                     picker::begin(pipe, dry_run, cx);
+                }
+                LaunchCommand::CaughtDialog(caught, reply_tx) => {
+                    picker::begin_caught(caught, reply_tx, dry_run, cx);
+                }
+                LaunchCommand::SelectInWindow(hwnd, target) => {
+                    if !windows::select_in_window_by_hwnd(hwnd, target.clone(), cx) {
+                        let parent = target
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(fe_win::default_start_dir);
+                        open_explorer_window_selecting(parent, target, dry_run, cx);
+                    }
                 }
                 LaunchCommand::Select(target) => {
                     let parent = target
@@ -461,5 +537,18 @@ pub(crate) fn set_explorer_catch_enabled(enabled: bool, cx: &mut App) {
         });
     } else {
         fe_win::explorer_catch::set(enabled, |_| {});
+    }
+}
+
+/// Enables or disables the out-of-process `#32770` Open dialog catcher at runtime from the UI.
+pub(crate) fn set_dialog_catch_enabled(enabled: bool, cx: &mut App) {
+    if let Some(tx) = cx.try_global::<IpcSenderGlobal>().map(|g| g.0.clone()) {
+        fe_win::dialog_catch::set(enabled, move |caught, reply_tx| {
+            let _ = tx.send(LaunchCommand::CaughtDialog(caught, reply_tx));
+        });
+    } else {
+        fe_win::dialog_catch::set(enabled, |_, tx| {
+            let _ = tx.send(fe_win::dialog_catch::DialogReply::Windows);
+        });
     }
 }

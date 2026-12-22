@@ -508,7 +508,7 @@ mod com {
                     "show: Windows dialog (customized={})",
                     self.st.borrow().customized
                 ));
-                return unsafe { self.real.Show(Some(owner)) };
+                return self.show_native(owner);
             }
             let folder_label = self.folder_label();
             let mut req = self.request(owner);
@@ -557,7 +557,7 @@ mod com {
                     "show: no answer from fileshelf ({:?}), falling back to Windows dialog",
                     req.mode
                 ));
-                return unsafe { self.real.Show(Some(owner)) };
+                return self.show_native(owner);
             };
             match crate::proto::pick_end(Some(&resp), false) {
                 crate::proto::PickEnd::Windows => {
@@ -566,7 +566,7 @@ mod com {
                     } else {
                         crate::log("show: empty paths on ok, falling back to Windows dialog");
                     }
-                    return unsafe { self.real.Show(Some(owner)) };
+                    return self.show_native(owner);
                 }
                 crate::proto::PickEnd::Cancelled => {
                     crate::log("show: cancelled");
@@ -639,9 +639,37 @@ mod com {
             if crate::proto::pick_end(Some(&resp), refused) == crate::proto::PickEnd::Refused {
                 self.st.borrow_mut().result = None;
                 crate::log("show: app refused pick, falling back to Windows dialog");
-                return unsafe { self.real.Show(Some(owner)) };
+                return self.show_native(owner);
             }
             Ok(())
+        }
+    }
+
+    impl Dialog {
+        /// Marks `owner` with `Fileshelf.DirectPicker` while Windows' native dialog is shown so
+        /// Fileshelf's out-of-process `#32770` fallback catcher leaves bypassed dialogs alone.
+        fn show_native(&self, owner: HWND) -> Result<()> {
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+            use windows::core::w;
+
+            struct DirectGuard(HWND, bool);
+            impl Drop for DirectGuard {
+                fn drop(&mut self) {
+                    if self.1 {
+                        unsafe {
+                            let _ = RemovePropW(self.0, w!("Fileshelf.DirectPicker"));
+                        }
+                    }
+                }
+            }
+
+            let marked = !owner.is_invalid()
+                && unsafe {
+                    SetPropW(owner, w!("Fileshelf.DirectPicker"), Some(HANDLE(owner.0))).is_ok()
+                };
+            let _guard = DirectGuard(owner, marked);
+            unsafe { self.real.Show(Some(owner)) }
         }
     }
 

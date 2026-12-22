@@ -464,3 +464,47 @@ pub(crate) fn snapshot_for_closing_window(
         windows,
     }
 }
+
+/// Finds the live `ExplorerShell` window matching `hwnd`, navigates/selects `target` in its
+/// active pane, and brings the window to the front. Returns `true` if a matching window was found.
+pub(crate) fn select_in_window_by_hwnd(hwnd: isize, target: PathBuf, cx: &mut App) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let found = cx.try_global::<WindowRegistry>().and_then(|reg| {
+        reg.entries.iter().find_map(|e| {
+            let shell = e.shell.upgrade()?;
+            let s = shell.read(cx);
+            (s.picker.is_none() && s.window_hwnd == hwnd).then_some((e.handle, shell))
+        })
+    });
+    let Some((handle, shell)) = found else {
+        return false;
+    };
+    let parent = target.parent().map(std::path::Path::to_path_buf);
+    shell.update(cx, |s, cx| {
+        let pane_id = s.workspace.active_pane_id();
+        let mut navigated = false;
+        if let Some(pane) = s.workspace.pane_mut(pane_id) {
+            if let Some(ref parent_dir) = parent {
+                if !pane
+                    .active_tab()
+                    .path()
+                    .as_os_str()
+                    .eq_ignore_ascii_case(parent_dir.as_os_str())
+                {
+                    pane.active_tab_mut().navigate(parent_dir.clone());
+                    navigated = true;
+                }
+            }
+            pane.active_tab_mut().select_all(&[target]);
+        }
+        if navigated {
+            s.reload_pane_and_watch(pane_id, cx);
+        } else {
+            cx.notify();
+        }
+    });
+    activate_window(handle, cx);
+    true
+}

@@ -383,6 +383,8 @@ pub(crate) fn populate_file_menu(
                                 fe_win::dialog_reg::disable(fe_win::dialog_reg::CLASSES)
                             {
                                 log::warn!("dialog_reg::disable failed: {e}");
+                            } else {
+                                crate::set_dialog_catch_enabled(false, cx);
                             }
                             return;
                         }
@@ -418,6 +420,8 @@ pub(crate) fn populate_file_menu(
                             fe_win::dialog_reg::enable(&dll_str, fe_win::dialog_reg::CLASSES)
                         {
                             log::warn!("dialog_reg::enable failed: {e}");
+                        } else {
+                            crate::set_dialog_catch_enabled(true, cx);
                         }
                     }),
             )
