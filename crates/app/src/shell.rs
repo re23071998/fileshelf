@@ -54,6 +54,9 @@ use crate::actions::{
     ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
 };
 
+pub(crate) const TREE_EXPAND_ALL_MAX_DEPTH: usize = 4;
+const TREE_EXPAND_ALL_MAX_DIRS: usize = 250;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NavDir {
     Up,
@@ -209,6 +212,7 @@ pub struct ExplorerShell {
     load_cancels: HashMap<PaneId, Arc<AtomicBool>>,
     _load_tasks: HashMap<PaneId, Task<()>>,
     _subdir_tasks: HashMap<PathBuf, Task<()>>,
+    _expand_all_tasks: HashMap<PaneId, Task<()>>,
     last_selection_at: Instant,
     _preview_upgrade_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -616,6 +620,7 @@ impl ExplorerShell {
             load_cancels: HashMap::new(),
             _load_tasks: HashMap::new(),
             _subdir_tasks: HashMap::new(),
+            _expand_all_tasks: HashMap::new(),
             last_selection_at: Instant::now() - Duration::from_secs(1),
             _preview_upgrade_task: None,
             _subscriptions: vec![search_sub, drag_esc_sub, bounds_sub],
@@ -1039,6 +1044,7 @@ impl ExplorerShell {
         self.subdir_cache.clear();
         self.subdir_loading.clear();
         self._subdir_tasks.clear();
+        self._expand_all_tasks.clear();
         self.right_panel.target = None;
         self.refresh_quick_access(cx);
         self.refresh_favorites(cx);
@@ -1225,6 +1231,189 @@ impl ExplorerShell {
             self.ensure_subdir_loaded(pane_id, dir, cx);
         }
         cx.notify();
+    }
+
+    fn tree_dir_targets_for_action(&self, pane_id: PaneId, anchor_dir: &Path) -> Vec<PathBuf> {
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return vec![anchor_dir.to_path_buf()];
+        };
+        let selected = pane.active_tab().selected_paths();
+        if selected.len() > 1 && selected.contains(anchor_dir) {
+            let dirs: Vec<PathBuf> = self
+                .display_rows_for_pane(pane_id)
+                .into_iter()
+                .filter_map(|row| match row {
+                    DisplayRow::Entry { entry, .. }
+                        if entry.is_dir() && selected.contains(entry.path()) =>
+                    {
+                        Some(entry.path().to_path_buf())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !dirs.is_empty() {
+                return dirs;
+            }
+        }
+        vec![anchor_dir.to_path_buf()]
+    }
+
+    pub(crate) fn toggle_tree_dir_action(
+        &mut self,
+        pane_id: PaneId,
+        dir: PathBuf,
+        deep: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        let was_expanded = self
+            .workspace
+            .pane(pane_id)
+            .is_some_and(|p| p.active_tab().expanded_dirs().contains(&dir));
+        let targets = self.tree_dir_targets_for_action(pane_id, &dir);
+
+        if deep {
+            if was_expanded {
+                self.collapse_tree_subtrees(pane_id, targets, cx);
+            } else {
+                self.expand_tree_subtrees(pane_id, targets, TREE_EXPAND_ALL_MAX_DEPTH, cx);
+            }
+            return;
+        }
+
+        if was_expanded {
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                let tab = pane.active_tab_mut();
+                for target in &targets {
+                    tab.collapse_dir(target);
+                }
+            }
+            cx.notify();
+        } else if targets.len() == 1 {
+            let target = targets.into_iter().next().unwrap();
+            if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                pane.active_tab_mut().expand_dir(target.clone());
+            }
+            self.ensure_subdir_loaded(pane_id, target, cx);
+            cx.notify();
+        } else {
+            self.expand_tree_subtrees(pane_id, targets, 1, cx);
+        }
+    }
+
+    pub(crate) fn collapse_tree_subtrees(
+        &mut self,
+        pane_id: PaneId,
+        dirs: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.set_active_pane(pane_id);
+        self._expand_all_tasks.remove(&pane_id);
+        if let Some(pane) = self.workspace.pane_mut(pane_id) {
+            let tab = pane.active_tab_mut();
+            for dir in &dirs {
+                tab.collapse_dir_subtree(dir);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn expand_tree_subtrees(
+        &mut self,
+        pane_id: PaneId,
+        root_dirs: Vec<PathBuf>,
+        max_depth: usize,
+        cx: &mut Context<Self>,
+    ) {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+        self.workspace.set_active_pane(pane_id);
+        if max_depth == 0 || root_dirs.is_empty() {
+            return;
+        }
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return;
+        };
+        let tab = pane.active_tab();
+        let tab_root_path = tab.path().to_path_buf();
+        let sort_field = tab.sort_field();
+        let sort_order = tab.sort_order();
+        let show_hidden = tab.show_hidden();
+        let show_dotfiles = tab.show_dotfiles();
+
+        let task = cx.spawn(async move |this, cx| {
+            let expanded = cx
+                .background_spawn(async move {
+                    let mut queue = std::collections::VecDeque::new();
+                    for root_dir in root_dirs {
+                        queue.push_back((root_dir, 1usize));
+                    }
+                    let mut results: Vec<(PathBuf, Vec<FileEntry>)> = Vec::new();
+                    let mut visited: HashSet<PathBuf> = HashSet::new();
+
+                    while let Some((dir, depth)) = queue.pop_front() {
+                        if results.len() >= TREE_EXPAND_ALL_MAX_DIRS {
+                            break;
+                        }
+                        if !visited.insert(dir.clone()) {
+                            continue;
+                        }
+                        let listed = if let Some((archive, inner)) = crate::archive_view::split(&dir)
+                        {
+                            crate::archive_view::list_inside(&archive, &inner).map(|mut entries| {
+                                if !show_dotfiles {
+                                    entries.retain(|e| !e.is_dotfile());
+                                }
+                                sort_entries(&mut entries, sort_field, sort_order);
+                                entries
+                            })
+                        } else {
+                            fe_win::list_directory(
+                                &dir,
+                                sort_field,
+                                sort_order,
+                                show_hidden,
+                                show_dotfiles,
+                            )
+                        };
+
+                        if let Ok(entries) = listed {
+                            if depth < max_depth {
+                                for entry in &entries {
+                                    if entry.is_dir()
+                                        && (entry.attrs_value() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+                                    {
+                                        queue.push_back((entry.path().to_path_buf(), depth + 1));
+                                    }
+                                }
+                            }
+                            results.push((dir, entries));
+                        }
+                    }
+                    results
+                })
+                .await;
+
+            let _ = this.update(cx, |shell, cx| {
+                shell._expand_all_tasks.remove(&pane_id);
+                let still_same_root = shell
+                    .workspace
+                    .pane(pane_id)
+                    .is_some_and(|p| p.active_tab().path() == tab_root_path);
+                if !still_same_root {
+                    return;
+                }
+                for (dir, entries) in expanded {
+                    shell.subdir_cache.insert(dir.clone(), entries);
+                    if let Some(pane) = shell.workspace.pane_mut(pane_id) {
+                        pane.active_tab_mut().expand_dir(dir);
+                    }
+                }
+                cx.notify();
+            });
+        });
+
+        self._expand_all_tasks.insert(pane_id, task);
     }
 
     pub(crate) fn select_column_entry(
@@ -2456,12 +2645,31 @@ impl ExplorerShell {
             return;
         }
 
-        // Tree Details: rustyfiles navtree semantics for Left/Right.
+        // Tree Details: rustyfiles navtree semantics for Left/Right (batching across selected folders).
         if mode == ViewMode::TreeDetails && matches!(dir, NavDir::Left | NavDir::Right) {
             if nav_mode != SelectionNavMode::Replace {
                 return;
             }
             let rows = self.display_rows_for_pane(pane_id);
+            let selected_paths = self
+                .workspace
+                .pane(pane_id)
+                .map(|p| p.active_tab().selected_paths().clone())
+                .unwrap_or_default();
+            let selected_dirs: Vec<PathBuf> = if selected_paths.len() > 1 {
+                rows.iter()
+                    .filter_map(|r| match r {
+                        DisplayRow::Entry { entry, .. }
+                            if entry.is_dir() && selected_paths.contains(entry.path()) =>
+                        {
+                            Some(entry.path().to_path_buf())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let cur_row_ix = focused.as_deref().and_then(|f| {
                 rows.iter().position(|r| match r {
                     DisplayRow::Entry { entry, .. } => entry.path() == f,
@@ -2469,6 +2677,16 @@ impl ExplorerShell {
                 })
             });
             if dir == NavDir::Right {
+                if !selected_dirs.is_empty() {
+                    let to_expand: Vec<PathBuf> = selected_dirs
+                        .into_iter()
+                        .filter(|p| !expanded_dirs.contains(p))
+                        .collect();
+                    if !to_expand.is_empty() {
+                        self.expand_tree_subtrees(pane_id, to_expand, 1, cx);
+                        return;
+                    }
+                }
                 let Some(row_ix) = cur_row_ix else {
                     if let Some((i, first)) = rows.iter().enumerate().find_map(|(i, r)| match r {
                         DisplayRow::Entry { entry, .. } => Some((i, entry.path().to_path_buf())),
@@ -2514,7 +2732,23 @@ impl ExplorerShell {
                 }
                 return;
             }
-            // NavDir::Left in TreeDetails: collapse if expanded, else jump to parent row.
+            // NavDir::Left in TreeDetails: collapse selected expanded folders, else collapse focused or jump to parent.
+            if !selected_dirs.is_empty() {
+                let to_collapse: Vec<PathBuf> = selected_dirs
+                    .into_iter()
+                    .filter(|p| expanded_dirs.contains(p))
+                    .collect();
+                if !to_collapse.is_empty() {
+                    if let Some(pane) = self.workspace.pane_mut(pane_id) {
+                        let tab = pane.active_tab_mut();
+                        for path in &to_collapse {
+                            tab.collapse_dir(path);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
             let Some(row_ix) = cur_row_ix else {
                 return;
             };

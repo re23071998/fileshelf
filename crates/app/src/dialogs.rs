@@ -2,11 +2,17 @@
 //! Button order follows Microsoft WinUI 3 ContentDialog guidance:
 //! Primary (affirmative) on the left, Secondary in the middle, Cancel/Close on the right.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use fe_core::format_bytes;
+use fe_core::{
+    FolderTreeNode, build_folder_tree, count_tree_folders, format_bytes, format_folder_tree_spec,
+    is_folder_structure_spec, parse_folder_spec, rename_tree_node, validate_filename,
+};
 use fe_win::{Held, NoRoom};
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, WindowExt,
     button::{Button, ButtonVariants as _},
@@ -16,6 +22,8 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     v_flex,
 };
+
+use crate::folder_spec_input::{FolderSpecInput, FolderSpecInputEvent};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -583,6 +591,695 @@ pub fn open_name_input_dialog(
     });
 }
 
+enum NewFolderValidation {
+    Empty,
+    Single,
+    Structure {
+        tree: Vec<FolderTreeNode>,
+        total_folders: usize,
+        leaf_count: usize,
+    },
+    Error(String),
+}
+
+fn validate_new_folder_input(raw: &str, allow_structure: bool) -> NewFolderValidation {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return NewFolderValidation::Empty;
+    }
+    if allow_structure && is_folder_structure_spec(trimmed) {
+        match parse_folder_spec(trimmed) {
+            Ok(paths) => {
+                let leaf_count = paths.len();
+                let tree = build_folder_tree(&paths);
+                let total_folders = count_tree_folders(&tree);
+                NewFolderValidation::Structure {
+                    tree,
+                    total_folders,
+                    leaf_count,
+                }
+            }
+            Err(err) => NewFolderValidation::Error(err.to_string()),
+        }
+    } else {
+        if trimmed == "." || trimmed == ".." {
+            return NewFolderValidation::Error(format!("Folder name '{trimmed}' is not allowed."));
+        }
+        match validate_filename(trimmed) {
+            Ok(()) => NewFolderValidation::Single,
+            Err(fe_core::RenameError::InvalidChars) => NewFolderValidation::Error(
+                "Folder name contains characters not allowed in Windows filenames.".to_string(),
+            ),
+            Err(fe_core::RenameError::TrailingDotSpace) => {
+                NewFolderValidation::Error("Folder name cannot end with a period or space.".to_string())
+            }
+            Err(fe_core::RenameError::Reserved) => {
+                NewFolderValidation::Error(format!("'{trimmed}' is a reserved Windows device name."))
+            }
+            Err(fe_core::RenameError::TooLong) => {
+                NewFolderValidation::Error("Folder name exceeds the 255-character limit.".to_string())
+            }
+            Err(_) => NewFolderValidation::Error("Invalid folder name.".to_string()),
+        }
+    }
+}
+
+struct PreviewRow {
+    depth: usize,
+    name: String,
+    rel_path: PathBuf,
+    has_children: bool,
+    is_collapsed: bool,
+    exists: bool,
+}
+
+fn collect_preview_rows(
+    nodes: &[FolderTreeNode],
+    depth: usize,
+    base_dir: &std::path::Path,
+    collapsed: &HashSet<PathBuf>,
+    out: &mut Vec<PreviewRow>,
+) {
+    for node in nodes {
+        let has_children = !node.children.is_empty();
+        let is_collapsed = has_children && collapsed.contains(&node.rel_path);
+        let exists = base_dir.join(&node.rel_path).exists();
+        out.push(PreviewRow {
+            depth,
+            name: node.name.clone(),
+            rel_path: node.rel_path.clone(),
+            has_children,
+            is_collapsed,
+            exists,
+        });
+        if has_children && !is_collapsed {
+            collect_preview_rows(&node.children, depth + 1, base_dir, collapsed, out);
+        }
+    }
+}
+
+fn collect_parent_paths(nodes: &[FolderTreeNode], out: &mut Vec<PathBuf>) {
+    for node in nodes {
+        if !node.children.is_empty() {
+            out.push(node.rel_path.clone());
+            collect_parent_paths(&node.children, out);
+        }
+    }
+}
+
+/// Show the New Folder dialog with live validation and an interactive collapsible tree preview
+/// when using advanced structure syntax (`\`, `|`, `{a,b}`).
+pub fn open_new_folder_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    base_dir: PathBuf,
+    allow_structure: bool,
+    on_submit: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let placeholder = if allow_structure {
+        r"Folder name or structure (e.g. src\{core,ui}|docs)"
+    } else {
+        "Folder name"
+    };
+
+    let input = cx.new(|cx| FolderSpecInput::new(placeholder, "New folder", allow_structure, cx));
+
+    struct PreviewRenameState {
+        rel_path: PathBuf,
+        input: Entity<InputState>,
+        committed: Rc<std::cell::Cell<bool>>,
+        _sub: Subscription,
+    }
+
+    fn commit_preview_rename(
+        rel_path: &PathBuf,
+        new_name: &str,
+        main_input: &Entity<FolderSpecInput>,
+        collapsed: &Rc<std::cell::RefCell<HashSet<PathBuf>>>,
+        selected_preview: &Rc<std::cell::RefCell<Option<(PathBuf, Instant)>>>,
+        renaming_preview: &Rc<std::cell::RefCell<Option<PreviewRenameState>>>,
+        cx: &mut App,
+    ) {
+        let _ = renaming_preview.borrow_mut().take();
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() || validate_filename(trimmed).is_err() {
+            return;
+        }
+        let current = main_input.read(cx).value().to_string();
+        let Ok(paths) = parse_folder_spec(&current) else {
+            return;
+        };
+        let mut tree = build_folder_tree(&paths);
+        if rename_tree_node(&mut tree, rel_path, trimmed).is_err() {
+            return;
+        }
+        let new_rel = rel_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join(trimmed))
+            .unwrap_or_else(|| PathBuf::from(trimmed));
+        {
+            let mut c = collapsed.borrow_mut();
+            let remapped: HashSet<PathBuf> = c
+                .drain()
+                .map(|p| {
+                    if let Ok(suffix) = p.strip_prefix(rel_path) {
+                        if suffix.as_os_str().is_empty() {
+                            new_rel.clone()
+                        } else {
+                            new_rel.join(suffix)
+                        }
+                    } else {
+                        p
+                    }
+                })
+                .collect();
+            *c = remapped;
+        }
+        *selected_preview.borrow_mut() = Some((new_rel, Instant::now()));
+        let formatted = format_folder_tree_spec(&tree);
+        main_input.update(cx, |state, cx| {
+            state.set_value(formatted, cx);
+        });
+    }
+
+    let on_submit = Rc::new(on_submit);
+    let submitted = Rc::new(std::cell::Cell::new(false));
+    let initial_focused = Rc::new(std::cell::Cell::new(false));
+    let collapsed = Rc::new(std::cell::RefCell::new(HashSet::<PathBuf>::new()));
+    let selected_preview: Rc<std::cell::RefCell<Option<(PathBuf, Instant)>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let renaming_preview: Rc<std::cell::RefCell<Option<PreviewRenameState>>> =
+        Rc::new(std::cell::RefCell::new(None));
+
+    let on_enter = on_submit.clone();
+    let submitted_enter = submitted.clone();
+    let renaming_on_change = renaming_preview.clone();
+    let win_handle = window.window_handle();
+    let sub = cx.subscribe(&input, move |state, ev: &FolderSpecInputEvent, cx| match ev {
+        FolderSpecInputEvent::Change => {
+            let _ = renaming_on_change.borrow_mut().take();
+            cx.defer(move |cx| {
+                let _ = win_handle.update(cx, |_, window, _| {
+                    window.refresh();
+                });
+            });
+        }
+        FolderSpecInputEvent::Submit => {
+            let value = state.read(cx).value().trim().to_string();
+            let valid = matches!(
+                validate_new_folder_input(&value, allow_structure),
+                NewFolderValidation::Single | NewFolderValidation::Structure { .. }
+            );
+            if valid && !submitted_enter.replace(true) {
+                let on_enter = on_enter.clone();
+                cx.defer(move |cx| {
+                    let _ = win_handle.update(cx, |_, window, cx| {
+                        window.close_dialog(cx);
+                        window.refresh();
+                        window.defer(cx, move |window, cx| (on_enter)(value, window, cx));
+                    });
+                });
+            }
+        }
+    });
+    let sub_holder = Rc::new(std::cell::RefCell::new(Some(sub)));
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if !initial_focused.replace(true) {
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(cx);
+            });
+        }
+        let theme = cx.theme().clone();
+        let raw_value = input.read(cx).value().to_string();
+        let validation = validate_new_folder_input(&raw_value, allow_structure);
+        let can_submit = matches!(
+            validation,
+            NewFolderValidation::Single | NewFolderValidation::Structure { .. }
+        );
+        let is_structure = matches!(validation, NewFolderValidation::Structure { .. });
+
+        let input_for_ok = input.clone();
+        let on_submit_btn = on_submit.clone();
+        let submitted_btn = submitted.clone();
+        let sub_holder = sub_holder.clone();
+        let collapsed_for_render = collapsed.clone();
+        let selected_for_render = selected_preview.clone();
+        let renaming_for_render = renaming_preview.clone();
+        let renaming_for_close = renaming_preview.clone();
+        let base_dir_for_render = base_dir.clone();
+
+        let mut body = v_flex()
+            .gap_2()
+            .w_full()
+            .child(input.clone());
+
+        if allow_structure {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(r"Use \ for subfolders, | or Shift+Enter for branches, and {a,b} for groups"),
+            );
+        }
+
+        match validation {
+            NewFolderValidation::Error(msg) => {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(msg),
+                );
+            }
+            NewFolderValidation::Structure {
+                tree,
+                total_folders,
+                leaf_count,
+            } => {
+                let mut rows = Vec::new();
+                {
+                    let collapsed_ref = collapsed_for_render.borrow();
+                    collect_preview_rows(&tree, 0, &base_dir_for_render, &collapsed_ref, &mut rows);
+                }
+
+                let mut all_parents = Vec::new();
+                collect_parent_paths(&tree, &mut all_parents);
+                let has_any_parents = !all_parents.is_empty();
+                let all_collapsed = has_any_parents && {
+                    let c = collapsed_for_render.borrow();
+                    all_parents.iter().all(|p| c.contains(p))
+                };
+
+                let existing_count = rows.iter().filter(|r| r.exists).count();
+                let summary_text = if existing_count > 0 {
+                    format!(
+                        "{total_folders} folders ({leaf_count} paths, {existing_count} existing)"
+                    )
+                } else {
+                    format!("{total_folders} folders ({leaf_count} paths)")
+                };
+
+                let collapsed_toggle_all = collapsed_for_render.clone();
+                let parents_for_toggle = all_parents.clone();
+                let mut header = h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(summary_text),
+                    );
+
+                if has_any_parents {
+                    let toggle_hover_bg = theme.table_hover;
+                    header = header.child(
+                        div()
+                            .id("new-folder-preview-toggle-all")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(toggle_hover_bg))
+                            .on_click(move |_, window, _| {
+                                let mut c = collapsed_toggle_all.borrow_mut();
+                                if all_collapsed {
+                                    c.clear();
+                                } else {
+                                    for p in &parents_for_toggle {
+                                        c.insert(p.clone());
+                                    }
+                                }
+                                window.refresh();
+                            })
+                            .child(if all_collapsed {
+                                "Expand all"
+                            } else {
+                                "Collapse all"
+                            }),
+                    );
+                }
+
+                const MAX_VISIBLE_PREVIEW_ROWS: usize = 120;
+                let overflow_count = rows.len().saturating_sub(MAX_VISIBLE_PREVIEW_ROWS);
+                let mut list = v_flex().w_full().gap_0p5();
+
+                let active_rename: Option<(
+                    PathBuf,
+                    Entity<InputState>,
+                    Rc<std::cell::Cell<bool>>,
+                )> = renaming_for_render
+                    .borrow()
+                    .as_ref()
+                    .map(|r| (r.rel_path.clone(), r.input.clone(), r.committed.clone()));
+                let active_selected: Option<PathBuf> = selected_for_render
+                    .borrow()
+                    .as_ref()
+                    .map(|(p, _)| p.clone());
+
+                for (idx, row) in rows.into_iter().take(MAX_VISIBLE_PREVIEW_ROWS).enumerate() {
+                    let indent = px((row.depth as f32) * 16.0);
+                    let has_children = row.has_children;
+                    let hover_bg = theme.table_hover;
+                    let is_selected = active_selected.as_ref() == Some(&row.rel_path);
+                    let rename_info = active_rename
+                        .as_ref()
+                        .filter(|(p, _, _)| p == &row.rel_path)
+                        .map(|(_, e, c)| (e.clone(), c.clone()));
+                    let is_renaming = rename_info.is_some();
+
+                    let chevron: AnyElement = if has_children {
+                        let chev_collapsed = collapsed_for_render.clone();
+                        let chev_rel = row.rel_path.clone();
+                        let chev_hover = theme.accent;
+                        div()
+                            .id(("nf-preview-chev", idx))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded_sm()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(chev_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let mut c = chev_collapsed.borrow_mut();
+                                if !c.remove(&chev_rel) {
+                                    c.insert(chev_rel.clone());
+                                }
+                                window.refresh();
+                            })
+                            .child(
+                                Icon::new(if row.is_collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .size(px(12.0))
+                                .text_color(theme.muted_foreground),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().w(px(16.0)).flex_shrink_0().into_any_element()
+                    };
+
+                    let rel_for_click = row.rel_path.clone();
+                    let name_for_click = row.name.clone();
+                    let row_collapsed_dbl = collapsed_for_render.clone();
+                    let collapsed_for_commit = collapsed_for_render.clone();
+                    let sel_for_click = selected_for_render.clone();
+                    let ren_for_click = renaming_for_render.clone();
+                    let main_input_for_row = input.clone();
+
+                    let name_el: AnyElement =
+                        if let Some((rename_input_entity, committed_flag)) = rename_info {
+                            let ren_for_esc = renaming_for_render.clone();
+                            let main_for_esc = input.clone();
+                            let committed_esc = committed_flag.clone();
+
+                            let committed_out = committed_flag.clone();
+                            let rename_input_out = rename_input_entity.clone();
+                            let rel_out = row.rel_path.clone();
+                            let main_out = input.clone();
+                            let col_out = collapsed_for_render.clone();
+                            let sel_out = selected_for_render.clone();
+                            let ren_out = renaming_for_render.clone();
+
+                            div()
+                                .id(("nf-preview-rename-box", idx))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(20.0))
+                                .px(px(4.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(3.0))
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(theme.ring)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
+                                    if committed_out.replace(true) {
+                                        return;
+                                    }
+                                    let new_val = rename_input_out.read(cx).value().to_string();
+                                    commit_preview_rename(
+                                        &rel_out, &new_val, &main_out, &col_out, &sel_out,
+                                        &ren_out, cx,
+                                    );
+                                    window.refresh();
+                                })
+                                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        cx.stop_propagation();
+                                        committed_esc.set(true);
+                                        let _ = ren_for_esc.borrow_mut().take();
+                                        main_for_esc.update(cx, |s, cx| s.focus(window, cx));
+                                        window.refresh();
+                                    }
+                                })
+                                .child(
+                                    Input::new(&rename_input_entity)
+                                        .appearance(false)
+                                        .px_0()
+                                        .text_xs()
+                                        .h(px(18.0))
+                                        .cleanable(false),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if row.exists {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(row.name)
+                                .into_any_element()
+                        };
+
+                    let mut row_el = h_flex()
+                        .id(("nf-preview-row", idx))
+                        .w_full()
+                        .items_center()
+                        .gap_1p5()
+                        .pl(indent)
+                        .pr_1()
+                        .py_0p5()
+                        .rounded_sm()
+                        .when(is_selected && !is_renaming, |el| el.bg(hover_bg))
+                        .when(!is_renaming, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(move |ev, window, cx| {
+                                    if ev.click_count() >= 2 {
+                                        if has_children {
+                                            let mut c = row_collapsed_dbl.borrow_mut();
+                                            if !c.remove(&rel_for_click) {
+                                                c.insert(rel_for_click.clone());
+                                            }
+                                            window.refresh();
+                                        }
+                                        return;
+                                    }
+
+                                    let now = Instant::now();
+                                    let should_rename = {
+                                        let mut sel = sel_for_click.borrow_mut();
+                                        match sel.as_ref() {
+                                            Some((prev_path, prev_time))
+                                                if prev_path == &rel_for_click
+                                                    && now.duration_since(*prev_time)
+                                                        >= Duration::from_millis(300) =>
+                                            {
+                                                true
+                                            }
+                                            _ => {
+                                                *sel = Some((rel_for_click.clone(), now));
+                                                false
+                                            }
+                                        }
+                                    };
+
+                                    if should_rename {
+                                        let initial = name_for_click.clone();
+                                        let sel_end = initial.len();
+                                        let rename_input = cx.new(|cx| {
+                                            InputState::new(window, cx).default_value(initial)
+                                        });
+                                        rename_input.update(cx, |s, cx| {
+                                            s.focus(window, cx);
+                                            s.set_selected_range(0..sel_end, cx);
+                                        });
+                                        let committed = Rc::new(std::cell::Cell::new(false));
+                                        let committed_sub = committed.clone();
+                                        let rel_commit = rel_for_click.clone();
+                                        let main_commit = main_input_for_row.clone();
+                                        let col_commit = collapsed_for_commit.clone();
+                                        let sel_commit = sel_for_click.clone();
+                                        let ren_commit = ren_for_click.clone();
+                                        let win_h = window.window_handle();
+                                        let sub = cx.subscribe(
+                                            &rename_input,
+                                            move |state, ev: &InputEvent, cx| match ev {
+                                                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                                                    if committed_sub.replace(true) {
+                                                        return;
+                                                    }
+                                                    let new_val =
+                                                        state.read(cx).value().to_string();
+                                                    let rel_c = rel_commit.clone();
+                                                    let main_c = main_commit.clone();
+                                                    let col_c = col_commit.clone();
+                                                    let sel_c = sel_commit.clone();
+                                                    let ren_c = ren_commit.clone();
+                                                    cx.defer(move |cx| {
+                                                        commit_preview_rename(
+                                                            &rel_c, &new_val, &main_c, &col_c,
+                                                            &sel_c, &ren_c, cx,
+                                                        );
+                                                        let _ = win_h.update(cx, |_, window, _| {
+                                                            window.refresh();
+                                                        });
+                                                    });
+                                                }
+                                                _ => {}
+                                            },
+                                        );
+                                        *ren_for_click.borrow_mut() = Some(PreviewRenameState {
+                                            rel_path: rel_for_click.clone(),
+                                            input: rename_input,
+                                            committed,
+                                            _sub: sub,
+                                        });
+                                    }
+                                    window.refresh();
+                                })
+                        })
+                        .child(chevron)
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size(px(14.0))
+                                .text_color(if row.exists {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.primary
+                                }),
+                        )
+                        .child(name_el);
+
+                    if row.exists {
+                        row_el = row_el.child(
+                            div()
+                                .px_1()
+                                .rounded_sm()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("exists"),
+                        );
+                    }
+
+                    list = list.child(row_el);
+                }
+
+                if overflow_count > 0 {
+                    list = list.child(
+                        div()
+                            .pt_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("… and {overflow_count} more folders")),
+                    );
+                }
+
+                body = body.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .p_2()
+                        .rounded_md()
+                        .bg(theme.secondary)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(header)
+                        .child(
+                            div()
+                                .id("new-folder-tree-preview-scroll")
+                                .w_full()
+                                .max_h(px(220.0))
+                                .overflow_y_scroll()
+                                .child(list),
+                        ),
+                );
+            }
+            NewFolderValidation::Empty | NewFolderValidation::Single => {}
+        }
+
+        let create_label = if is_structure {
+            "Create folders"
+        } else {
+            "Create"
+        };
+
+        dialog
+            .title("New Folder")
+            .w(if is_structure { px(480.0) } else { px(420.0) })
+            .on_close(move |_, _, _| {
+                let _ = sub_holder.borrow_mut().take();
+                let _ = renaming_for_close.borrow_mut().take();
+            })
+            .child(body)
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("new-folder-dialog-ok")
+                            .primary()
+                            .label(create_label)
+                            .disabled(!can_submit)
+                            .on_click(move |_, window, cx| {
+                                let value = input_for_ok.read(cx).value().trim().to_string();
+                                let valid = matches!(
+                                    validate_new_folder_input(&value, allow_structure),
+                                    NewFolderValidation::Single
+                                        | NewFolderValidation::Structure { .. }
+                                );
+                                if valid && !submitted_btn.replace(true) {
+                                    let cb = on_submit_btn.clone();
+                                    window.close_dialog(cx);
+                                    window.refresh();
+                                    window.defer(cx, move |window, cx| (cb)(value, window, cx));
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("new-folder-dialog-cancel")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                                window.refresh();
+                            }),
+                    ),
+            )
+    });
+}
+
 /// Show a modal error dialog when a file operation fails.
 pub fn open_error_dialog(
     window: &mut Window,
@@ -962,7 +1659,6 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
                     .tab_stop(false)
                     .text_xs()
                     .text_color(theme.link)
-                    .hover(|s| s.underline())
                     .tooltip(APP_REPOSITORY)
                     .on_click(|_, _, cx| {
                         cx.open_url(APP_REPOSITORY);

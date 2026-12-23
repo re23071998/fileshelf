@@ -14,7 +14,7 @@ use gpui_kit::*;
 use crate::dialogs::{
     ConflictAction, ConflictItem, ConflictKind, open_confirm_dialog, open_conflict_dialog,
     open_delete_confirm_dialog, open_error_dialog, open_in_use_dialog, open_low_disk_dialog,
-    open_name_input_dialog,
+    open_name_input_dialog, open_new_folder_dialog,
 };
 use crate::progress_window::{ProgressIconKind, open_progress_window};
 use crate::shell::ExplorerShell;
@@ -1125,14 +1125,13 @@ impl ExplorerShell {
 
     pub(crate) fn prompt_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.active_dir();
+        let allow_structure = crate::archive_view::split(&dir).is_none();
         let shell_entity = cx.entity().clone();
-        open_name_input_dialog(
+        open_new_folder_dialog(
             window,
             cx,
-            "New Folder",
-            "Folder name",
-            "New folder",
-            "Create",
+            dir.clone(),
+            allow_structure,
             move |name, window, cx| {
                 let dir = dir.clone();
                 let shell_entity = shell_entity.clone();
@@ -1191,14 +1190,56 @@ impl ExplorerShell {
                         });
                         return;
                     }
+                    if fe_core::is_folder_structure_spec(&name) {
+                        let rel_paths = match fe_core::parse_folder_spec(&name) {
+                            Ok(paths) => paths,
+                            Err(err) => {
+                                let _ = cx.update(|window, cx| {
+                                    open_error_dialog(
+                                        window,
+                                        cx,
+                                        "Invalid Folder Structure",
+                                        err.to_string(),
+                                    );
+                                });
+                                return;
+                            }
+                        };
+                        let dir_bg = dir.clone();
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move { fileops::new_folders(&dir_bg, &rel_paths) })
+                            .await;
+                        let _ = cx.update(|window, cx| match res {
+                            Ok((created_roots, top_level)) => {
+                                shell_entity.update(cx, |shell, cx| {
+                                    if !created_roots.is_empty() {
+                                        shell
+                                            .undo_stack
+                                            .push(UndoOp::NewItems { paths: created_roots });
+                                    }
+                                    if !top_level.is_empty() {
+                                        shell.select_paths_in_dir(&dir, top_level, cx);
+                                    }
+                                    shell.reload_all_panes(cx);
+                                });
+                            }
+                            Err(err) => {
+                                open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                            }
+                        });
+                        return;
+                    }
+                    let dir_bg = dir.clone();
                     let res = cx
                         .background_executor()
-                        .spawn(async move { fileops::new_folder(&dir, &name) })
+                        .spawn(async move { fileops::new_folder(&dir_bg, &name) })
                         .await;
                     let _ = cx.update(|window, cx| match res {
                         Ok(created) => {
                             shell_entity.update(cx, |shell, cx| {
-                                shell.undo_stack.push(UndoOp::NewItem { path: created });
+                                shell.undo_stack.push(UndoOp::NewItem { path: created.clone() });
+                                shell.select_paths_in_dir(&dir, vec![created], cx);
                                 shell.reload_all_panes(cx);
                             });
                         }
@@ -1701,6 +1742,10 @@ fn apply_undo(op: &UndoOp) -> anyhow::Result<()> {
             fileops::delete(std::slice::from_ref(path), false)?;
             Ok(())
         }
+        UndoOp::NewItems { paths } => {
+            fileops::delete(paths, false)?;
+            Ok(())
+        }
         UndoOp::GroupIntoFolder { folder, pairs } => {
             for (orig, moved) in pairs.iter().rev() {
                 if moved.exists() {
@@ -1768,7 +1813,7 @@ fn apply_redo(op: &UndoOp) -> anyhow::Result<Option<UndoOp>> {
             fileops::delete(&sources, false)?;
             Ok(None)
         }
-        UndoOp::Copy { .. } | UndoOp::NewItem { .. } => {
+        UndoOp::Copy { .. } | UndoOp::NewItem { .. } | UndoOp::NewItems { .. } => {
             anyhow::bail!("Redoing this operation is not supported")
         }
         UndoOp::Selection { .. } => Ok(None),

@@ -12,6 +12,7 @@ mod customize_view;
 mod dialogs;
 mod dnd;
 mod file_ops;
+mod folder_spec_input;
 mod home;
 mod photos;
 mod picker;

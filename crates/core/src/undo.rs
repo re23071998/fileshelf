@@ -12,6 +12,8 @@ pub enum UndoOp {
     Copy { created: Vec<PathBuf> },
     Move { pairs: Vec<(PathBuf, PathBuf)> },
     NewItem { path: PathBuf },
+    /// Created multiple folders (e.g. advanced folder structure); stores the newly created roots.
+    NewItems { paths: Vec<PathBuf> },
     /// Created a new folder and moved `pairs` `(orig, moved)` into it (`New Folder from Selection`).
     GroupIntoFolder {
         folder: PathBuf,
@@ -38,6 +40,7 @@ impl UndoOp {
             UndoOp::Copy { .. } => "Copy",
             UndoOp::Move { .. } => "Move",
             UndoOp::NewItem { .. } => "New Item",
+            UndoOp::NewItems { .. } => "New Folders",
             UndoOp::GroupIntoFolder { .. } => "New Folder from Selection",
             UndoOp::Recycle { .. } => "Delete",
             UndoOp::Selection { .. } => "Selection",

@@ -547,6 +547,19 @@ impl PaneTab {
         }
     }
 
+    pub fn expand_dir(&mut self, dir: PathBuf) {
+        self.expanded_dirs.insert(dir);
+    }
+
+    pub fn collapse_dir(&mut self, dir: &Path) {
+        self.expanded_dirs.remove(dir);
+    }
+
+    pub fn collapse_dir_subtree(&mut self, dir: &Path) {
+        self.expanded_dirs
+            .retain(|p| p != dir && !p.starts_with(dir));
+    }
+
     pub fn column_chain(&self) -> &[PathBuf] {
         &self.column_chain
     }

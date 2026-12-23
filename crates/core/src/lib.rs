@@ -1,4 +1,5 @@
 mod filter;
+mod folder_spec;
 mod folder_views;
 mod group;
 mod model;
@@ -11,6 +12,11 @@ mod undo;
 mod workspace;
 
 pub use filter::NameFilter;
+pub use folder_spec::{
+    FolderSpecError, FolderToken, FolderTokenKind, FolderTreeNode, MAX_EXPANDED_FOLDERS,
+    apply_brace_autocomplete, build_folder_tree, count_tree_folders, format_folder_tree_spec,
+    is_folder_structure_spec, parse_folder_spec, rename_tree_node, tokenize_folder_spec,
+};
 pub use folder_views::{
     DEFAULT_MAX_FOLDER_ENTRIES, FOLDER_VIEWS_SCHEMA_VERSION, FolderViewEntry, FolderViewSettings,
     FolderViewUpdateScope, FolderViewsStore, ICONS_SIZE_DEFAULT, ICONS_SIZE_MAX, ICONS_SIZE_MIN,

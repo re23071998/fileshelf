@@ -53,6 +53,10 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [x] **Column View & Tree View Polish**
   - Column view file operations (`Paste`, `New Folder`, `New File`, `Open in Terminal`, `Properties`), empty-space context menus, and drag-and-drop now target the active column's directory instead of the root parent folder.
   - Reloading panes after file operations, DnD, or watcher events refreshes expanded Tree Details folders and open Column view subdirs in-place without collapsing them or flashing empty, and prunes deleted folders cleanly.
+  - Tree Details view adds a hover-only dynamic **Expand all / Collapse all** button on each folder row (expanding up to 4 levels deep, capped at 250 dirs, skipping reparse points), `Shift+click` on chevrons for deep expand/collapse, and multi-selection batching across regular chevron clicks, `Shift+click`, the hover button, and `Left`/`Right` arrow keys.
+- [x] **Advanced New Folder (`Ctrl+Shift+N`)**
+  - Supports nested folder-tree syntax (`\`/`/` subfolders, `|` or `Shift+Enter` branches, `{a,b}` nested groups, capped at 500 folders) with a Zed-style native `EntityInputHandler` input featuring inline rainbow syntax coloring, auto-closing/wrapping `{}` braces, overtype `}`, pair-delete, and clipped/scrollable text.
+  - Pasting copied directories from the Windows clipboard (`Ctrl+V`) snapshots and recreates their folder structure in the spec; live collapsible tree preview supports slow-click inline folder renaming (committing on `Enter`, blur, or clicking empty dialog space) and unified `UndoOp::NewItems` undo/redo.
 - [x] **Full Keyboard Navigation Across All View Modes**
   - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Icons, Large Icons, and Pictures views (geometric row-neighbor lookup for variable-width Pictures rows).
   - `Home`, `End`, `PageUp`, `PageDown`, `Shift+Arrow`/`Shift+Home`/`Shift+End`/`Shift+PageUp`/`Shift+PageDown` range selection, and `Ctrl+Arrow` + `Space` non-contiguous focus/toggle selection with keyboard focus ring.

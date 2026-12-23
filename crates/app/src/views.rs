@@ -264,20 +264,6 @@ impl ExplorerShell {
         } else {
             theme.secondary_hover
         };
-        let hover_bg = if xvw_ghost {
-            if theme.is_dark() {
-                theme.accent.opacity(0.5)
-            } else {
-                theme.accent
-            }
-        } else {
-            theme.secondary_hover
-        };
-        let hover_fg = if xvw_ghost {
-            theme.accent_foreground
-        } else {
-            theme.foreground
-        };
         let icon: Icon = icon.into();
 
         Button::new(id.into())
@@ -294,18 +280,12 @@ impl ExplorerShell {
             .when(disabled, |this| this.cursor_default())
             .when(selected, |this| this.bg(selected_bg))
             .when(!disabled, |this| {
-                let this = this
-                    .occlude()
+                this.occlude()
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(on_click));
-                if xvw_ghost && selected {
-                    this
-                } else {
-                    this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-                }
+                    .on_click(cx.listener(on_click))
             })
             .tooltip(tooltip_text)
             .child(if xvw_ghost {
@@ -801,11 +781,15 @@ impl ExplorerShell {
                                 window.prevent_default();
                                 cx.stop_propagation();
                             })
-                            .on_click(|_, window, cx| {
-                                window.defer(cx, |window, _| {
-                                    window.remove_window();
-                                });
-                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.window_hwnd != 0 {
+                                    fe_win::window::post_close(this.window_hwnd);
+                                } else {
+                                    window.defer(cx, |window, _| {
+                                        window.remove_window();
+                                    });
+                                }
+                            }))
                             .child(Icon::new(IconName::Close).size(px(14.0))),
                     ),
             )
@@ -1127,13 +1111,6 @@ impl ExplorerShell {
                                             .when(is_active, |btn| {
                                                 btn.bg(cx.theme().sidebar_accent)
                                             })
-                                            .when(!is_active, |btn| {
-                                                btn.hover(|style| {
-                                                    style
-                                                        .bg(cx.theme().list_hover)
-                                                        .text_color(cx.theme().foreground)
-                                                })
-                                            })
                                             .tooltip(label)
                                             .on_mouse_down(
                                                 MouseButton::Right,
@@ -1413,15 +1390,6 @@ impl ExplorerShell {
                                                             .when(is_active, |btn| {
                                                                 btn.bg(cx.theme().sidebar_accent)
                                                             })
-                                                            .when(!is_active, |btn| {
-                                                                btn.hover(|style| {
-                                                                    style
-                                                                        .bg(cx.theme().list_hover)
-                                                                        .text_color(
-                                                                            cx.theme().foreground,
-                                                                        )
-                                                                })
-                                                            })
                                                             .tooltip(tip)
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -1504,13 +1472,6 @@ impl ExplorerShell {
                                         .py(px(4.0))
                                         .rounded(px(6.0))
                                         .when(is_active, |btn| btn.bg(cx.theme().sidebar_accent))
-                                        .when(!is_active, |btn| {
-                                            btn.hover(|style| {
-                                                style
-                                                    .bg(cx.theme().list_hover)
-                                                    .text_color(cx.theme().foreground)
-                                            })
-                                        })
                                         .drag_over::<DraggedItems>({
                                             let dest = root.clone();
                                             move |style, dragged, window, cx| {
@@ -5480,9 +5441,13 @@ impl ExplorerShell {
                                             .into(),
                                         );
 
+                                        let row_group: SharedString =
+                                            format!("tree-row-{pane_key}-{ix}").into();
+
                                         div().w_full().px(px(ROW_INSET_X)).child(
                                             h_flex()
                                                 .id(row_id)
+                                                .group(row_group.clone())
                                                 .relative()
                                                 .h(px(ROW_HEIGHT))
                                                 .child(record_item_bounds(
@@ -5750,11 +5715,15 @@ impl ExplorerShell {
                                                                             },
                                                                         )
                                                                         .on_click(cx.listener(
-                                                                            move |this, _, _, cx| {
+                                                                            move |this,
+                                                                                  ev: &ClickEvent,
+                                                                                  _,
+                                                                                  cx| {
                                                                                 cx.stop_propagation();
-                                                                                this.toggle_tree_dir(
+                                                                                this.toggle_tree_dir_action(
                                                                                     pane_id,
                                                                                     chev_path.clone(),
+                                                                                    ev.modifiers().shift,
                                                                                     cx,
                                                                                 );
                                                                             },
@@ -5784,21 +5753,22 @@ impl ExplorerShell {
                                                                 })
                                                                 .child(icon_el),
                                                         )
-                                                        .child(
-                                                            if let Some(rename_el) = this
+                                                        .child({
+                                                            let rename_el = this
                                                                 .render_inline_rename_input(
                                                                     pane_id,
                                                                     entry.path(),
                                                                     false,
                                                                     cx,
-                                                                )
-                                                            {
+                                                                );
+                                                            if let Some(rename_el) = rename_el {
                                                                 div()
                                                                     .flex_1()
                                                                     .min_w_0()
                                                                     .child(rename_el)
                                                             } else {
                                                                 div()
+                                                                    .min_w_0()
                                                                     .truncate()
                                                                     .when(is_dimmed_entry(entry), |this| {
                                                                         this.text_color(
@@ -5813,8 +5783,8 @@ impl ExplorerShell {
                                                                             )
                                                                             .to_string(),
                                                                     )
-                                                            },
-                                                        )
+                                                            }
+                                                        })
                                                         .when(
                                                             entry.is_cloud_placeholder(),
                                                             |this| {
@@ -5826,6 +5796,67 @@ impl ExplorerShell {
                                                                                 .muted_foreground,
                                                                         )
                                                                         .child("(cloud)"),
+                                                                )
+                                                            },
+                                                        )
+                                                        .when(
+                                                            is_tree_details
+                                                                && is_dir
+                                                                && this.inline_rename.is_none(),
+                                                            |row| {
+                                                                let btn_path = entry_path.clone();
+                                                                let hover_bg =
+                                                                    cx.theme().secondary_hover;
+                                                                let fg =
+                                                                    cx.theme().muted_foreground;
+                                                                let hover_fg =
+                                                                    cx.theme().foreground;
+                                                                row.child(div().flex_1()).child(
+                                                                    div()
+                                                                        .id(ElementId::Name(
+                                                                            format!(
+                                                                                "tree-row-toggle-{pane_key}-{ix}"
+                                                                            )
+                                                                            .into(),
+                                                                        ))
+                                                                        .flex_shrink_0()
+                                                                        .px(px(6.0))
+                                                                        .py(px(1.0))
+                                                                        .rounded(px(3.0))
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(fg)
+                                                                        .cursor_pointer()
+                                                                        .opacity(0.0)
+                                                                        .group_hover(
+                                                                            row_group.clone(),
+                                                                            |s| s.opacity(1.0),
+                                                                        )
+                                                                        .hover(move |s| {
+                                                                            s.bg(hover_bg)
+                                                                                .text_color(hover_fg)
+                                                                        })
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            |_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                            },
+                                                                        )
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.toggle_tree_dir_action(
+                                                                                    pane_id,
+                                                                                    btn_path.clone(),
+                                                                                    true,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child(if is_expanded {
+                                                                            "Collapse all"
+                                                                        } else {
+                                                                            "Expand all"
+                                                                        }),
                                                                 )
                                                             },
                                                         ),

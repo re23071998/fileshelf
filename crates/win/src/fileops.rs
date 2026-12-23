@@ -963,6 +963,133 @@ pub fn new_folder(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
     Ok(p)
 }
 
+/// Create a batch of relative directory paths under `dir`, falling back to `IFileOperation::NewItem`
+/// on `PermissionDenied` for UAC-protected locations.
+///
+/// Returns the highest-level **newly created** directories (so Undo deletes only what this call
+/// created and never touches pre-existing parent folders) along with the top-level folders in `dir`
+/// to select in the UI.
+pub fn new_folders(
+    dir: &Path,
+    rel_paths: &[PathBuf],
+) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut created_roots: Vec<PathBuf> = Vec::new();
+    let mut top_level: Vec<PathBuf> = Vec::new();
+
+    for rel in rel_paths {
+        let mut cur = dir.to_path_buf();
+        let mut branch_created_root: Option<PathBuf> = None;
+        let mut first_in_dir: Option<PathBuf> = None;
+
+        for comp in rel.components() {
+            cur.push(comp);
+            if first_in_dir.is_none() {
+                first_in_dir = Some(cur.clone());
+            }
+            if cur.exists() {
+                if !cur.is_dir() {
+                    anyhow::bail!("A file already exists at {}", cur.display());
+                }
+                continue;
+            }
+            match std::fs::create_dir(&cur) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    new_item_by_shell(&cur, true)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+            if branch_created_root.is_none() {
+                branch_created_root = Some(cur.clone());
+            }
+        }
+
+        if let Some(root) = branch_created_root {
+            if !created_roots.iter().any(|existing| root.starts_with(existing)) {
+                created_roots.push(root);
+            }
+        }
+        if let Some(top) = first_in_dir {
+            if !top_level.iter().any(|existing| existing == &top) {
+                top_level.push(top);
+            }
+        }
+    }
+
+    Ok((created_roots, top_level))
+}
+
+/// Snapshot the subdirectory structure of `sources` into deduplicated relative leaf paths
+/// rooted at each source directory's own name (e.g. `ProjectA\src\core`).
+///
+/// Reparse points (junctions / symlinks) are skipped to prevent loops, and total expanded
+/// leaf paths are capped at [`fe_core::MAX_EXPANDED_FOLDERS`].
+pub fn snapshot_folder_structure(sources: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    fn walk(
+        abs_dir: &Path,
+        rel_dir: &Path,
+        out: &mut Vec<PathBuf>,
+        limit: usize,
+    ) -> anyhow::Result<()> {
+        let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
+        let Ok(entries) = std::fs::read_dir(abs_dir) else {
+            if out.len() >= limit {
+                anyhow::bail!("Too many folders (maximum {limit} paths).");
+            }
+            out.push(rel_dir.to_path_buf());
+            return Ok(());
+        };
+
+        for entry in entries.flatten() {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                continue;
+            }
+            if !meta.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            subdirs.push((name, entry.path()));
+        }
+
+        subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+        if subdirs.is_empty() {
+            if out.len() >= limit {
+                anyhow::bail!("Too many folders (maximum {limit} paths).");
+            }
+            out.push(rel_dir.to_path_buf());
+        } else {
+            for (name, child_abs) in subdirs {
+                let mut child_rel = rel_dir.to_path_buf();
+                child_rel.push(&name);
+                walk(&child_abs, &child_rel, out, limit)?;
+            }
+        }
+        Ok(())
+    }
+
+    let mut out = Vec::new();
+    for src in sources {
+        if !src.is_dir() {
+            continue;
+        }
+        let Some(root_name) = src.file_name() else {
+            continue;
+        };
+        let rel = PathBuf::from(root_name);
+        walk(src, &rel, &mut out, fe_core::MAX_EXPANDED_FOLDERS)?;
+    }
+
+    Ok(out)
+}
+
 /// Create a unique empty file (`name.txt`, `name (2).txt`, …), falling back to `IFileOperation::NewItem`
 /// on `PermissionDenied`.
 pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {

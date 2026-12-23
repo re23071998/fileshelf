@@ -294,6 +294,19 @@ pub fn apply_app_icon(hwnd: isize) {
     }
 }
 
+/// Requests a clean Win32 close (`WM_CLOSE`) so GPUI runs `on_window_should_close` and destroys
+/// the HWND in native teardown order without racing `WM_NCHITTEST` against a removed `WindowId`.
+pub fn post_close(hwnd: isize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
 /// Colors the native Windows titlebar caption and text via DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`,
 /// `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`) to match the application's theme.
 ///
