@@ -16,7 +16,11 @@ use crossbeam_channel as channel;
 use fe_core::{SearchMatch, SearchQuery, VirtualLocation, highlight_runs};
 use fe_win::ImageKind;
 use gpui_kit::assets::IconName as AssetIcon;
-use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Icon,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -888,22 +892,20 @@ impl ExplorerShell {
                     }),
             )
             .child(
-                h_flex()
-                    .id(("search-reveal", flat_ix))
+                Button::new(("search-reveal", flat_ix))
+                    .text()
+                    .p_0()
+                    .tab_stop(false)
                     .size(px(20.0))
                     .flex_shrink_0()
+                    .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
                     .opacity(if is_selected { 0.85 } else { 0.0 })
                     .group_hover(group_name, |s| s.opacity(0.85))
                     .hover(|s| s.bg(cx.theme().secondary_hover).opacity(1.0))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "Open file location (Ctrl+Enter)",
-                        )
-                        .build(window, cx)
-                    })
+                    .tooltip("Open file location (Ctrl+Enter)")
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {

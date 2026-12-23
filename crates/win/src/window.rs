@@ -88,34 +88,96 @@ pub fn enable(hwnd: isize) {
     }
 }
 
-/// Hands foreground back to `owner`'s top-level window before closing a modal picker dialog.
-/// `AllowSetForegroundWindow` and `EnableWindow` run synchronously; `SetForegroundWindow` runs
-/// off the calling thread so it never re-enters GPUI's WndProc while `App` is mutably borrowed.
-pub fn hand_foreground(owner: isize) -> (isize, bool) {
+/// Prepares to hand foreground back to `owner`'s top-level window before closing a modal picker.
+/// Runs synchronously on the UI thread without sending activation messages (so it never re-enters
+/// GPUI's WndProc while `App` is mutably borrowed): grants `AllowSetForegroundWindow` to the
+/// owner's process and optionally re-enables `owner` and its root ancestor.
+/// Returns the resolved top-level `HWND` (as `isize`), or `0` if `owner` is invalid.
+pub fn prepare_foreground_handoff(owner: isize, enable_owner: bool) -> isize {
     use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetWindowThreadProcessId,
-        SetForegroundWindow,
     };
-    let top_raw = unsafe {
+    if owner == 0 {
+        return 0;
+    }
+    unsafe {
         let h = HWND(owner as *mut _);
+        let root = GetAncestor(h, GA_ROOT);
+        let top = if root.is_invalid() { h } else { root };
         let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
+        GetWindowThreadProcessId(top, Some(&mut pid));
+        if pid == 0 {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+        }
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
-        let _ = EnableWindow(h, true);
-        let root = GetAncestor(h, GA_ROOT);
-        let top = if root.is_invalid() { h } else { root };
-        if top != h {
-            let _ = EnableWindow(top, true);
+        if enable_owner {
+            let _ = EnableWindow(h, true);
+            if top != h {
+                let _ = EnableWindow(top, true);
+            }
         }
         top.0 as isize
+    }
+}
+
+/// Completes the foreground handoff to `top_owner` from a background thread **before** destroying
+/// the picker window, so the picker is already inactive when `DestroyWindow` runs and Windows
+/// never drops `top_owner` underneath another window in Z-order.
+///
+/// When `wait_until_enabled` is true (e.g. a caught `#32770` dialog closing asynchronously),
+/// polls briefly until `top_owner` is re-enabled before activating it.
+pub fn complete_foreground_handoff(top_owner: isize, wait_until_enabled: bool) {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, IsWindow, SetForegroundWindow,
     };
-    std::thread::spawn(move || unsafe {
-        let _ = SetForegroundWindow(HWND(top_raw as *mut _));
-    });
-    (top_raw, true)
+    if top_owner == 0 {
+        return;
+    }
+    let h = HWND(top_owner as *mut _);
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return;
+        }
+        if wait_until_enabled {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while IsWindow(Some(h)).as_bool()
+                && !IsWindowEnabled(h).as_bool()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !IsWindow(Some(h)).as_bool() || !IsWindowEnabled(h).as_bool() {
+                return;
+            }
+        }
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() == h {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_millis(60);
+        while Instant::now() < deadline && IsWindow(Some(h)).as_bool() {
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            if GetForegroundWindow() == h {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+}
+
+/// Hands foreground back to `owner`'s top-level window (fire-and-forget fallback for `Drop`).
+pub fn hand_foreground(owner: isize) -> (isize, bool) {
+    let top_raw = prepare_foreground_handoff(owner, true);
+    if top_raw != 0 {
+        std::thread::spawn(move || complete_foreground_handoff(top_raw, false));
+    }
+    (top_raw, top_raw != 0)
 }
 
 /// Brings `hwnd` to the front and gives it keyboard focus (falling back to `AttachThreadInput`

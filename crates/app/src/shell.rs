@@ -502,8 +502,18 @@ impl ExplorerShell {
         });
 
         let win_id = window.window_handle().window_id();
+        let shell_weak_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             if is_picker {
+                if let Some(shell_entity) = shell_weak_close.upgrade() {
+                    let session = shell_entity.read(cx).picker.clone();
+                    if let Some(s) = session
+                        && !s.is_closing()
+                    {
+                        crate::picker::cancel_session(&s, window, cx);
+                        return false;
+                    }
+                }
                 crate::picker::remember_picker_size(window, cx);
             } else {
                 crate::settings::save_session_on_window_close(win_id, window.window_bounds(), cx);

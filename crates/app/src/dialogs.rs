@@ -955,21 +955,25 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
             .text_xs()
             .child(div().text_color(theme.muted_foreground).child("Repository"))
             .child(
-                h_flex()
-                    .id("about-repo-link")
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
+                Button::new("about-repo-link")
+                    .text()
+                    .p_0()
+                    .h_auto()
+                    .tab_stop(false)
+                    .text_xs()
                     .text_color(theme.link)
                     .hover(|s| s.underline())
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(APP_REPOSITORY).build(window, cx)
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    .tooltip(APP_REPOSITORY)
+                    .on_click(|_, _, cx| {
                         cx.open_url(APP_REPOSITORY);
                     })
-                    .child("re23071998/fileshelf")
-                    .child(Icon::new(IconName::ExternalLink).size(px(12.0))),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child("re23071998/fileshelf")
+                            .child(Icon::new(IconName::ExternalLink).size(px(12.0))),
+                    ),
             );
 
         let info_card = v_flex()

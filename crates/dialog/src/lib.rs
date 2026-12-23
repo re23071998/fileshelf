@@ -68,11 +68,14 @@ mod com {
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Ole::IOleWindow;
-    use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetActiveWindow};
     use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyDescriptionList, IPropertyStore};
     use windows::Win32::UI::Shell::*;
-    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
     use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
     use windows_core::{BOOL as WBOOL, IUnknownImpl as _};
 
@@ -511,14 +514,41 @@ mod com {
                 return self.show_native(owner);
             }
             let folder_label = self.folder_label();
-            let mut req = self.request(owner);
+            let has_owner = !owner.is_invalid();
+            let restore_owner = unsafe {
+                let candidate = if has_owner {
+                    owner
+                } else {
+                    let active = GetActiveWindow();
+                    if !active.is_invalid() {
+                        active
+                    } else {
+                        let fg = GetForegroundWindow();
+                        let mut fg_pid = 0u32;
+                        if !fg.is_invalid() {
+                            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                        }
+                        if fg_pid != 0 && fg_pid == GetCurrentProcessId() {
+                            fg
+                        } else {
+                            HWND::default()
+                        }
+                    }
+                };
+                if candidate.is_invalid() {
+                    HWND::default()
+                } else {
+                    let root = GetAncestor(candidate, GA_ROOT);
+                    if root.is_invalid() { candidate } else { root }
+                }
+            };
+            let mut req = self.request(if has_owner { owner } else { restore_owner });
             if !folder_label.is_empty() {
                 crate::log(&format!(
                     "show: app accepts folders too (folder_label={folder_label:?})"
                 ));
             }
             req.folder_label = folder_label;
-            let has_owner = !owner.is_invalid();
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, false);
@@ -549,7 +579,16 @@ mod com {
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, true);
-                    let _ = SetForegroundWindow(owner);
+                    if !restore_owner.is_invalid() && restore_owner != owner {
+                        let _ = EnableWindow(restore_owner, true);
+                    }
+                }
+            }
+            if !restore_owner.is_invalid() {
+                unsafe {
+                    if GetForegroundWindow() != restore_owner {
+                        let _ = SetForegroundWindow(restore_owner);
+                    }
                 }
             }
             let Some(resp) = answer else {

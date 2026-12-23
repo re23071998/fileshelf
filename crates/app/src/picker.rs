@@ -49,6 +49,8 @@ pub struct PickSession {
     /// True once the user explicitly interacted with the list or edited the name box.
     /// Until then, Save dialogs preserve the app-supplied `file_name`.
     pub touched: Cell<bool>,
+    /// True once a close/reply sequence has started so `on_window_should_close` lets it close.
+    closing: Cell<bool>,
     _sub: RefCell<Option<Subscription>>,
 }
 
@@ -96,7 +98,11 @@ impl PickSession {
         spec.trim().is_empty() || matches(&spec, entry.name())
     }
 
-    /// Writes `resp` synchronously to the calling app's pipe (or in-process catcher channel) before closing.
+    pub fn is_closing(&self) -> bool {
+        self.closing.get()
+    }
+
+    /// Fallback reply writer used by `Drop` if the window was torn down without `close_with_response`.
     pub fn answer(&self, resp: Response) {
         match self.reply.borrow_mut().take() {
             Some(ReplyChannel::Pipe(mut f)) => {
@@ -425,6 +431,7 @@ fn open_picker_window(
                 name_input: name_input.clone(),
                 last_selection: RefCell::new(Vec::new()),
                 touched: Cell::new(false),
+                closing: Cell::new(false),
                 _sub: RefCell::new(None),
             });
             let sub = cx.subscribe_in(
@@ -738,7 +745,6 @@ pub fn accept(
                         )
                         .footer(
                             DialogFooter::new()
-                                .child(DialogClose::new().child(Button::new("fe-ow-cancel").label("Cancel")))
                                 .child(
                                     Button::new("fe-ow-replace")
                                         .label("Replace")
@@ -750,7 +756,8 @@ pub fn accept(
                                                 finish(shell, vec![p], window, cx);
                                             });
                                         }),
-                                ),
+                                )
+                                .child(DialogClose::new().child(Button::new("fe-ow-cancel").label("Cancel"))),
                         )
                 });
                 return;
@@ -761,15 +768,89 @@ pub fn accept(
     }
 }
 
+/// Hands foreground back to the calling app's owner window **before** destroying the picker
+/// window, so `DestroyWindow` runs on an already-inactive window and Windows never pushes the
+/// calling app behind other windows in Z-order.
+fn close_with_response(
+    session: &Rc<PickSession>,
+    resp: Response,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if session.closing.replace(true) {
+        return;
+    }
+    let picker_hwnd = hwnd_of(window);
+    if picker_hwnd != 0 && fe_win::window::owner_of(picker_hwnd) != 0 {
+        fe_win::window::set_owner(picker_hwnd, 0);
+    }
+    let owner = session.req.owner;
+    let win_handle = window.window_handle();
+    match session.reply.borrow_mut().take() {
+        Some(ReplyChannel::Pipe(mut f)) => {
+            let top_owner = fe_win::window::prepare_foreground_handoff(owner, true);
+            cx.spawn(async move |cx| {
+                cx.background_spawn(async move {
+                    if top_owner != 0 {
+                        fe_win::window::complete_foreground_handoff(top_owner, false);
+                    }
+                    if let Err(e) = write_msg(&mut f, &resp) {
+                        log::warn!("picker answer write failed: {e}");
+                    }
+                })
+                .await;
+                let _ = cx.update(|cx| {
+                    let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+                });
+            })
+            .detach();
+        }
+        Some(ReplyChannel::InProcess(tx)) => {
+            let top_owner = fe_win::window::prepare_foreground_handoff(owner, false);
+            let wait_for_owner = !resp.windows && top_owner != 0;
+            let reply = if resp.windows {
+                fe_win::dialog_catch::DialogReply::Windows
+            } else if resp.ok {
+                if let Some(first) = resp.paths.into_iter().next() {
+                    fe_win::dialog_catch::DialogReply::File(PathBuf::from(first))
+                } else {
+                    fe_win::dialog_catch::DialogReply::Cancel
+                }
+            } else {
+                fe_win::dialog_catch::DialogReply::Cancel
+            };
+            cx.spawn(async move |cx| {
+                cx.background_spawn(async move {
+                    let _ = tx.send(reply);
+                    if wait_for_owner {
+                        fe_win::window::complete_foreground_handoff(top_owner, true);
+                    }
+                })
+                .await;
+                let _ = cx.update(|cx| {
+                    let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+                });
+            })
+            .detach();
+        }
+        None => {
+            window.remove_window();
+        }
+    }
+}
+
 fn finish(
     shell: &mut ExplorerShell,
     paths: Vec<PathBuf>,
     window: &mut Window,
     cx: &mut Context<ExplorerShell>,
 ) {
-    let Some(s) = shell.picker.as_ref() else {
+    let Some(s) = shell.picker.clone() else {
         return;
     };
+    if s.is_closing() {
+        return;
+    }
     let key = app_key(&s.req);
     if !key.is_empty()
         && let Some(dir) = finished_folder(s.req.mode, &paths)
@@ -780,29 +861,46 @@ fn finish(
         });
     }
     remember_picker_size(window, cx);
-    s.answer(Response {
-        ok: true,
-        paths: paths
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        filter_index: s.filter_ix.get(),
-        windows: false,
-    });
-    window.remove_window();
+    close_with_response(
+        &s,
+        Response {
+            ok: true,
+            paths: paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            filter_index: s.filter_ix.get(),
+            windows: false,
+        },
+        window,
+        cx,
+    );
+}
+
+pub fn cancel_session(session: &Rc<PickSession>, window: &mut Window, cx: &mut App) {
+    if session.is_closing() {
+        return;
+    }
+    remember_picker_size(window, cx);
+    close_with_response(
+        session,
+        Response {
+            ok: false,
+            paths: Vec::new(),
+            filter_index: session.filter_ix.get(),
+            windows: false,
+        },
+        window,
+        cx,
+    );
 }
 
 pub fn cancel(shell: &ExplorerShell, window: &mut Window, cx: &mut App) {
     if let Some(s) = shell.picker.as_ref() {
-        remember_picker_size(window, cx);
-        s.answer(Response {
-            ok: false,
-            paths: Vec::new(),
-            filter_index: s.filter_ix.get(),
-            windows: false,
-        });
+        cancel_session(s, window, cx);
+    } else {
+        window.remove_window();
     }
-    window.remove_window();
 }
 
 pub fn use_windows_dialog(
@@ -810,9 +908,12 @@ pub fn use_windows_dialog(
     window: &mut Window,
     cx: &mut Context<ExplorerShell>,
 ) {
-    let Some(s) = shell.picker.as_ref() else {
+    let Some(s) = shell.picker.clone() else {
         return;
     };
+    if s.is_closing() {
+        return;
+    }
     let key = app_key(&s.req);
     if !key.is_empty() {
         let mut updated = Vec::new();
@@ -825,13 +926,17 @@ pub fn use_windows_dialog(
         });
         mirror_windows_apps(updated);
     }
-    s.answer(Response {
-        ok: false,
-        paths: Vec::new(),
-        filter_index: s.filter_ix.get(),
-        windows: true,
-    });
-    window.remove_window();
+    close_with_response(
+        &s,
+        Response {
+            ok: false,
+            paths: Vec::new(),
+            filter_index: s.filter_ix.get(),
+            windows: true,
+        },
+        window,
+        cx,
+    );
 }
 
 pub fn remember_picker_size(window: &Window, cx: &mut App) {
@@ -852,9 +957,10 @@ pub fn render_picker_bar(
     let s = shell.picker.as_ref()?.clone();
     let theme = cx.theme();
     let border = theme.border;
-    let bg = theme.title_bar;
+    let bg = theme.background;
+    let fg = theme.foreground;
     let muted = theme.muted_foreground;
-    let accent = theme.accent;
+    let primary = theme.primary;
 
     let selected = shell.selected_paths_in_active_pane();
     let folder_selected = selected.len() == 1 && selected[0].is_dir();
@@ -896,9 +1002,9 @@ pub fn render_picker_bar(
         .w_full()
         .child(
             div()
-                .w(px(72.0))
                 .flex_shrink_0()
-                .text_xs()
+                .whitespace_nowrap()
+                .text_sm()
                 .text_color(muted)
                 .child(name_label),
         )
@@ -960,7 +1066,7 @@ pub fn render_picker_bar(
                     .icon(
                         Icon::new(AssetIcon::Pin)
                             .size(px(14.0))
-                            .text_color(if is_pinned { accent } else { muted }),
+                            .text_color(if is_pinned { primary } else { muted }),
                     )
                     .tooltip(pin_tip)
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -998,27 +1104,29 @@ pub fn render_picker_bar(
         .w_full()
         .child(left_tools)
         .child(
+            // WinUI 3 order, matching Batch Rename and the app's other dialogs: primary first, Cancel last.
             div()
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
-                .gap(px(8.0))
-                .child(
-                    Button::new("fe-pick-cancel")
-                        .small()
-                        .outline()
-                        .label("Cancel")
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            cancel(shell, window, cx);
-                        })),
-                )
+                .gap_2()
                 .child(
                     Button::new("fe-pick-ok")
-                        .small()
                         .primary()
+                        .min_w(px(88.0))
                         .label(ok_text)
                         .on_click(cx.listener(|shell, _, window, cx| {
                             accept(shell, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("fe-pick-cancel")
+                        .outline()
+                        .min_w(px(88.0))
+                        .label("Cancel")
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            cancel(shell, window, cx);
                         })),
                 ),
         );
@@ -1027,13 +1135,15 @@ pub fn render_picker_bar(
     Some(
         div()
             .id("fe-picker-bar")
+            .flex_shrink_0()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(10.0))
+            .gap_3()
+            .px_4()
+            .py_3()
             .bg(bg)
+            .text_color(fg)
             .border_t_1()
             .border_color(border)
             .child(row1)

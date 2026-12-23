@@ -16,7 +16,6 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenu},
     scroll::Scrollbar,
     status_bar::StatusBar,
-    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -279,21 +278,12 @@ impl ExplorerShell {
         } else {
             theme.foreground
         };
-        let active_bg = if xvw_ghost {
-            theme.button_active
-        } else {
-            theme.secondary_hover
-        };
-        let active_fg = if xvw_ghost {
-            theme.secondary_foreground
-        } else {
-            theme.foreground
-        };
-
         let icon: Icon = icon.into();
 
-        div()
-            .id(id.into())
+        Button::new(id.into())
+            .text()
+            .p_0()
+            .tab_stop(false)
             .size(px(TOOLBAR_BUTTON_BOX))
             .flex_shrink_0()
             .flex()
@@ -301,6 +291,7 @@ impl ExplorerShell {
             .justify_center()
             .rounded(px(4.0))
             .text_color(fg)
+            .when(disabled, |this| this.cursor_default())
             .when(selected, |this| this.bg(selected_bg))
             .when(!disabled, |this| {
                 let this = this
@@ -312,14 +303,11 @@ impl ExplorerShell {
                     .on_click(cx.listener(on_click));
                 if xvw_ghost && selected {
                     this
-                } else if xvw_ghost {
-                    this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-                        .active(move |style| style.bg(active_bg).text_color(active_fg))
                 } else {
                     this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
                 }
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
+            .tooltip(tooltip_text)
             .child(if xvw_ghost {
                 icon.size(px(TOOLBAR_ICON_SIZE)).into_any_element()
             } else {
@@ -1127,8 +1115,10 @@ impl ExplorerShell {
                                         };
                                         let ctx_target = target_path.clone();
 
-                                        let btn = div()
-                                            .id(id)
+                                        let btn = Button::new(id)
+                                            .text()
+                                            .p_0()
+                                            .tab_stop(false)
                                             .size(px(RAIL_ITEM_BOX))
                                             .flex()
                                             .items_center()
@@ -1144,9 +1134,7 @@ impl ExplorerShell {
                                                         .text_color(cx.theme().foreground)
                                                 })
                                             })
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(label).build(window, cx)
-                                            })
+                                            .tooltip(label)
                                             .on_mouse_down(
                                                 MouseButton::Right,
                                                 cx.listener(
@@ -1275,20 +1263,7 @@ impl ExplorerShell {
                                                 let btn = div()
                                                     .id(id)
                                                     .size(px(RAIL_ITEM_BOX))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
                                                     .rounded(px(6.0))
-                                                    .when(is_active, |btn| {
-                                                        btn.bg(cx.theme().sidebar_accent)
-                                                    })
-                                                    .when(!is_active, |btn| {
-                                                        btn.hover(|style| {
-                                                            style
-                                                                .bg(cx.theme().list_hover)
-                                                                .text_color(cx.theme().foreground)
-                                                        })
-                                                    })
                                                     .on_drag(
                                                         DraggedQuickAccessItem { index, name },
                                                         |drag, _, _, cx| {
@@ -1395,9 +1370,6 @@ impl ExplorerShell {
                                                             },
                                                         )
                                                     })
-                                                    .tooltip(move |window, cx| {
-                                                        Tooltip::new(tip.clone()).build(window, cx)
-                                                    })
                                                     .on_mouse_down(MouseButton::Right, {
                                                         let ctx_path = path.clone();
                                                         cx.listener(
@@ -1428,22 +1400,49 @@ impl ExplorerShell {
                                                             );
                                                         })
                                                     })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            let pane =
-                                                                this.workspace.active_pane_id();
-                                                            this.navigate_pane(
-                                                                pane,
-                                                                path.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
                                                     .child(
-                                                        Icon::new(Self::quick_access_icon(item))
-                                                            .size(px(RAIL_ICON_SIZE))
-                                                            .text_color(icon_color),
+                                                        Button::new(("rail-qa-btn", index))
+                                                            .text()
+                                                            .p_0()
+                                                            .tab_stop(false)
+                                                            .size_full()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded(px(6.0))
+                                                            .when(is_active, |btn| {
+                                                                btn.bg(cx.theme().sidebar_accent)
+                                                            })
+                                                            .when(!is_active, |btn| {
+                                                                btn.hover(|style| {
+                                                                    style
+                                                                        .bg(cx.theme().list_hover)
+                                                                        .text_color(
+                                                                            cx.theme().foreground,
+                                                                        )
+                                                                })
+                                                            })
+                                                            .tooltip(tip)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    let pane = this
+                                                                        .workspace
+                                                                        .active_pane_id();
+                                                                    this.navigate_pane(
+                                                                        pane,
+                                                                        path.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                Icon::new(
+                                                                    Self::quick_access_icon(item),
+                                                                )
+                                                                .size(px(RAIL_ICON_SIZE))
+                                                                .text_color(icon_color),
+                                                            ),
                                                     );
                                                 let btn = Self::wrap_rail_indicator(
                                                     btn,
@@ -1496,13 +1495,13 @@ impl ExplorerShell {
                                         cx.theme().muted_foreground
                                     };
 
-                                    let btn = v_flex()
-                                        .id(id)
+                                    let btn = Button::new(id)
+                                        .text()
+                                        .p_0()
+                                        .tab_stop(false)
                                         .w(px(36.0))
+                                        .h_auto()
                                         .py(px(4.0))
-                                        .gap(px(1.0))
-                                        .items_center()
-                                        .justify_center()
                                         .rounded(px(6.0))
                                         .when(is_active, |btn| btn.bg(cx.theme().sidebar_accent))
                                         .when(!is_active, |btn| {
@@ -1568,9 +1567,7 @@ impl ExplorerShell {
                                                 },
                                             )
                                         })
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(tip.clone()).build(window, cx)
-                                        })
+                                        .tooltip(tip)
                                         .on_mouse_down(MouseButton::Right, {
                                             let ctx_path = root.clone();
                                             cx.listener(
@@ -1602,16 +1599,22 @@ impl ExplorerShell {
                                             this.navigate_pane(pane, root.clone(), window, cx);
                                         }))
                                         .child(
-                                            Icon::new(IconName::HardDrive)
-                                                .size(px(16.0))
-                                                .text_color(fg),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg)
-                                                .child(short_label),
+                                            v_flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(1.0))
+                                                .child(
+                                                    Icon::new(IconName::HardDrive)
+                                                        .size(px(16.0))
+                                                        .text_color(fg),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .child(short_label),
+                                                ),
                                         );
                                     Self::wrap_rail_indicator(btn, is_active, cx)
                                 }))
