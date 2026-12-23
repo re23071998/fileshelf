@@ -18,7 +18,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::dialogs::{DIALOG_BTN_H, DIALOG_PRIMARY_BTN_H};
 use crate::shell::ExplorerShell;
 
 struct CustomizeViewBody {
@@ -323,7 +322,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("customize-view-reset")
                                 .outline()
-                                .h(px(DIALOG_BTN_H))
                                 .label("Reset Defaults")
                                 .on_click(move |_, window, cx| {
                                     body_for_reset.update(cx, |body, cx| {
@@ -334,7 +332,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("customize-view-done")
                                 .primary()
-                                .h(px(DIALOG_PRIMARY_BTN_H))
                                 .label("Done")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);

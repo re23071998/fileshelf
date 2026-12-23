@@ -231,3 +231,82 @@ pub fn apply_app_icon(hwnd: isize) {
         }
     }
 }
+
+/// Colors the native Windows titlebar caption and text via DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`,
+/// `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`) to match the application's theme.
+///
+/// Colors are `(r, g, b)` bytes; `DWMWA_CAPTION_COLOR` and `DWMWA_TEXT_COLOR` require Windows 11
+/// (build 22000+) and are safely ignored on older builds.
+pub fn apply_titlebar_colors(hwnd: isize, bg_rgb: (u8, u8, u8), fg_rgb: (u8, u8, u8), dark: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmSetWindowAttribute,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let to_colorref =
+        |(r, g, b): (u8, u8, u8)| -> u32 { (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) };
+    let h_wnd = HWND(hwnd as *mut _);
+    unsafe {
+        let dark_val: u32 = u32::from(dark);
+        let _ = DwmSetWindowAttribute(
+            h_wnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark_val).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let caption_color = to_colorref(bg_rgb);
+        let _ = DwmSetWindowAttribute(
+            h_wnd,
+            DWMWA_CAPTION_COLOR,
+            (&raw const caption_color).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let text_color = to_colorref(fg_rgb);
+        let _ = DwmSetWindowAttribute(
+            h_wnd,
+            DWMWA_TEXT_COLOR,
+            (&raw const text_color).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Resizes `hwnd` so its client area matches `(width_logical, height_logical)` in logical pixels
+/// at the window's current DPI, accounting for native titlebar and border chrome.
+pub fn set_client_size(hwnd: isize, width_logical: f32, height_logical: f32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let h_wnd = HWND(hwnd as *mut _);
+    unsafe {
+        let dpi = GetDpiForWindow(h_wnd);
+        let dpi = if dpi == 0 { 96 } else { dpi };
+        let scale = dpi as f32 / 96.0;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: (width_logical * scale).round() as i32,
+            bottom: (height_logical * scale).round() as i32,
+        };
+        let style = WINDOW_STYLE(GetWindowLongPtrW(h_wnd, GWL_STYLE) as u32);
+        let ex_style = WINDOW_EX_STYLE(GetWindowLongPtrW(h_wnd, GWL_EXSTYLE) as u32);
+        if AdjustWindowRectExForDpi(&mut rect, style, false, ex_style, dpi).is_ok() {
+            let _ = SetWindowPos(
+                h_wnd,
+                None,
+                0,
+                0,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}

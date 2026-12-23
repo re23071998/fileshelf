@@ -70,6 +70,25 @@ const TAB_FONT_SIZE: f32 = 13.0;
 const BREADCRUMBS_HEIGHT: f32 = 22.0;
 const BREADCRUMBS_FONT_SIZE: f32 = 12.0;
 
+/// Matches gpui-kit's `TitleBar` background used by xvw: a vertical gradient
+/// from a 55/45 mix of `title_bar` and `background` at the top to `title_bar`.
+fn title_bar_background(title_bar: Hsla, background: Hsla) -> Background {
+    let title_bar_rgb = title_bar.to_rgb();
+    let background_rgb = background.to_rgb();
+    let mixed = Hsla::from(Rgba {
+        r: title_bar_rgb.r * 0.55 + background_rgb.r * 0.45,
+        g: title_bar_rgb.g * 0.55 + background_rgb.g * 0.45,
+        b: title_bar_rgb.b * 0.55 + background_rgb.b * 0.45,
+        a: title_bar_rgb.a * 0.55 + background_rgb.a * 0.45,
+    });
+
+    linear_gradient(
+        180.,
+        linear_color_stop(mixed, 0.),
+        linear_color_stop(title_bar, 1.),
+    )
+}
+
 const ROW_HEIGHT: f32 = 22.0;
 const ROW_FONT_SIZE: f32 = 13.0;
 const ROW_ICON_SIZE: f32 = 16.0;
@@ -173,7 +192,6 @@ const SECTION_HEADER_HEIGHT: f32 = 28.0;
 
 impl ExplorerShell {
     /// Crisp icon button matching rscode's `icon(name, box_size, icon_size, color)` geometry.
-    #[allow(clippy::too_many_arguments)]
     fn render_toolbar_icon_button(
         id: impl Into<ElementId>,
         icon: impl Into<Icon>,
@@ -183,13 +201,96 @@ impl ExplorerShell {
         on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        Self::render_icon_button(
+            id,
+            icon,
+            selected,
+            disabled,
+            tooltip_text,
+            on_click,
+            false,
+            cx,
+        )
+    }
+
+    /// Title-bar icon button using the same colors as gpui-kit's ghost `Button` in xvw.
+    fn render_titlebar_icon_button(
+        id: impl Into<ElementId>,
+        icon: impl Into<Icon>,
+        selected: bool,
+        disabled: bool,
+        tooltip_text: &'static str,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Self::render_icon_button(
+            id,
+            icon,
+            selected,
+            disabled,
+            tooltip_text,
+            on_click,
+            true,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_icon_button(
+        id: impl Into<ElementId>,
+        icon: impl Into<Icon>,
+        selected: bool,
+        disabled: bool,
+        tooltip_text: &'static str,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        xvw_ghost: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
         let fg = if disabled {
-            cx.theme().muted_foreground.opacity(0.4)
+            if xvw_ghost {
+                theme.muted_foreground.opacity(0.5)
+            } else {
+                theme.muted_foreground.opacity(0.4)
+            }
+        } else if xvw_ghost {
+            theme.secondary_foreground
         } else if selected {
-            cx.theme().foreground
+            theme.foreground
         } else {
-            cx.theme().muted_foreground
+            theme.muted_foreground
         };
+        let selected_bg = if xvw_ghost {
+            theme.secondary_active
+        } else {
+            theme.secondary_hover
+        };
+        let hover_bg = if xvw_ghost {
+            if theme.is_dark() {
+                theme.accent.opacity(0.5)
+            } else {
+                theme.accent
+            }
+        } else {
+            theme.secondary_hover
+        };
+        let hover_fg = if xvw_ghost {
+            theme.accent_foreground
+        } else {
+            theme.foreground
+        };
+        let active_bg = if xvw_ghost {
+            theme.button_active
+        } else {
+            theme.secondary_hover
+        };
+        let active_fg = if xvw_ghost {
+            theme.secondary_foreground
+        } else {
+            theme.foreground
+        };
+
+        let icon: Icon = icon.into();
 
         div()
             .id(id.into())
@@ -199,22 +300,33 @@ impl ExplorerShell {
             .items_center()
             .justify_center()
             .rounded(px(4.0))
-            .when(selected, |this| this.bg(cx.theme().secondary_hover))
+            .text_color(fg)
+            .when(selected, |this| this.bg(selected_bg))
             .when(!disabled, |this| {
-                this.occlude()
+                let this = this
+                    .occlude()
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .hover(|style| {
-                        style
-                            .bg(cx.theme().secondary_hover)
-                            .text_color(cx.theme().foreground)
-                    })
-                    .on_click(cx.listener(on_click))
+                    .on_click(cx.listener(on_click));
+                if xvw_ghost && selected {
+                    this
+                } else if xvw_ghost {
+                    this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+                        .active(move |style| style.bg(active_bg).text_color(active_fg))
+                } else {
+                    this.hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+                }
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
-            .child(icon.into().size(px(TOOLBAR_ICON_SIZE)).text_color(fg))
+            .child(if xvw_ghost {
+                icon.size(px(TOOLBAR_ICON_SIZE)).into_any_element()
+            } else {
+                icon.size(px(TOOLBAR_ICON_SIZE))
+                    .text_color(fg)
+                    .into_any_element()
+            })
     }
 
     fn open_title_menu_at(
@@ -280,7 +392,7 @@ impl ExplorerShell {
             div()
                 .relative()
                 .flex_1()
-                .min_w(px(120.0))
+                .min_w(px(240.0))
                 .max_w(px(460.0))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     this.handle_search_key_down(ev, window, cx);
@@ -307,7 +419,7 @@ impl ExplorerShell {
                     cx.stop_propagation();
                 })
                 .flex_1()
-                .min_w(px(120.0))
+                .min_w(px(240.0))
                 .max_w(px(460.0))
                 .h(px(COMMAND_CENTER_HEIGHT))
                 .px(px(8.0))
@@ -317,7 +429,7 @@ impl ExplorerShell {
                 .rounded(px(COMMAND_CENTER_RADIUS))
                 .bg(cx.theme().secondary)
                 .border_1()
-                .border_color(cx.theme().border)
+                .border_color(cx.theme().input)
                 .hover(|style| style.bg(cx.theme().secondary_hover))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.activate_search(window, cx);
@@ -352,8 +464,15 @@ impl ExplorerShell {
         };
 
         let title_bar_bg = cx.theme().title_bar;
+        let title_bar_fill = title_bar_background(title_bar_bg, cx.theme().background);
         let caption_fg = cx.theme().foreground;
+        let caption_hover_fg = cx.theme().secondary_foreground;
         let caption_hover_bg = cx.theme().secondary_hover;
+        let caption_active_bg = cx.theme().secondary_active;
+        let close_hover_bg = rgb(0xe81123);
+        let close_hover_fg = white();
+        // Default Windows close button keeps the same red while pressed.
+        let close_active_bg = close_hover_bg;
 
         h_flex()
             .id("app-title-bar")
@@ -362,9 +481,9 @@ impl ExplorerShell {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .bg(title_bar_bg)
+            .bg(title_bar_fill)
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().title_bar_border)
             .child(
                 h_flex()
                     .flex_1()
@@ -457,7 +576,7 @@ impl ExplorerShell {
                                 .gap(px(TOOLBAR_BUTTON_GAP))
                                 .mr(px(NAV_TO_SEARCH_GAP))
                                 .flex_shrink_0()
-                                .child(Self::render_toolbar_icon_button(
+                                .child(Self::render_titlebar_icon_button(
                                     "nav-back",
                                     IconName::ArrowLeft,
                                     false,
@@ -466,7 +585,7 @@ impl ExplorerShell {
                                     |this, _, window, cx| this.go_back(window, cx),
                                     cx,
                                 ))
-                                .child(Self::render_toolbar_icon_button(
+                                .child(Self::render_titlebar_icon_button(
                                     "nav-forward",
                                     IconName::ArrowRight,
                                     false,
@@ -475,7 +594,7 @@ impl ExplorerShell {
                                     |this, _, window, cx| this.go_forward(window, cx),
                                     cx,
                                 ))
-                                .child(Self::render_toolbar_icon_button(
+                                .child(Self::render_titlebar_icon_button(
                                     "nav-up",
                                     IconName::ArrowUp,
                                     false,
@@ -484,7 +603,7 @@ impl ExplorerShell {
                                     |this, _, window, cx| this.go_up(window, cx),
                                     cx,
                                 ))
-                                .child(Self::render_toolbar_icon_button(
+                                .child(Self::render_titlebar_icon_button(
                                     "nav-refresh",
                                     IconName::RefreshCw,
                                     false,
@@ -504,7 +623,7 @@ impl ExplorerShell {
                         .items_center()
                         .gap(px(TOOLBAR_BUTTON_GAP))
                         .flex_shrink_0()
-                        .child(Self::render_toolbar_icon_button(
+                        .child(Self::render_titlebar_icon_button(
                             "title-toggle-sidebar",
                             IconName::PanelLeft,
                             sidebar_open,
@@ -521,7 +640,7 @@ impl ExplorerShell {
                             },
                             cx,
                         ))
-                        .child(Self::render_toolbar_icon_button(
+                        .child(Self::render_titlebar_icon_button(
                             "title-toggle-tab-bar",
                             AssetIcon::AppWindow,
                             tab_bar_open,
@@ -534,7 +653,7 @@ impl ExplorerShell {
                             },
                             cx,
                         ))
-                        .child(Self::render_toolbar_icon_button(
+                        .child(Self::render_titlebar_icon_button(
                             "title-toggle-right-panel",
                             IconName::PanelRight,
                             right_panel_open,
@@ -556,9 +675,11 @@ impl ExplorerShell {
                     .h_full()
                     .flex_shrink_0()
                     .items_center()
-                    .child(
+                    .child({
+                        let min_group = "win-ctrl-min";
                         div()
                             .id("win-ctrl-min")
+                            .group(min_group)
                             .w(px(46.0))
                             .h_full()
                             .flex()
@@ -566,7 +687,12 @@ impl ExplorerShell {
                             .justify_center()
                             .text_color(caption_fg)
                             .window_control_area(WindowControlArea::Min)
-                            .hover(move |s| s.bg(caption_hover_bg))
+                            .hover(move |s| {
+                                s.bg(caption_hover_bg).text_color(caption_hover_fg)
+                            })
+                            .active(move |s| {
+                                s.bg(caption_active_bg).text_color(caption_hover_fg)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -574,11 +700,21 @@ impl ExplorerShell {
                             .on_click(|_, window, _| {
                                 window.minimize_window();
                             })
-                            .child(div().w(px(10.0)).h(px(1.0)).bg(caption_fg)),
-                    )
-                    .child(
+                            .child(
+                                div()
+                                    .id("win-ctrl-min-glyph")
+                                    .w(px(10.0))
+                                    .h(px(1.0))
+                                    .bg(caption_fg)
+                                    .group_hover(min_group, move |s| s.bg(caption_hover_fg))
+                                    .group_active(min_group, move |s| s.bg(caption_hover_fg)),
+                            )
+                    })
+                    .child({
+                        let max_group = "win-ctrl-max";
                         div()
                             .id("win-ctrl-max")
+                            .group(max_group)
                             .w(px(46.0))
                             .h_full()
                             .flex()
@@ -586,7 +722,12 @@ impl ExplorerShell {
                             .justify_center()
                             .text_color(caption_fg)
                             .window_control_area(WindowControlArea::Max)
-                            .hover(move |s| s.bg(caption_hover_bg))
+                            .hover(move |s| {
+                                s.bg(caption_hover_bg).text_color(caption_hover_fg)
+                            })
+                            .active(move |s| {
+                                s.bg(caption_active_bg).text_color(caption_hover_fg)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -600,16 +741,24 @@ impl ExplorerShell {
                                     .size(px(10.0))
                                     .child(
                                         div()
+                                            .id("win-ctrl-max-restore-back")
                                             .absolute()
                                             .top_0()
                                             .right_0()
                                             .size(px(8.0))
                                             .border_1()
                                             .border_color(caption_fg)
+                                            .group_hover(max_group, move |s| {
+                                                s.border_color(caption_hover_fg)
+                                            })
+                                            .group_active(max_group, move |s| {
+                                                s.border_color(caption_hover_fg)
+                                            })
                                             .rounded(px(1.0)),
                                     )
                                     .child(
                                         div()
+                                            .id("win-ctrl-max-restore-front")
                                             .absolute()
                                             .bottom_0()
                                             .left_0()
@@ -617,18 +766,33 @@ impl ExplorerShell {
                                             .bg(title_bar_bg)
                                             .border_1()
                                             .border_color(caption_fg)
+                                            .group_hover(max_group, move |s| {
+                                                s.bg(caption_hover_bg)
+                                                    .border_color(caption_hover_fg)
+                                            })
+                                            .group_active(max_group, move |s| {
+                                                s.bg(caption_active_bg)
+                                                    .border_color(caption_hover_fg)
+                                            })
                                             .rounded(px(1.0)),
                                     )
                                     .into_any_element()
                             } else {
                                 div()
+                                    .id("win-ctrl-max-glyph")
                                     .size(px(10.0))
                                     .border_1()
                                     .border_color(caption_fg)
+                                    .group_hover(max_group, move |s| {
+                                        s.border_color(caption_hover_fg)
+                                    })
+                                    .group_active(max_group, move |s| {
+                                        s.border_color(caption_hover_fg)
+                                    })
                                     .rounded(px(1.0))
                                     .into_any_element()
-                            }),
-                    )
+                            })
+                    })
                     .child(
                         div()
                             .id("win-ctrl-close")
@@ -639,7 +803,12 @@ impl ExplorerShell {
                             .justify_center()
                             .text_color(caption_fg)
                             .window_control_area(WindowControlArea::Close)
-                            .hover(|s| s.bg(rgb(0xe81123)).text_color(white()))
+                            .hover(move |s| {
+                                s.bg(close_hover_bg).text_color(close_hover_fg)
+                            })
+                            .active(move |s| {
+                                s.bg(close_active_bg).text_color(close_hover_fg)
+                            })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();

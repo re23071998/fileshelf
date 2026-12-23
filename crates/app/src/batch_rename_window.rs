@@ -12,7 +12,7 @@ use fe_core::{CaseKind, PaneId, RenameError, RenameItem, RenameMode, RenameSpec,
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
@@ -24,7 +24,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::dialogs::{DIALOG_BTN_H, DIALOG_PRIMARY_BTN_H};
 use crate::shell::ExplorerShell;
 
 const WINDOW_W: f32 = 680.0;
@@ -32,7 +31,6 @@ const WINDOW_H: f32 = 600.0;
 const MIN_W: f32 = 620.0;
 const MIN_H: f32 = 460.0;
 
-const TITLEBAR_HEIGHT: f32 = 24.0;
 
 /// Every mode lays its options out in the same two fixed-height rows, so switching modes never
 /// moves the preview below it.
@@ -122,16 +120,38 @@ pub(crate) fn open_batch_rename_window(req: BatchRenameRequest, cx: &mut App) {
         y = y.clamp(screen.top(), max_y);
     }
     let bounds = Bounds::new(point(x, y), win_size);
+    let title = format!("Rename {} items", req.items.len());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MIN_W), px(MIN_H))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.clone().into()),
+            appears_transparent: false,
+            ..Default::default()
+        }),
         is_resizable: true,
-        ..TitleBar::window_options()
+        ..Default::default()
     };
-    let title = format!("Rename {} items", req.items.len());
 
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
+        let hwnd = crate::picker::hwnd_of(window);
+        fe_win::window::apply_app_icon(hwnd);
+        let theme = cx.theme();
+        let to_rgb8 = |c: Hsla| {
+            let rgb = c.to_rgb();
+            (
+                (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        };
+        fe_win::window::apply_titlebar_colors(
+            hwnd,
+            to_rgb8(theme.background),
+            to_rgb8(theme.foreground),
+            theme.is_dark(),
+        );
         let handle = window.window_handle();
         OPEN_WINDOW.with(|w| *w.borrow_mut() = Some(handle));
         cx.new(|cx| BatchRenameWindow::new(req, window, cx))
@@ -206,6 +226,13 @@ impl BatchRenameWindow {
                 _ => {}
             }));
         }
+
+        let main_window = req.main_window;
+        window.on_window_should_close(cx, move |_window, cx| {
+            OPEN_WINDOW.with(|w| *w.borrow_mut() = None);
+            let _ = main_window.update(cx, |_, win, _| win.activate_window());
+            true
+        });
 
         let mut this = Self {
             shell: req.shell,
@@ -763,7 +790,6 @@ impl BatchRenameWindow {
                     .child(
                         Button::new("br-apply")
                             .primary()
-                            .h(px(DIALOG_PRIMARY_BTN_H))
                             .min_w(px(88.0))
                             .label("Rename")
                             .disabled(!can_apply)
@@ -772,7 +798,6 @@ impl BatchRenameWindow {
                     .child(
                         Button::new("br-cancel")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .min_w(px(88.0))
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
@@ -811,70 +836,6 @@ impl Render for BatchRenameWindow {
                     this.apply(window, cx);
                 }
             }))
-            .child(
-                // Compact frameless titlebar matching the file operation progress window.
-                h_flex()
-                    .w_full()
-                    .h(px(TITLEBAR_HEIGHT))
-                    .flex_shrink_0()
-                    .px(px(6.0))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .id("br-win-min")
-                                    .w(px(24.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(cx.theme().secondary))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child(
-                                        Icon::new(IconName::Minus)
-                                            .size(px(11.0))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.minimize_window();
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("br-win-close")
-                                    .w(px(24.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(cx.theme().danger))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child(
-                                        Icon::new(IconName::Close)
-                                            .size(px(11.0))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.cancel(window, cx);
-                                        }),
-                                    ),
-                            ),
-                    ),
-            )
             .child(
                 v_flex()
                     .flex_1()

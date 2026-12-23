@@ -12,13 +12,12 @@ use fe_win::{BgraImage, ByteProgress, ImageKind, Tracker};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, TitleBar, h_flex, progress::Progress, v_flex,
+    ActiveTheme, Icon, IconName, h_flex, progress::Progress, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const WINDOW_WIDTH: f32 = 472.0;
-const TITLEBAR_HEIGHT: f32 = 24.0;
 const ROW_HEIGHT: f32 = 76.0;
 const MAX_VISIBLE_ROWS: usize = 5;
 
@@ -139,7 +138,7 @@ fn center() -> &'static Arc<ProgressCenter> {
 
 fn window_height_for(count: usize) -> f32 {
     let rows = count.clamp(1, MAX_VISIBLE_ROWS) as f32;
-    TITLEBAR_HEIGHT + rows * ROW_HEIGHT
+    rows * ROW_HEIGHT
 }
 
 fn format_eta(seconds: f64) -> String {
@@ -173,6 +172,16 @@ struct ProgressWindowView {
 
 impl ProgressWindowView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        window.on_window_should_close(cx, |_window, _cx| {
+            if let Ok(guard) = center().ops.lock() {
+                for op in guard.iter() {
+                    op.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            center().window_open.store(false, Ordering::SeqCst);
+            true
+        });
+
         let _poll_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -193,10 +202,11 @@ impl ProgressWindowView {
                         } else {
                             if active_count != view.last_row_count {
                                 view.last_row_count = active_count;
-                                window.resize(size(
-                                    px(WINDOW_WIDTH),
-                                    px(window_height_for(active_count)),
-                                ));
+                                fe_win::window::set_client_size(
+                                    crate::picker::hwnd_of(window),
+                                    WINDOW_WIDTH,
+                                    window_height_for(active_count),
+                                );
                             }
                             cx.notify();
                         }
@@ -457,72 +467,6 @@ impl Render for ProgressWindowView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                // Compact frameless titlebar with no title text and small minimize + close on the right.
-                h_flex()
-                    .w_full()
-                    .h(px(TITLEBAR_HEIGHT))
-                    .px(px(6.0))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .id("progress-win-min")
-                                    .w(px(24.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(cx.theme().secondary))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child(
-                                        Icon::new(IconName::Minus)
-                                            .size(px(11.0))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.minimize_window();
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("progress-win-close")
-                                    .w(px(24.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(cx.theme().danger))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .child(
-                                        Icon::new(IconName::Close)
-                                            .size(px(11.0))
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        if let Ok(guard) = center().ops.lock() {
-                                            for op in guard.iter() {
-                                                op.cancel.store(true, Ordering::Relaxed);
-                                            }
-                                        }
-                                        center().window_open.store(false, Ordering::SeqCst);
-                                        window.remove_window();
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
                 v_flex()
                     .flex_1()
                     .w_full()
@@ -593,18 +537,40 @@ pub fn open_progress_window(
     {
         let bounds = Bounds::centered(
             None,
-            size(px(WINDOW_WIDTH), px(window_height_for(row_count))),
+            size(px(WINDOW_WIDTH), px(window_height_for(row_count) + 39.0)),
             cx,
         );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(WINDOW_WIDTH), px(window_height_for(1)))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("File Operations".into()),
+                appears_transparent: false,
+                ..Default::default()
+            }),
             is_resizable: false,
-            ..TitleBar::window_options()
+            ..Default::default()
         };
 
         gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title("");
+            window.set_window_title("File Operations");
+            let hwnd = crate::picker::hwnd_of(window);
+            fe_win::window::apply_app_icon(hwnd);
+            fe_win::window::set_client_size(hwnd, WINDOW_WIDTH, window_height_for(row_count));
+            let theme = cx.theme();
+            let to_rgb8 = |c: Hsla| {
+                let rgb = c.to_rgb();
+                (
+                    (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                )
+            };
+            fe_win::window::apply_titlebar_colors(
+                hwnd,
+                to_rgb8(theme.background),
+                to_rgb8(theme.foreground),
+                theme.is_dark(),
+            );
             cx.new(|cx| ProgressWindowView::new(window, cx))
         })
         .detach_and_log_err(cx);

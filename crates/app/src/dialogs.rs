@@ -19,8 +19,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub(crate) const DIALOG_BTN_H: f32 = 30.0;
-pub(crate) const DIALOG_PRIMARY_BTN_H: f32 = 28.0;
 
 fn item_display_name(path: &PathBuf) -> String {
     path.file_name()
@@ -53,7 +51,6 @@ pub fn open_confirm_dialog(
         let confirm_btn = if danger {
             Button::new("generic-confirm-btn")
                 .danger()
-                .h(px(DIALOG_BTN_H))
                 .label(confirm_label)
                 .on_click(move |_, window, cx| {
                     let cb = on_confirm_btn.clone();
@@ -64,7 +61,6 @@ pub fn open_confirm_dialog(
         } else {
             Button::new("generic-confirm-btn")
                 .primary()
-                .h(px(DIALOG_PRIMARY_BTN_H))
                 .label(confirm_label)
                 .on_click(move |_, window, cx| {
                     let cb = on_confirm_btn.clone();
@@ -76,7 +72,6 @@ pub fn open_confirm_dialog(
 
         let cancel_btn = Button::new("generic-cancel-btn")
             .outline()
-            .h(px(DIALOG_BTN_H))
             .label("Cancel")
             .on_click(|_, window, cx| {
                 window.close_dialog(cx);
@@ -155,7 +150,6 @@ pub fn open_delete_confirm_dialog(
         let confirm_btn = if permanent {
             Button::new("confirm-delete-btn")
                 .danger()
-                .h(px(DIALOG_BTN_H))
                 .label(confirm_label)
                 .on_click(move |_, window, cx| {
                     let cb = on_confirm_btn.clone();
@@ -166,7 +160,6 @@ pub fn open_delete_confirm_dialog(
         } else {
             Button::new("confirm-delete-btn")
                 .primary()
-                .h(px(DIALOG_PRIMARY_BTN_H))
                 .label(confirm_label)
                 .on_click(move |_, window, cx| {
                     let cb = on_confirm_btn.clone();
@@ -228,7 +221,6 @@ pub fn open_delete_confirm_dialog(
                     .child(
                         Button::new("cancel-delete-btn")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .label("Cancel")
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
@@ -340,7 +332,6 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-replace-btn")
                         .primary()
-                        .h(px(DIALOG_PRIMARY_BTN_H))
                         .label("Replace")
                         .on_click(move |_, window, cx| {
                             let all = *apply_primary.read(cx);
@@ -355,7 +346,6 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-keep-both-btn")
                         .outline()
-                        .h(px(DIALOG_BTN_H))
                         .label("Keep Both")
                         .on_click(move |_, window, cx| {
                             let all = *apply_secondary.read(cx);
@@ -370,7 +360,6 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-cancel-btn")
                         .outline()
-                        .h(px(DIALOG_BTN_H))
                         .label("Cancel")
                         .on_click(move |_, window, cx| {
                             let all = *apply_cancel.read(cx);
@@ -386,7 +375,6 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-merge-btn")
                         .primary()
-                        .h(px(DIALOG_PRIMARY_BTN_H))
                         .label("Merge")
                         .on_click(move |_, window, cx| {
                             let all = *apply_primary.read(cx);
@@ -401,7 +389,6 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-cancel-btn")
                         .outline()
-                        .h(px(DIALOG_BTN_H))
                         .label("Cancel")
                         .on_click(move |_, window, cx| {
                             let all = *apply_cancel.read(cx);
@@ -572,7 +559,6 @@ pub fn open_name_input_dialog(
                     .child(
                         Button::new("name-dialog-ok")
                             .primary()
-                            .h(px(DIALOG_PRIMARY_BTN_H))
                             .label(confirm_label)
                             .on_click(move |_, window, cx| {
                                 let value = input_for_ok.read(cx).value().trim().to_string();
@@ -587,7 +573,6 @@ pub fn open_name_input_dialog(
                     .child(
                         Button::new("name-dialog-cancel")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .label("Cancel")
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
@@ -636,7 +621,6 @@ pub fn open_error_dialog(
                 DialogFooter::new().child(
                     Button::new("error-dialog-close")
                         .primary()
-                        .h(px(DIALOG_PRIMARY_BTN_H))
                         .label("Close")
                         .on_click(|_, window, cx| {
                             window.close_dialog(cx);
@@ -722,7 +706,6 @@ pub fn open_in_use_dialog(
                     .child(
                         Button::new("inuse-retry-btn")
                             .primary()
-                            .h(px(DIALOG_PRIMARY_BTN_H))
                             .label("Try Again")
                             .on_click(move |_, window, cx| {
                                 let cb = on_retry.clone();
@@ -734,7 +717,6 @@ pub fn open_in_use_dialog(
                     .child(
                         Button::new("inuse-skip-btn")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .label("Skip")
                             .on_click(move |_, window, cx| {
                                 let cb = on_skip.clone();
@@ -813,7 +795,6 @@ pub fn open_low_disk_dialog(
                     .child(
                         Button::new("lowdisk-retry-btn")
                             .primary()
-                            .h(px(DIALOG_PRIMARY_BTN_H))
                             .label("Try Again")
                             .on_click(move |_, window, cx| {
                                 let cb = on_retry.clone();
@@ -825,7 +806,6 @@ pub fn open_low_disk_dialog(
                     .child(
                         Button::new("lowdisk-continue-btn")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .label("Continue Anyway")
                             .on_click(move |_, window, cx| {
                                 let cb = on_anyway.clone();
@@ -837,7 +817,6 @@ pub fn open_low_disk_dialog(
                     .child(
                         Button::new("lowdisk-cancel-btn")
                             .outline()
-                            .h(px(DIALOG_BTN_H))
                             .label("Cancel")
                             .on_click(move |_, window, cx| {
                                 let cb = on_cancel.clone();

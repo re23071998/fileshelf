@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::archive_view;
-use crate::dialogs::{DIALOG_BTN_H, DIALOG_PRIMARY_BTN_H, open_error_dialog};
+use crate::dialogs::open_error_dialog;
 use crate::progress_window::{ProgressIconKind, open_progress_window};
 use crate::shell::ExplorerShell;
 use fe_core::PaneId;
@@ -317,7 +317,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("archive-pw-ok")
                                 .primary()
-                                .h(px(DIALOG_PRIMARY_BTN_H))
                                 .label("Unlock")
                                 .on_click(move |_, window, cx| {
                                     let pw = input_ok.read(cx).value().to_string();
@@ -334,7 +333,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("archive-pw-cancel")
                                 .outline()
-                                .h(px(DIALOG_BTN_H))
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -391,7 +389,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("extract-to-ok")
                                 .primary()
-                                .h(px(DIALOG_PRIMARY_BTN_H))
                                 .label("Extract")
                                 .on_click(move |_, window, cx| {
                                     let raw = input_ok.read(cx).value().trim().to_string();
@@ -413,7 +410,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("extract-to-cancel")
                                 .outline()
-                                .h(px(DIALOG_BTN_H))
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
@@ -821,7 +817,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("cmp-opt-ok")
                                 .primary()
-                                .h(px(DIALOG_PRIMARY_BTN_H))
                                 .label("Compress")
                                 .on_click(move |_, window, cx| {
                                     let name = n_ok.read(cx).value().to_string();
@@ -849,7 +844,6 @@ impl ExplorerShell {
                         .child(
                             Button::new("cmp-opt-cancel")
                                 .outline()
-                                .h(px(DIALOG_BTN_H))
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);

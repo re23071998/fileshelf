@@ -271,15 +271,11 @@ pub(crate) fn populate_view_menu(
     include_ui_toggles: bool,
 ) -> PopupMenu {
     let view_item = |icon: Icon, text: &'static str| {
-        move |_: &mut Window, cx: &mut App| {
+        move |_: &mut Window, _cx: &mut App| {
             h_flex()
                 .gap(px(8.0))
                 .items_center()
-                .child(
-                    icon.clone()
-                        .size(px(14.0))
-                        .text_color(cx.theme().muted_foreground),
-                )
+                .child(icon.clone().size(px(14.0)))
                 .child(text)
         }
     };
@@ -767,7 +763,7 @@ pub(crate) fn open_with_image_item(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
     let label: SharedString = label.into();
-    let mut item = PopupMenuItem::element(move |_, cx| {
+    let mut item = PopupMenuItem::element(move |_, _cx| {
         let icon_el: AnyElement = if let Some(img_arc) = image.clone() {
             img(img_arc)
                 .w(px(16.0))
@@ -778,7 +774,6 @@ pub(crate) fn open_with_image_item(
         } else {
             Icon::new(fallback)
                 .size(px(14.0))
-                .text_color(cx.theme().foreground)
                 .flex_shrink_0()
                 .into_any_element()
         };
@@ -964,7 +959,6 @@ impl ExplorerShell {
                         } else {
                             Icon::new(IconName::Folder)
                                 .size(px(14.0))
-                                .text_color(cx.theme().foreground)
                                 .flex_shrink_0()
                                 .into_any_element()
                         };
@@ -1391,7 +1385,7 @@ impl ExplorerShell {
 
                 menu = menu.separator().item(
                     PopupMenuItem::new("Properties")
-                        .icon(Icon::new(AssetIcon::Info).size(px(14.0)))
+                        .icon(Icon::new(AssetIcon::Wrench).size(px(14.0)))
                         .on_click(move |_, _, _| {
                             fe_win::properties(&p_props);
                         }),

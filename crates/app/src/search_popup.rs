@@ -139,7 +139,7 @@ fn render_highlighted_text(
             div()
                 .whitespace_nowrap()
                 .text_color(if matched { highlight_color } else { base_color })
-                .when(matched && bold_match, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(matched && bold_match, |d| d.font_weight(FontWeight::BOLD))
                 .child(chunk)
         }))
 }
@@ -603,8 +603,8 @@ impl ExplorerShell {
 
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let match_color = cx.theme().link;
-        let row_active_bg = cx.theme().list_active;
+        let match_color = cx.theme().primary;
+        let row_active_bg = cx.theme().accent;
         let row_hover_bg = cx.theme().list_hover;
 
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -660,7 +660,7 @@ impl ExplorerShell {
                         el.mt(px(6.0))
                             .pt(px(4.0))
                             .border_t_1()
-                            .border_color(cx.theme().border.opacity(0.6))
+                            .border_color(cx.theme().border)
                     })
                     .items_center()
                     .justify_between()
@@ -729,7 +729,8 @@ impl ExplorerShell {
                     .max_h(px(420.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
-                    .bg(cx.theme().title_bar.blend(cx.theme().input_background()))
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
                     .border_1()
                     .border_color(cx.theme().border)
                     .shadow_lg()

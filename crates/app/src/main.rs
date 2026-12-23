@@ -178,7 +178,7 @@ fn open_explorer_window_with_options(
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(TitleBar::title_bar_options()),
-        window_min_size: Some(size(px(640.0), px(480.0))),
+        window_min_size: Some(size(px(860.0), px(540.0))),
         kind: WindowKind::Normal,
         ..Default::default()
     };
