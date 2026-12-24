@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use chrono::{DateTime, Local};
 use fe_core::{EntryKind, FileEntry, attrs};
 
-const ARCHIVE_SUFFIXES: [&str; 17] = [
+const ARCHIVE_SUFFIXES: [&str; 21] = [
     ".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2",
-    ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar",
+    ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar", ".cbz", ".cbr", ".cb7", ".cbt",
 ];
 
 fn lower_name(p: &Path) -> String {

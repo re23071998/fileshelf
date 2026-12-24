@@ -299,6 +299,18 @@ pub(crate) fn populate_file_menu(
             let open_dir = current_dir.clone();
 
             sub.item(
+                PopupMenuItem::new("Windows Default Apps…").on_click(move |_, _, _| {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let exe_str = exe.to_string_lossy().into_owned();
+                        let _ = fe_win::default_fm::register_app(
+                            &exe_str,
+                            fe_win::default_fm::CLASSES,
+                        );
+                    }
+                    fe_win::default_fm::open_default_apps_settings();
+                }),
+            )
+            .item(
                 PopupMenuItem::new("Set as Default File Explorer")
                     .checked(fm_on)
                     .on_click(move |_, window, cx| {

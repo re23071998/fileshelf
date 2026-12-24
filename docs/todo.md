@@ -49,7 +49,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [x] **Editable Address Bar (`Ctrl+L` / `Alt+D`)**
   - Clicking empty space in the breadcrumb strip or pressing `Ctrl+L` / `Alt+D` turns breadcrumbs into a text path bar.
-  - Supports path autocomplete (`Tab` / `Up` / `Down` / click), environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, archives, virtual locations, and quick shell commands (`cmd`, `wt`, `powershell`, `explorer`), plus per-breadcrumb context menus (`Open in new tab`, `Open in new window`, `Open to the Right`, `Open Below`, `Copy as path`, `Open in Terminal`, `Pin/Remove Quick Access`, `Properties`) and clickable chevron (`>`) subfolder dropdowns.
+  - Supports path autocomplete (`Tab` / `Up` / `Down` / click), environment variable expansion (`%APPDATA%`, `%USERPROFILE%`), `~`, UNC paths, `file://` URLs, archives (including `.cbz`/`.cbr`/`.cb7`/`.cbt`), virtual `shell:` locations, and quick shell commands (`cmd`, `wt`, `powershell`, `explorer`), plus per-breadcrumb context menus (`Open in new tab`, `Open in new window`, `Open to the Right`, `Open Below`, `Copy as path`, `Open in Terminal`, `Pin/Remove Quick Access`, `Properties`) and clickable chevron (`>`) subfolder dropdowns.
 - [x] **Column View & Tree View Polish**
   - Column view file operations (`Paste`, `New Folder`, `New File`, `Open in Terminal`, `Properties`), empty-space context menus, and drag-and-drop now target the active column's directory instead of the root parent folder.
   - Reloading panes after file operations, DnD, or watcher events refreshes expanded Tree Details folders and open Column view subdirs in-place without collapsing them or flashing empty, and prunes deleted folders cleanly.
@@ -77,8 +77,8 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - Wired Windows 11 Quick Access (`pintohome`/`unpinfromhome`, DnD reorder & between-item pinning), Favorites (`pintohomefile`/`unpinfromhomefile`), Recent, and Frequent folders (sorted by `PKEY_DATE_ACCESSED` with manual sort disabled and `Date Accessed` / `Location` Details columns).
   - Wired Windows `SHAddToRecentDocs` recording across all file-open paths (`open_path`, `open_path_with_sort`, `open_with_dialog`, and `openwith::invoke`).
 - [x] **Single-Instance & CLI Path Arguments**
-  - Accepts folder/file paths, `shell:RecycleBinFolder`, `shell:MyComputerFolder`, `--select <path>` / `/select,<path>`, and `--pick <pipe>` on the command line.
-  - Forwards subsequent launches to the running primary instance via named pipe + mutex (`fe-win::single_instance`) and hands non-folder shell places (`::{CLSID}`, `shell:...`) back to Explorer with loop-guard protection.
+  - Accepts folder/file paths, `file://` URLs, all supported `VirtualLocation` `shell:` paths and CLSIDs (`Home`, `QuickAccess`, `Favorites`, `Recent`, `Frequent`, `RecycleBinFolder`, `MyComputerFolder`), `--select <path>` / `/select,<path>`, and `--pick <pipe>` on the command line.
+  - Opens browsable archives (including `.cbz`/`.cbr`/`.cb7`/`.cbt`) directly inside the browser window and mounts/opens disc images (`.iso`/`.img`) on launch; forwards subsequent launches to the running primary instance via named pipe + mutex (`fe-win::single_instance`) and hands unsupported shell places (`::{CLSID}`, `shell:...`) back to Explorer with loop-guard protection.
 
 ### Priority 2 — File Operations & Archive Hardening
 
@@ -143,4 +143,4 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 Tracked in [`docs/porting-win11-hooks.md`](porting-win11-hooks.md):
 - [x] **Open / Save File Dialog COM Server** (`fe-dialog` cdylib `file_explorer_re_dialog.dll` + `fe-win::dialog_reg` + `--pick <pipe>` mode in `fe-app` + `File → Windows Integration` toggle).
-- [x] **Default Windows File Explorer Replacement** (`fe-win::default_fm`, `default_fm_undo`, `Win+E`, HKCU `Folder\shell` / Recycle Bin / This PC verbs, optional `explorer_catch`, and `File → Windows Integration` toggles).
+- [x] **Default Windows File Explorer Replacement** (`fe-win::default_fm`, `default_fm_undo`, `Win+E`, HKCU `Folder\shell` / Recycle Bin / This PC verbs, Default Apps registration for browsable archives, `.iso`/`.img` disc images, and the `file:` URL protocol via `Fileshelf.FileUrl`, `Windows Default Apps…` shortcut above `Set as Default File Explorer`, optional `explorer_catch`, and `File → Windows Integration` toggles).

@@ -116,13 +116,75 @@ fn expand_path_text(raw: &str) -> String {
     normalize_drive_root(&tilde_expanded)
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Parses a `file://` URL (`file:///C:/foo`, `file://localhost/C:/foo`, `file://server/share`)
+/// into a Windows `PathBuf`.
+pub(crate) fn parse_file_url(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &trimmed[7..];
+    let rest = rest.split(['#', '?']).next().unwrap_or(rest);
+    let decoded = percent_decode(rest);
+
+    let win_path = if let Some(after_slash) = decoded.strip_prefix('/') {
+        // file:///C:/Users/foo -> C:\Users\foo
+        let normalized = after_slash.replace('/', r"\");
+        normalize_drive_root(&normalized)
+    } else if decoded.len() >= 10 && decoded[..10].eq_ignore_ascii_case("localhost/") {
+        // file://localhost/C:/Users/foo -> C:\Users\foo
+        let after = decoded[10..].trim_start_matches('/');
+        let normalized = after.replace('/', r"\");
+        normalize_drive_root(&normalized)
+    } else if decoded.len() >= 2
+        && decoded.as_bytes()[0].is_ascii_alphabetic()
+        && decoded.as_bytes()[1] == b':'
+    {
+        // file://C:/Users/foo (non-standard but common)
+        normalize_drive_root(&decoded.replace('/', r"\"))
+    } else if !decoded.is_empty() {
+        // file://server/share/path -> \\server\share\path
+        format!(r"\\{}", decoded.replace('/', r"\"))
+    } else {
+        return None;
+    };
+
+    if win_path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(win_path))
+    }
+}
+
 fn parse_virtual_shortcut(lower: &str) -> Option<VirtualLocation> {
     match lower {
-        "home" => Some(VirtualLocation::Home),
-        "quick access" | "quickaccess" => Some(VirtualLocation::QuickAccess),
-        "favorites" | "favourites" => Some(VirtualLocation::Favorites),
-        "recent" => Some(VirtualLocation::Recent),
-        "frequent" => Some(VirtualLocation::Frequent),
+        "home" | "shell:home" | "shell:mycomputerfolder" => Some(VirtualLocation::Home),
+        "quick access" | "quickaccess" | "shell:quickaccess" => {
+            Some(VirtualLocation::QuickAccess)
+        }
+        "favorites" | "favourites" | "shell:favorites" => Some(VirtualLocation::Favorites),
+        "recent" | "shell:recent" => Some(VirtualLocation::Recent),
+        "frequent" | "shell:frequent" => Some(VirtualLocation::Frequent),
         "recycle bin" | "recyclebin" | "trash" | "shell:recyclebinfolder" => {
             Some(VirtualLocation::RecycleBin)
         }
@@ -153,7 +215,11 @@ pub(crate) fn parse_address_input(raw: &str, current_dir: &Path) -> AddressComma
         return AddressCommand::Navigate(virt.path());
     }
 
-    let expanded = expand_path_text(trimmed);
+    let expanded = if let Some(from_url) = parse_file_url(trimmed) {
+        from_url.to_string_lossy().into_owned()
+    } else {
+        expand_path_text(trimmed)
+    };
     if let Some(virt) = VirtualLocation::from_path(Path::new(&expanded)) {
         return AddressCommand::Navigate(virt.path());
     }

@@ -19,12 +19,13 @@ pub const ARCHIVE_VERBS: [&str; 2] = [
     r"ArchiveFolder\shell\open",
 ];
 
-pub const ARCHIVE_EXTS: [&str; 13] = [
+pub const ARCHIVE_EXTS: [&str; 21] = [
     ".zip", ".7z", ".rar", ".tar", ".tgz", ".txz", ".tzst", ".tbz2", ".tbz", ".gz", ".bz2", ".xz",
-    ".zst",
+    ".zst", ".iso", ".img", ".apk", ".nupkg", ".cbz", ".cbr", ".cb7", ".cbt",
 ];
 
 pub const PROGID: &str = "Fileshelf.Archive";
+pub const URL_PROGID: &str = "Fileshelf.FileUrl";
 pub const APP_NAME: &str = "Fileshelf";
 pub const APP_SUBSTR: &str = "fileshelf";
 
@@ -38,6 +39,7 @@ pub fn unregister_app(classes_root: &str) {
         return;
     };
     let _ = base.remove_tree(PROGID);
+    let _ = base.remove_tree(URL_PROGID);
     for e in ARCHIVE_EXTS {
         if let Ok(k) = base
             .options()

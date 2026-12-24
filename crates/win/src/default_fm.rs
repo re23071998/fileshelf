@@ -44,7 +44,8 @@ pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     register_app(exe, classes_root)
 }
 
-/// Registers `file-explorer-re` in Default Programs for archive formats (changes no default).
+/// Registers `Fileshelf` in Default Programs for browsable archives, disc images, and the
+/// `file:` protocol (changes no Windows `UserChoice` defaults directly).
 pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let p = base.create(PROGID)?;
@@ -62,6 +63,20 @@ pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
         base.create(format!(r"{e}\OpenWithProgids"))?
             .set_string(PROGID, "")?;
     }
+
+    let u = base.create(URL_PROGID)?;
+    u.set_string("", "URL:File Protocol")?;
+    u.set_string("URL Protocol", "")?;
+    base.create(format!(r"{URL_PROGID}\DefaultIcon"))?
+        .set_string("", format!("\"{exe}\",0"))?;
+    let _ = base.remove_tree(format!(r"{URL_PROGID}\shell"));
+    base.create(format!(r"{URL_PROGID}\shell\open\command"))?
+        .set_string("", format!("\"{exe}\" \"%1\""))?;
+    let uapp = base.create(format!(r"{URL_PROGID}\Application"))?;
+    uapp.set_string("ApplicationName", APP_NAME)?;
+    uapp.set_string("ApplicationIcon", format!("\"{exe}\",0"))?;
+    uapp.set_string("ApplicationCompany", APP_NAME)?;
+
     let root = software_root(classes_root);
     let caps_path = format!(r"{root}\{APP_NAME}\Capabilities");
     let caps = CURRENT_USER.create(&caps_path)?;
@@ -71,6 +86,8 @@ pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     for e in ARCHIVE_EXTS {
         fa.set_string(e, PROGID)?;
     }
+    let ua = caps.create("URLAssociations")?;
+    ua.set_string("file", URL_PROGID)?;
     CURRENT_USER
         .create(format!(r"{root}\RegisteredApplications"))?
         .set_string(APP_NAME, &caps_path)?;
@@ -78,8 +95,11 @@ pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
 }
 
 fn app_registered(exe: &str, classes_root: &str) -> bool {
+    let expected_cmd = format!("\"{exe}\" \"%1\"");
     verb_command(classes_root, &format!(r"{PROGID}\shell\open"))
-        .is_some_and(|c| c == format!("\"{exe}\" \"%1\""))
+        .is_some_and(|c| c == expected_cmd)
+        && verb_command(classes_root, &format!(r"{URL_PROGID}\shell\open"))
+            .is_some_and(|c| c == expected_cmd)
         && CURRENT_USER
             .open(format!(
                 r"{}\RegisteredApplications",
@@ -105,6 +125,12 @@ fn app_registered(exe: &str, classes_root: &str) -> bool {
                     .iter()
                     .all(|e| k.get_string(e).is_ok_and(|p| p == PROGID))
             })
+        && CURRENT_USER
+            .open(format!(
+                r"{}\{APP_NAME}\Capabilities\URLAssociations",
+                software_root(classes_root)
+            ))
+            .is_ok_and(|k| k.get_string("file").is_ok_and(|p| p == URL_PROGID))
 }
 
 /// Brings an older registration up to date (adds missing archive/shell class verbs).
@@ -246,6 +272,27 @@ pub fn open_place_in_explorer(arg: &str) -> bool {
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
 }
 
+/// Opens Windows Settings → Apps → Default apps filtered to `Fileshelf` so the user can assign
+/// protected `UserChoice` defaults (archives, disc images, and `file:` protocol) in one place.
+pub fn open_default_apps_settings() -> bool {
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::core::{PCWSTR, w};
+    let uri = format!("ms-settings:defaultapps?registeredAppUser={APP_NAME}");
+    let file = crate::wide::wide(std::ffi::OsStr::new(&uri));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    crate::shell::ensure_com();
+    unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
 /// Whether `arg` names a shell place (`::{CLSID}...`, `shell:...`).
 pub fn is_shell_place(arg: &str) -> bool {
     let a = arg.trim().trim_matches('"');
@@ -362,6 +409,7 @@ mod tests {
         disable(&root).unwrap();
         assert!(!is_enabled(&root));
         assert!(CURRENT_USER.open(format!(r"{root}\{PROGID}")).is_err());
+        assert!(CURRENT_USER.open(format!(r"{root}\{URL_PROGID}")).is_err());
 
         // Another app's shell class verbs survive disable()
         set_command(

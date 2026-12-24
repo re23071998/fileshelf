@@ -35,11 +35,13 @@ use crate::actions::register_keybindings;
 use crate::shell::ExplorerShell;
 
 const SELECT_PREFIX: &str = "\u{1}select:";
+const MOUNT_PREFIX: &str = "\u{1}mount:";
 
 #[derive(Debug)]
 enum LaunchCommand {
     Normal,
     OpenPath(PathBuf),
+    MountDiscImage(PathBuf),
     Select(PathBuf),
     SelectInWindow(isize, PathBuf),
     Pick(String),
@@ -54,6 +56,7 @@ impl LaunchCommand {
         match self {
             Self::Normal => String::new(),
             Self::OpenPath(p) => p.to_string_lossy().into_owned(),
+            Self::MountDiscImage(p) => format!("{MOUNT_PREFIX}{}", p.to_string_lossy()),
             Self::Select(p) | Self::SelectInWindow(_, p) => {
                 format!("{SELECT_PREFIX}{}", p.to_string_lossy())
             }
@@ -65,6 +68,9 @@ impl LaunchCommand {
     fn from_ipc_message(msg: &str) -> Self {
         if let Some(pipe) = msg.strip_prefix(picker::PICK_PREFIX) {
             return Self::Pick(pipe.to_string());
+        }
+        if let Some(path) = msg.strip_prefix(MOUNT_PREFIX) {
+            return Self::MountDiscImage(PathBuf::from(path));
         }
         if let Some(path) = msg.strip_prefix(SELECT_PREFIX) {
             return Self::Select(PathBuf::from(path));
@@ -79,14 +85,25 @@ impl LaunchCommand {
 }
 
 fn map_shell_arg(raw: &str) -> Option<PathBuf> {
-    let a = raw.trim().trim_matches('"');
-    if a.eq_ignore_ascii_case("shell:RecycleBinFolder") {
-        return Some(fe_core::VirtualLocation::RecycleBin.path());
+    let a = raw.trim().trim_matches('"').trim();
+    let lower = a.to_ascii_lowercase();
+    let norm = lower.strip_prefix("shell:").unwrap_or(&lower);
+    match norm {
+        "recyclebinfolder" | "::{645ff040-5081-101b-9f08-00aa002f954e}" => {
+            Some(fe_core::VirtualLocation::RecycleBin.path())
+        }
+        "mycomputerfolder"
+        | "home"
+        | "::{20d04fe0-3aea-1069-a2d8-08002b30309d}"
+        | "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" => Some(fe_core::VirtualLocation::Home.path()),
+        "quickaccess" | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => {
+            Some(fe_core::VirtualLocation::QuickAccess.path())
+        }
+        "favorites" => Some(fe_core::VirtualLocation::Favorites.path()),
+        "recent" => Some(fe_core::VirtualLocation::Recent.path()),
+        "frequent" => Some(fe_core::VirtualLocation::Frequent.path()),
+        _ => None,
     }
-    if a.eq_ignore_ascii_case("shell:MyComputerFolder") {
-        return Some(fe_core::VirtualLocation::Home.path());
-    }
-    None
 }
 
 fn parse_cli_args(args: &[String]) -> LaunchCommand {
@@ -126,14 +143,26 @@ fn parse_cli_args(args: &[String]) -> LaunchCommand {
             if let Some(mapped) = map_shell_arg(arg) {
                 return LaunchCommand::OpenPath(mapped);
             }
-            let cleaned = arg.trim().trim_matches('"');
-            if !cleaned.is_empty() {
-                let p = PathBuf::from(cleaned);
-                if p.is_file() {
-                    return LaunchCommand::Select(p);
+            let p = if let Some(from_url) = address_bar::parse_file_url(arg) {
+                from_url
+            } else {
+                let cleaned = arg.trim().trim_matches('"');
+                if cleaned.is_empty() {
+                    i += 1;
+                    continue;
                 }
+                PathBuf::from(cleaned)
+            };
+            if archive_view::is_browsable(&p) && !archive_view::runs_as_program(&p) {
                 return LaunchCommand::OpenPath(p);
             }
+            if fe_win::is_disc_image(&p) && p.is_file() {
+                return LaunchCommand::MountDiscImage(p);
+            }
+            if p.is_file() {
+                return LaunchCommand::Select(p);
+            }
+            return LaunchCommand::OpenPath(p);
         }
         i += 1;
     }
@@ -141,7 +170,7 @@ fn parse_cli_args(args: &[String]) -> LaunchCommand {
 }
 
 pub(crate) fn open_explorer_window(initial_dir: Option<PathBuf>, dry_run: bool, cx: &mut App) {
-    open_explorer_window_with_options(initial_dir, None, None, dry_run, cx);
+    open_explorer_window_with_options(initial_dir, None, None, None, dry_run, cx);
 }
 
 pub(crate) fn open_explorer_window_selecting(
@@ -150,7 +179,16 @@ pub(crate) fn open_explorer_window_selecting(
     dry_run: bool,
     cx: &mut App,
 ) {
-    open_explorer_window_with_options(Some(dir), Some(select_path), None, dry_run, cx);
+    open_explorer_window_with_options(Some(dir), Some(select_path), None, None, dry_run, cx);
+}
+
+pub(crate) fn open_explorer_window_mounting(
+    image_path: PathBuf,
+    dry_run: bool,
+    cx: &mut App,
+) {
+    let parent = image_path.parent().map(Path::to_path_buf);
+    open_explorer_window_with_options(parent, None, None, Some(image_path), dry_run, cx);
 }
 
 pub(crate) fn open_explorer_window_from_saved(
@@ -158,13 +196,14 @@ pub(crate) fn open_explorer_window_from_saved(
     dry_run: bool,
     cx: &mut App,
 ) {
-    open_explorer_window_with_options(None, None, Some(saved), dry_run, cx);
+    open_explorer_window_with_options(None, None, Some(saved), None, dry_run, cx);
 }
 
 fn open_explorer_window_with_options(
     initial_dir: Option<PathBuf>,
     select_path: Option<PathBuf>,
     saved: Option<fe_core::SavedWindow>,
+    mount_image: Option<PathBuf>,
     dry_run: bool,
     cx: &mut App,
 ) {
@@ -205,6 +244,12 @@ fn open_explorer_window_with_options(
                 shell
             }
         });
+        if let Some(img) = mount_image {
+            entity.update(cx, |shell, cx| {
+                let pane_id = shell.workspace.active_pane_id();
+                shell.mount_and_open_disc_image(pane_id, img, window, cx);
+            });
+        }
         windows::register_window(win_handle, entity.downgrade(), cx);
         settings::schedule_session_save(cx);
         window.activate_window();
@@ -297,6 +342,9 @@ fn dispatch_command(cmd: LaunchCommand, dry_run: bool, cx: &mut App) {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(fe_win::default_start_dir);
             open_explorer_window_selecting(parent, target, dry_run, cx);
+        }
+        LaunchCommand::MountDiscImage(image_path) => {
+            open_explorer_window_mounting(image_path, dry_run, cx);
         }
         LaunchCommand::OpenPath(path) => {
             open_explorer_window(Some(path), dry_run, cx);
@@ -463,6 +511,9 @@ fn main() {
                         .unwrap_or_else(fe_win::default_start_dir);
                     open_explorer_window_selecting(parent, target, dry_run, cx);
                 }
+                LaunchCommand::MountDiscImage(image_path) => {
+                    open_explorer_window_mounting(image_path, dry_run, cx);
+                }
                 LaunchCommand::OpenPath(path) => {
                     open_explorer_window(Some(path), dry_run, cx);
                 }
@@ -549,5 +600,98 @@ pub(crate) fn set_dialog_catch_enabled(enabled: bool, cx: &mut App) {
         fe_win::dialog_catch::set(enabled, |_, tx| {
             let _ = tx.send(fe_win::dialog_catch::DialogReply::Windows);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_all_supported_shell_and_clsid_args() {
+        assert_eq!(
+            map_shell_arg("shell:RecycleBinFolder"),
+            Some(fe_core::VirtualLocation::RecycleBin.path())
+        );
+        assert_eq!(
+            map_shell_arg("::{645FF040-5081-101B-9F08-00AA002F954E}"),
+            Some(fe_core::VirtualLocation::RecycleBin.path())
+        );
+        assert_eq!(
+            map_shell_arg("shell:Home"),
+            Some(fe_core::VirtualLocation::Home.path())
+        );
+        assert_eq!(
+            map_shell_arg("shell:QuickAccess"),
+            Some(fe_core::VirtualLocation::QuickAccess.path())
+        );
+        assert_eq!(
+            map_shell_arg("shell:Favorites"),
+            Some(fe_core::VirtualLocation::Favorites.path())
+        );
+        assert_eq!(
+            map_shell_arg("shell:Recent"),
+            Some(fe_core::VirtualLocation::Recent.path())
+        );
+        assert_eq!(
+            map_shell_arg("shell:Frequent"),
+            Some(fe_core::VirtualLocation::Frequent.path())
+        );
+        assert_eq!(map_shell_arg("shell:Fonts"), None);
+    }
+
+    #[test]
+    fn parses_file_urls_archives_and_disc_images() {
+        assert_eq!(
+            address_bar::parse_file_url("file:///C:/Users/Test%20User/archive.zip"),
+            Some(PathBuf::from(r"C:\Users\Test User\archive.zip"))
+        );
+        assert_eq!(
+            address_bar::parse_file_url("file://localhost/D:/Docs/"),
+            Some(PathBuf::from(r"D:\Docs\"))
+        );
+        assert_eq!(
+            address_bar::parse_file_url("file://server/share/My%20Folder"),
+            Some(PathBuf::from(r"\\server\share\My Folder"))
+        );
+
+        let base = std::env::temp_dir().join(format!("fe-cli-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let zip_path = base.join("bundle.zip");
+        let cbz_path = base.join("comic.cbz");
+        let iso_path = base.join("disc.iso");
+        let txt_path = base.join("notes.txt");
+        for p in [&zip_path, &cbz_path, &iso_path, &txt_path] {
+            std::fs::write(p, b"test").unwrap();
+        }
+
+        assert!(matches!(
+            parse_cli_args(&["fileshelf.exe".into(), zip_path.to_string_lossy().into()]),
+            LaunchCommand::OpenPath(p) if p == zip_path
+        ));
+        assert!(matches!(
+            parse_cli_args(&["fileshelf.exe".into(), cbz_path.to_string_lossy().into()]),
+            LaunchCommand::OpenPath(p) if p == cbz_path
+        ));
+        assert!(matches!(
+            parse_cli_args(&["fileshelf.exe".into(), iso_path.to_string_lossy().into()]),
+            LaunchCommand::MountDiscImage(p) if p == iso_path
+        ));
+        assert!(matches!(
+            parse_cli_args(&["fileshelf.exe".into(), txt_path.to_string_lossy().into()]),
+            LaunchCommand::Select(p) if p == txt_path
+        ));
+
+        let url = format!(
+            "file:///{}",
+            zip_path.to_string_lossy().replace('\\', "/")
+        );
+        assert!(matches!(
+            parse_cli_args(&["fileshelf.exe".into(), url]),
+            LaunchCommand::OpenPath(p) if p == zip_path
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
