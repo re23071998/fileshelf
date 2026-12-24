@@ -395,8 +395,10 @@ impl ExplorerShell {
         let menus = ["File", "Edit", "Sort", "View", "Go", "Window", "Help"];
 
         let search_center: AnyElement = if self.search_editing {
+            let has_query = !self.search_input.read(cx).value().is_empty();
             div()
                 .relative()
+                .occlude()
                 .flex_1()
                 .min_w(px(240.0))
                 .max_w(px(460.0))
@@ -406,8 +408,39 @@ impl ExplorerShell {
                 .child(
                     Input::new(&self.search_input)
                         .xsmall()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).size(px(14.0))),
+                        .cleanable(false)
+                        .prefix(Icon::new(IconName::Search).size(px(14.0)))
+                        .when(has_query, |input| {
+                            input.suffix(
+                                div()
+                                    .id("title-search-clear")
+                                    .size(px(16.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(3.0))
+                                    .cursor_pointer()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .hover(|s| {
+                                        s.bg(cx.theme().secondary_hover)
+                                            .text_color(cx.theme().foreground)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            this.search_popup.clear();
+                                            this.search_input.update(cx, |input, cx| {
+                                                input.set_value(String::new(), window, cx);
+                                                input.focus(window, cx);
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(Icon::new(IconName::Close).size(px(12.0))),
+                            )
+                        }),
                 )
                 .children(self.render_search_popup(cx))
                 .into_any_element()
@@ -461,7 +494,11 @@ impl ExplorerShell {
                         .px(px(4.0))
                         .py(px(1.0))
                         .rounded(px(3.0))
-                        .bg(cx.theme().muted)
+                        .bg(if cx.theme().is_dark() {
+                            cx.theme().background.opacity(0.65)
+                        } else {
+                            cx.theme().muted
+                        })
                         .text_size(px(10.0))
                         .text_color(cx.theme().muted_foreground)
                         .child("Ctrl+F"),

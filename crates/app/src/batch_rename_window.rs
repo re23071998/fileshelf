@@ -137,21 +137,7 @@ pub(crate) fn open_batch_rename_window(req: BatchRenameRequest, cx: &mut App) {
         window.set_window_title(&title);
         let hwnd = crate::picker::hwnd_of(window);
         fe_win::window::apply_app_icon(hwnd);
-        let theme = cx.theme();
-        let to_rgb8 = |c: Hsla| {
-            let rgb = c.to_rgb();
-            (
-                (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-            )
-        };
-        fe_win::window::apply_titlebar_colors(
-            hwnd,
-            to_rgb8(theme.background),
-            to_rgb8(theme.foreground),
-            theme.is_dark(),
-        );
+        crate::apply_native_titlebar_theme(window, cx);
         let handle = window.window_handle();
         OPEN_WINDOW.with(|w| *w.borrow_mut() = Some(handle));
         cx.new(|cx| BatchRenameWindow::new(req, window, cx))
@@ -226,6 +212,9 @@ impl BatchRenameWindow {
                 _ => {}
             }));
         }
+        subs.push(cx.observe_window_appearance(window, |_, window, cx| {
+            crate::sync_system_theme(window, true, cx);
+        }));
 
         let main_window = req.main_window;
         window.on_window_should_close(cx, move |_window, cx| {

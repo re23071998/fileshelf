@@ -28,7 +28,7 @@ mod views;
 mod windows;
 
 use crossbeam_channel as channel;
-use gpui_kit::component::{Theme, ThemeMode, TitleBar};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 
 use crate::actions::register_keybindings;
@@ -427,7 +427,12 @@ fn main() {
             gpui_kit::init(cx);
             windows::init_registry(cx);
             settings::init_settings(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            let initial_mode = if fe_win::window::system_prefers_dark() {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            Theme::change(initial_mode, None, cx);
             register_keybindings(cx);
 
             cx.on_action(|_: &actions::Quit, cx| {
@@ -561,6 +566,49 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+/// Applies the active GPUI theme colors to a native Win32 titlebar via DWM.
+pub(crate) fn apply_native_titlebar_theme(window: &Window, cx: &App) {
+    let hwnd = crate::picker::hwnd_of(window);
+    if hwnd == 0 {
+        return;
+    }
+    let theme = cx.theme();
+    let to_rgb8 = |c: Hsla| {
+        let rgb = c.to_rgb();
+        (
+            (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )
+    };
+    fe_win::window::apply_titlebar_colors(
+        hwnd,
+        to_rgb8(theme.background),
+        to_rgb8(theme.foreground),
+        theme.is_dark(),
+    );
+}
+
+/// Syncs the global `gpui-kit` theme (Light / Dark) with the current Windows system appearance
+/// and optionally refreshes a native Win32 DWM titlebar.
+pub(crate) fn sync_system_theme(window: &mut Window, native_titlebar: bool, cx: &mut App) {
+    let want_dark = matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    );
+    if cx.theme().is_dark() != want_dark {
+        let mode = if want_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+    }
+    if native_titlebar {
+        apply_native_titlebar_theme(window, cx);
+    }
 }
 
 struct IpcSenderGlobal(channel::Sender<LaunchCommand>);

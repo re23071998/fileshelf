@@ -307,6 +307,17 @@ pub fn post_close(hwnd: isize) {
     }
 }
 
+/// Returns whether Windows is currently configured to use dark mode for apps
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0`).
+/// Defaults to `true` if the registry value cannot be read.
+pub fn system_prefers_dark() -> bool {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .map(|v| v == 0)
+        .unwrap_or(true)
+}
+
 /// Colors the native Windows titlebar caption and text via DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`,
 /// `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`) to match the application's theme.
 ///

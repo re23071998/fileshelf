@@ -173,6 +173,11 @@ struct ProgressWindowView {
 
 impl ProgressWindowView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |_, window, cx| {
+            crate::sync_system_theme(window, true, cx);
+        })
+        .detach();
+
         window.on_window_should_close(cx, |_window, _cx| {
             if let Ok(mut guard) = center().ops.lock() {
                 if guard
@@ -575,21 +580,7 @@ pub fn open_progress_window(
             let hwnd = crate::picker::hwnd_of(window);
             fe_win::window::apply_app_icon(hwnd);
             fe_win::window::set_client_size(hwnd, WINDOW_WIDTH, window_height_for(row_count));
-            let theme = cx.theme();
-            let to_rgb8 = |c: Hsla| {
-                let rgb = c.to_rgb();
-                (
-                    (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-                )
-            };
-            fe_win::window::apply_titlebar_colors(
-                hwnd,
-                to_rgb8(theme.background),
-                to_rgb8(theme.foreground),
-                theme.is_dark(),
-            );
+            crate::apply_native_titlebar_theme(window, cx);
             cx.new(|cx| ProgressWindowView::new(window, cx))
         })
         .detach_and_log_err(cx);

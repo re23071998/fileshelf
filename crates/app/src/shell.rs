@@ -515,6 +515,10 @@ impl ExplorerShell {
                 crate::settings::schedule_session_save(cx);
             }
         });
+        cx.observe_window_appearance(window, |_, window, cx| {
+            crate::sync_system_theme(window, false, cx);
+        })
+        .detach();
 
         let win_id = window.window_handle().window_id();
         let shell_weak_close = cx.weak_entity();
