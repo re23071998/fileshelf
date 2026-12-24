@@ -42,6 +42,13 @@ pub enum ImageKind {
     Thumbnail,
 }
 
+/// Media classification of a resolved `.lnk` shortcut target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShortcutMediaKind {
+    Image,
+    Video,
+}
+
 /// Top-down straight-alpha BGRA image buffer ready for GPUI `RenderImage`.
 #[derive(Clone, Debug)]
 pub struct BgraImage {
@@ -76,11 +83,49 @@ fn ensure_com_sta() {
     });
 }
 
-/// Fetch a Windows shell icon or thumbnail for `path` at `size` px using `IShellItemImageFactory`.
-pub fn fetch_shell_image(path: &Path, size: u32, kind: ImageKind) -> Option<BgraImage> {
-    keep_gdiplus_alive();
-    ensure_com_sta();
+fn is_cloud_placeholder_path(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x0000_1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    std::fs::symlink_metadata(path)
+        .map(|m| (m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS)) != 0)
+        .unwrap_or(false)
+}
 
+fn resolve_shortcut_thumb_target(
+    path: &Path,
+) -> Option<(PathBuf, ImageKind, Option<ShortcutMediaKind>)> {
+    let info = crate::shortcut::resolve(path).ok()?;
+    if !info.icon.is_empty() {
+        return None;
+    }
+    let target = info.target;
+    if target.as_os_str().is_empty() || is_cloud_placeholder_path(&target) {
+        return None;
+    }
+    let meta = std::fs::metadata(&target).ok()?;
+    if meta.is_dir() {
+        return target
+            .parent()
+            .is_some()
+            .then_some((target, ImageKind::FolderThumbnail, None));
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let media = if is_image_ext(ext.as_deref()) {
+        Some(ShortcutMediaKind::Image)
+    } else if is_video_ext(ext.as_deref()) {
+        Some(ShortcutMediaKind::Video)
+    } else {
+        None
+    };
+    supports_thumbnail(ext.as_deref()).then_some((target, ImageKind::Thumbnail, media))
+}
+
+fn fetch_shell_image_direct(path: &Path, size: u32, kind: ImageKind) -> Option<BgraImage> {
     let path_wide = wide(path.as_os_str());
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(path_wide.as_ptr()), None).ok()? };
@@ -109,6 +154,32 @@ pub fn fetch_shell_image(path: &Path, size: u32, kind: ImageKind) -> Option<Bgra
         let _ = DeleteObject(hbmp.into());
     }
     result
+}
+
+fn fetch_shell_image_with_meta(
+    path: &Path,
+    size: u32,
+    kind: ImageKind,
+) -> (Option<BgraImage>, Option<ShortcutMediaKind>) {
+    keep_gdiplus_alive();
+    ensure_com_sta();
+
+    if kind == ImageKind::Thumbnail && crate::shortcut::is_shortcut(path) {
+        if let Some((target, target_kind, media)) = resolve_shortcut_thumb_target(path) {
+            if let Some(img) = fetch_shell_image_direct(&target, size, target_kind) {
+                return (Some(img), media);
+            }
+            return (fetch_shell_image_direct(path, size, ImageKind::Icon), media);
+        }
+        return (fetch_shell_image_direct(path, size, ImageKind::Icon), None);
+    }
+
+    (fetch_shell_image_direct(path, size, kind), None)
+}
+
+/// Fetch a Windows shell icon or thumbnail for `path` at `size` px using `IShellItemImageFactory`.
+pub fn fetch_shell_image(path: &Path, size: u32, kind: ImageKind) -> Option<BgraImage> {
+    fetch_shell_image_with_meta(path, size, kind).0
 }
 
 /// Fetch a Windows shell icon without touching disk (`SHGFI_USEFILEATTRIBUTES`), used as a
@@ -192,8 +263,9 @@ fn fetch_shell_image_or_virtual(
     size: u32,
     kind: ImageKind,
     is_dir: bool,
-) -> Option<BgraImage> {
-    fetch_shell_image(path, size, kind).or_else(|| fetch_virtual_icon(path, is_dir, size))
+) -> (Option<BgraImage>, Option<ShortcutMediaKind>) {
+    let (img, media) = fetch_shell_image_with_meta(path, size, kind);
+    (img.or_else(|| fetch_virtual_icon(path, is_dir, size)), media)
 }
 
 fn hicon_to_bgra(hicon: HICON) -> Option<BgraImage> {
@@ -480,6 +552,7 @@ pub fn supports_thumbnail(ext: Option<&str>) -> bool {
 pub struct IconResult {
     pub key: String,
     pub image: Option<BgraImage>,
+    pub shortcut_media: Option<ShortcutMediaKind>,
 }
 
 struct IconRequest {
@@ -615,7 +688,7 @@ impl IconPool {
                         let is_dir = req.key.starts_with("__folder__@")
                             || req.key.starts_with("dir:")
                             || req.key.starts_with("dirthumb:");
-                        let image = fetch_shell_image_or_virtual(
+                        let (image, shortcut_media) = fetch_shell_image_or_virtual(
                             &req.path,
                             req.size,
                             req.kind,
@@ -625,6 +698,7 @@ impl IconPool {
                         let _ = tx.send(IconResult {
                             key: req.key,
                             image,
+                            shortcut_media,
                         });
                         on_ready();
                     }
@@ -649,7 +723,7 @@ impl IconPool {
                     let is_dir = req.key.starts_with("__folder__@")
                         || req.key.starts_with("dir:")
                         || req.key.starts_with("dirthumb:");
-                    let image = fetch_shell_image_or_virtual(
+                    let (image, shortcut_media) = fetch_shell_image_or_virtual(
                         &req.path,
                         req.size,
                         req.kind,
@@ -659,6 +733,7 @@ impl IconPool {
                     let _ = tx.send(IconResult {
                         key: req.key,
                         image,
+                        shortcut_media,
                     });
                     on_ready();
                 }

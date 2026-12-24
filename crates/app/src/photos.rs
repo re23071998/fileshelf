@@ -127,6 +127,7 @@ impl PhotoLayout {
         sections: Vec<PhotoSection>,
         width: f32,
         target_h: f32,
+        is_media: impl Fn(&FileEntry) -> bool,
         aspect_of: impl Fn(&FileEntry) -> f32,
     ) -> Self {
         let mut lines = Vec::new();
@@ -150,7 +151,7 @@ impl PhotoLayout {
             let mut pics = Vec::new();
             let mut others = Vec::new();
             for entry in section.items {
-                if !entry.is_dir() && fe_win::is_picture_media(entry.extension()) {
+                if !entry.is_dir() && is_media(&entry) {
                     pics.push(entry);
                 } else {
                     others.push(entry);

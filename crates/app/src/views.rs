@@ -3258,10 +3258,16 @@ impl ExplorerShell {
                         }
 
                         let aspects_ref = &self.photo_aspects;
+                        let shortcut_media_ref = &self.shortcut_media;
                         let layout = PhotoLayout::build(
                             sections,
                             inner_w,
                             PHOTO_TARGET_H,
+                            |entry| {
+                                !entry.is_dir()
+                                    && (fe_win::is_picture_media(entry.extension())
+                                        || shortcut_media_ref.contains_key(entry.path()))
+                            },
                             |entry| aspects_ref.get(entry.path()).copied().unwrap_or(1.0),
                         );
 
@@ -3370,8 +3376,7 @@ impl ExplorerShell {
                                                 .px(px(pad_x));
                                             for (entry, x, w) in items {
                                                 let entry_path = entry.path().to_path_buf();
-                                                let is_video =
-                                                    fe_win::is_video_ext(entry.extension());
+                                                let is_video = this.is_video_entry(entry);
                                                 let is_selected =
                                                     selected_for_pics.contains(entry.path());
                                                 let long = ((w.max(h) / 64.0).ceil().max(1.0)
@@ -4000,11 +4005,27 @@ impl ExplorerShell {
                                                     ))
                                                     .child(
                                                         div()
+                                                            .relative()
                                                             .flex_shrink_0()
-                                                            .when(is_dimmed_entry(entry), |d| {
-                                                                d.opacity(HIDDEN_ICON_OPACITY)
-                                                            })
-                                                            .child(icon_el),
+                                                            .child(
+                                                                div()
+                                                                    .when(
+                                                                        is_dimmed_entry(entry),
+                                                                        |d| {
+                                                                            d.opacity(
+                                                                                HIDDEN_ICON_OPACITY,
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                    .child(icon_el),
+                                                            )
+                                                            .when(is_shortcut_entry(entry), |d| {
+                                                                let badge = (icon_px as f32 * 0.30)
+                                                                    .clamp(16.0, 22.0);
+                                                                d.child(shortcut_overlay_badge(
+                                                                    badge, 2.0,
+                                                                ))
+                                                            }),
                                                     )
                                                     .child(
                                                         if let Some(rename_el) = this
@@ -4358,7 +4379,7 @@ impl ExplorerShell {
                                                             && r.path == entry_path
                                                     });
                                                 let is_video =
-                                                    !is_dir && fe_win::is_video_ext(entry.extension());
+                                                    !is_dir && this.is_video_entry(entry);
                                                 let has_thumb =
                                                     img_kind == ImageKind::Thumbnail && shell_icon.is_some();
                                                 let box_px = icon_px as f32;
@@ -4759,16 +4780,17 @@ impl ExplorerShell {
                                                                     )
                                                                     .child(icon_el),
                                                             )
-                                                            .when(is_shortcut_entry(entry), |d| {
-                                                                let (badge, inset) = if is_small_icons {
-                                                                    (9.0, 0.0)
-                                                                } else {
-                                                                    ((box_px * 0.30).clamp(16.0, 22.0), 2.0)
-                                                                };
-                                                                d.child(shortcut_overlay_badge(
-                                                                    badge, inset,
-                                                                ))
-                                                            }),
+                                                            .when(
+                                                                !is_small_icons
+                                                                    && is_shortcut_entry(entry),
+                                                                |d| {
+                                                                    let badge = (box_px * 0.30)
+                                                                        .clamp(16.0, 22.0);
+                                                                    d.child(shortcut_overlay_badge(
+                                                                        badge, 2.0,
+                                                                    ))
+                                                                },
+                                                            ),
                                                     )
                                                     .child(if is_small_icons {
                                                         if let Some(rename_el) = this
@@ -4784,22 +4806,40 @@ impl ExplorerShell {
                                                                 .min_w_0()
                                                                 .child(rename_el)
                                                         } else {
-                                                            div()
+                                                            h_flex()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .truncate()
-                                                                .text_size(px(ROW_FONT_SIZE))
-                                                                .text_color(if is_dimmed_entry(entry) {
-                                                                    cx.theme().muted_foreground
-                                                                } else {
-                                                                    cx.theme().foreground
-                                                                })
+                                                                .items_center()
+                                                                .gap(px(6.0))
                                                                 .child(
-                                                                    entry
-                                                                        .display_name(
-                                                                            show_extensions,
+                                                                    div()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_size(px(ROW_FONT_SIZE))
+                                                                        .text_color(if is_dimmed_entry(entry) {
+                                                                            cx.theme().muted_foreground
+                                                                        } else {
+                                                                            cx.theme().foreground
+                                                                        })
+                                                                        .child(
+                                                                            entry
+                                                                                .display_name(
+                                                                                    show_extensions,
+                                                                                )
+                                                                                .to_string(),
+                                                                        ),
+                                                                )
+                                                                .when(
+                                                                    is_shortcut_entry(entry),
+                                                                    |row| {
+                                                                        row.child(
+                                                                            shortcut_inline_badge(
+                                                                                cx.theme().muted,
+                                                                                cx.theme()
+                                                                                    .muted_foreground,
+                                                                            ),
                                                                         )
-                                                                        .to_string(),
+                                                                    },
                                                                 )
                                                         }
                                                     } else if let Some(rename_el) = this

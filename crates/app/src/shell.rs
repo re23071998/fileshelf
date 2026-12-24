@@ -167,6 +167,7 @@ pub struct ExplorerShell {
     pub(crate) icon_cache: HashMap<String, Option<Arc<RenderImage>>>,
     pub(crate) icon_lru: ThumbLru,
     pub(crate) photo_aspects: HashMap<PathBuf, f32>,
+    pub(crate) shortcut_media: HashMap<PathBuf, fe_win::ShortcutMediaKind>,
     pub(crate) scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) grid_scroll_handles: HashMap<PaneId, UniformListScrollHandle>,
     pub(crate) col_scroll_handles: HashMap<(PaneId, usize), UniformListScrollHandle>,
@@ -243,7 +244,7 @@ pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) 
         && !in_archive
         && prefer_thumb
         && !entry.is_cloud_placeholder()
-        && fe_win::supports_thumbnail(entry.extension())
+        && (fe_win::supports_thumbnail(entry.extension()) || entry.is_shortcut())
     {
         return (
             format!("thumb:{}@{size}", path.to_string_lossy()),
@@ -431,15 +432,18 @@ impl ExplorerShell {
                         let results = shell.icon_pool.drain_results();
                         if !results.is_empty() {
                             for item in results {
-                                if let (Some(bgra), Some(rest)) =
-                                    (item.image.as_ref(), item.key.strip_prefix("thumb:"))
-                                {
+                                if let Some(rest) = item.key.strip_prefix("thumb:") {
                                     if let Some(at) = rest.rfind('@') {
-                                        if bgra.width > 0 && bgra.height > 0 {
-                                            let aspect = bgra.width as f32 / bgra.height as f32;
-                                            shell
-                                                .photo_aspects
-                                                .insert(PathBuf::from(&rest[..at]), aspect);
+                                        let thumb_path = PathBuf::from(&rest[..at]);
+                                        if let Some(kind) = item.shortcut_media {
+                                            shell.shortcut_media.insert(thumb_path.clone(), kind);
+                                        }
+                                        if let Some(bgra) = item.image.as_ref() {
+                                            if bgra.width > 0 && bgra.height > 0 {
+                                                let aspect =
+                                                    bgra.width as f32 / bgra.height as f32;
+                                                shell.photo_aspects.insert(thumb_path, aspect);
+                                            }
                                         }
                                     }
                                 }
@@ -578,6 +582,7 @@ impl ExplorerShell {
             icon_cache: HashMap::new(),
             icon_lru: ThumbLru::new(DEFAULT_BUDGET_BYTES),
             photo_aspects: HashMap::new(),
+            shortcut_media: HashMap::new(),
             scroll_handles,
             grid_scroll_handles,
             col_scroll_handles: HashMap::new(),
@@ -1059,6 +1064,7 @@ impl ExplorerShell {
         self.icon_cache.clear();
         self.icon_lru = ThumbLru::new(DEFAULT_BUDGET_BYTES);
         self.photo_aspects.clear();
+        self.shortcut_media.clear();
         self.open_icon_cache.clear();
         self.open_with_cache.clear();
         self.subdir_cache.clear();
@@ -2171,7 +2177,7 @@ impl ExplorerShell {
                     match row {
                         DisplayRow::GroupHeader { .. } => flush(&mut out, &mut pics, &mut others),
                         DisplayRow::Entry { entry, .. } => {
-                            if !entry.is_dir() && fe_win::is_picture_media(entry.extension()) {
+                            if self.is_picture_media_entry(&entry) {
                                 pics.push(entry.path().to_path_buf());
                             } else {
                                 others.push(entry.path().to_path_buf());
@@ -2550,9 +2556,26 @@ impl ExplorerShell {
             }
         }
         let aspects_ref = &self.photo_aspects;
-        PhotoLayout::build(sections, inner_w, TARGET_ROW_H, |entry| {
-            aspects_ref.get(entry.path()).copied().unwrap_or(1.0)
-        })
+        PhotoLayout::build(
+            sections,
+            inner_w,
+            TARGET_ROW_H,
+            |entry| self.is_picture_media_entry(entry),
+            |entry| aspects_ref.get(entry.path()).copied().unwrap_or(1.0),
+        )
+    }
+
+    pub(crate) fn is_picture_media_entry(&self, entry: &FileEntry) -> bool {
+        !entry.is_dir()
+            && (fe_win::is_picture_media(entry.extension())
+                || self.shortcut_media.contains_key(entry.path()))
+    }
+
+    pub(crate) fn is_video_entry(&self, entry: &FileEntry) -> bool {
+        !entry.is_dir()
+            && (fe_win::is_video_ext(entry.extension())
+                || self.shortcut_media.get(entry.path())
+                    == Some(&fe_win::ShortcutMediaKind::Video))
     }
 
     /// Build the exact grouped tile rows and 4px unit offsets for `Icons` / `LargeIcons` view
