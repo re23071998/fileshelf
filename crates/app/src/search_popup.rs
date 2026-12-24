@@ -6,14 +6,13 @@
 //!   current directory, streaming top-scored results with relative paths and character highlights.
 
 use std::collections::VecDeque;
-use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel as channel;
-use fe_core::{SearchMatch, SearchQuery, VirtualLocation, highlight_runs};
+use fe_core::{SearchMatch, SearchQuery, VirtualLocation, attrs, highlight_runs};
 use fe_win::ImageKind;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -31,10 +30,6 @@ const MAX_SUBFOLDER_RESULTS: usize = 150;
 const MAX_SCAN_ENTRIES: usize = 150_000;
 const DEBOUNCE_MS: u64 = 60;
 const STREAM_INTERVAL_MS: u64 = 65;
-
-const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SearchResultItem {
@@ -55,6 +50,7 @@ enum SubfolderScanMsg {
 pub(crate) struct SearchPopupState {
     pub(crate) open: bool,
     pub(crate) query: String,
+    pub(crate) active_dir: Option<PathBuf>,
     pub(crate) in_folder: Vec<SearchResultItem>,
     pub(crate) in_subfolders: Vec<SearchResultItem>,
     pub(crate) scanning: bool,
@@ -69,6 +65,7 @@ impl Default for SearchPopupState {
         Self {
             open: false,
             query: String::new(),
+            active_dir: None,
             in_folder: Vec::new(),
             in_subfolders: Vec::new(),
             scanning: false,
@@ -324,6 +321,31 @@ impl ExplorerShell {
         });
         self.search_popup._task = Some(task);
         cx.notify();
+    }
+
+    /// Clear search query and popup whenever the active pane's directory changes.
+    pub(crate) fn sync_search_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur_dir = self.active_dir();
+        if self.search_popup.active_dir.as_deref() == Some(cur_dir.as_path()) {
+            return;
+        }
+        let had_prev = self.search_popup.active_dir.is_some();
+        self.search_popup.active_dir = Some(cur_dir);
+        if !had_prev {
+            return;
+        }
+        let has_input = !self.search_input.read(cx).value().is_empty();
+        if self.search_popup.open || !self.search_popup.query.is_empty() || has_input {
+            self.search_popup.clear();
+            self.search_editing = false;
+            if has_input {
+                cx.defer_in(window, |this, window, cx| {
+                    this.search_input.update(cx, |input, cx| {
+                        input.set_value(String::new(), window, cx);
+                    });
+                });
+            }
+        }
     }
 
     pub(crate) fn close_search_popup(
@@ -893,7 +915,7 @@ impl ExplorerShell {
             )
             .child(
                 Button::new(("search-reveal", flat_ix))
-                    .text()
+                    .ghost()
                     .p_0()
                     .tab_stop(false)
                     .size(px(20.0))
@@ -904,7 +926,6 @@ impl ExplorerShell {
                     .rounded(px(4.0))
                     .opacity(if is_selected { 0.85 } else { 0.0 })
                     .group_hover(group_name, |s| s.opacity(0.85))
-                    .hover(|s| s.bg(cx.theme().secondary_hover).opacity(1.0))
                     .tooltip("Open file location (Ctrl+Enter)")
                     .on_mouse_down(
                         MouseButton::Left,
@@ -924,7 +945,8 @@ impl ExplorerShell {
     }
 }
 
-/// Breadth-first recursive scan of subdirectories below `root`, streaming ranked snapshots.
+/// Breadth-first recursive scan of subdirectories below `root` using Win32 `FindFirstFileExW`
+/// (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`), streaming ranked snapshots.
 fn scan_subfolders_bfs(
     root: &Path,
     query: &SearchQuery,
@@ -936,32 +958,24 @@ fn scan_subfolders_bfs(
     let mut queue: VecDeque<(PathBuf, String)> = VecDeque::new();
 
     // Seed queue with direct subdirectories of `root` (direct children are already in "In this folder").
-    if let Ok(rd) = std::fs::read_dir(root) {
-        for entry in rd.flatten() {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if !ft.is_dir() || ft.is_symlink() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !show_dotfiles && name.starts_with('.') {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                let attrs = meta.file_attributes();
-                if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                    continue;
-                }
-                if !show_hidden && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
-                    continue;
-                }
-            }
-            queue.push_back((entry.path(), name));
+    fe_win::for_each_dir_entry(root, |name, file_attrs| {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
         }
+        if (file_attrs & attrs::DIRECTORY) == 0 || (file_attrs & attrs::REPARSE_POINT) != 0 {
+            return true;
+        }
+        if !show_dotfiles && name.starts_with('.') {
+            return true;
+        }
+        if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+            return true;
+        }
+        queue.push_back((root.join(name), name.to_string()));
+        true
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return;
     }
 
     let mut matches: Vec<SearchResultItem> = Vec::new();
@@ -973,51 +987,36 @@ fn scan_subfolders_bfs(
         if cancel.load(Ordering::Relaxed) || visited >= MAX_SCAN_ENTRIES {
             break;
         }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
 
-        for entry in rd.flatten() {
+        fe_win::for_each_dir_entry(&dir, |name, file_attrs| {
             if cancel.load(Ordering::Relaxed) || visited >= MAX_SCAN_ENTRIES {
-                break;
+                return false;
             }
             visited += 1;
 
-            let name = entry.file_name().to_string_lossy().into_owned();
             if !show_dotfiles && name.starts_with('.') {
-                continue;
+                return true;
             }
 
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            let is_dir = ft.is_dir();
-            let is_symlink = ft.is_symlink();
-
-            if !show_hidden || is_dir {
-                if let Ok(meta) = entry.metadata() {
-                    let attrs = meta.file_attributes();
-                    if is_dir && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                        continue;
-                    }
-                    if !show_hidden
-                        && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0
-                    {
-                        continue;
-                    }
-                }
+            let is_dir = (file_attrs & attrs::DIRECTORY) != 0;
+            let is_reparse = (file_attrs & attrs::REPARSE_POINT) != 0;
+            if is_dir && is_reparse {
+                return true;
+            }
+            if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+                return true;
             }
 
-            let path = entry.path();
+            let path = dir.join(name);
             if let Some(SearchMatch {
                 score,
                 name_indices,
                 rel_dir_indices,
-            }) = query.match_item(&name, &rel_dir, is_dir)
+            }) = query.match_item(name, &rel_dir, is_dir)
             {
                 matches.push(SearchResultItem {
                     path: path.clone(),
-                    name: name.clone(),
+                    name: name.to_string(),
                     rel_dir: rel_dir.clone(),
                     is_dir,
                     score,
@@ -1030,11 +1029,12 @@ fn scan_subfolders_bfs(
                 }
             }
 
-            if is_dir && !is_symlink {
+            if is_dir && !is_reparse {
                 let child_rel = format!("{rel_dir}\\{name}");
                 queue.push_back((path, child_rel));
             }
-        }
+            true
+        });
 
         if dirty && last_flush.elapsed() >= Duration::from_millis(STREAM_INTERVAL_MS) {
             sort_and_trim(&mut matches, MAX_SUBFOLDER_RESULTS);

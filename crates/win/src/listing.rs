@@ -309,6 +309,47 @@ where
     Ok(!cancelled.load(Ordering::Relaxed))
 }
 
+/// Fast low-overhead directory enumeration using `FindFirstFileExW`
+/// (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`).
+///
+/// Invokes `on_entry(name, dwFileAttributes)` for every entry except `.` and `..`,
+/// stopping early if `on_entry` returns `false`. Avoids per-entry `metadata()` syscalls.
+pub fn for_each_dir_entry(dir: &Path, mut on_entry: impl FnMut(&str, u32) -> bool) {
+    let mut pattern = dir.to_path_buf();
+    pattern.push("*");
+    let wide_pat = long_path(&pattern);
+    let mut data = WIN32_FIND_DATAW::default();
+
+    let Ok(handle) = (unsafe {
+        FindFirstFileExW(
+            PCWSTR(wide_pat.as_ptr()),
+            FindExInfoBasic,
+            &mut data as *mut _ as *mut _,
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    }) else {
+        return;
+    };
+
+    loop {
+        let name = from_wide(&data.cFileName);
+        if !name.is_empty() && name != "." && name != ".." {
+            if !on_entry(&name, data.dwFileAttributes) {
+                break;
+            }
+        }
+        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+            break;
+        }
+    }
+
+    unsafe {
+        let _ = FindClose(handle);
+    }
+}
+
 /// Default starting directory for a new explorer tab.
 pub fn default_start_dir() -> PathBuf {
     crate::known::profile_dir().unwrap_or_else(|| PathBuf::from(r"C:\"))

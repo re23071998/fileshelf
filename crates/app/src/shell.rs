@@ -3769,6 +3769,7 @@ impl Render for ExplorerShell {
         if self.picker.is_some() {
             crate::picker::sync_selection(self, window, cx);
         }
+        self.sync_search_dir(window, cx);
         let classic_status_bar_visible = self.picker.is_none()
             && self.workspace.status_bar_visible()
             && self.workspace.status_bar_style() == StatusBarStyle::Classic;
