@@ -37,6 +37,9 @@ pub struct FolderSpecInput {
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    cursor_visible: bool,
+    blink_epoch: u64,
+    _blink_task: Option<Task<()>>,
 }
 
 impl EventEmitter<FolderSpecInputEvent> for FolderSpecInput {}
@@ -72,6 +75,9 @@ impl FolderSpecInput {
             last_bounds: None,
             line_height: px(20.0),
             context_menu: None,
+            cursor_visible: true,
+            blink_epoch: 0,
+            _blink_task: None,
         }
     }
 
@@ -132,10 +138,39 @@ impl FolderSpecInput {
         }
     }
 
+    fn reset_cursor_blink(&mut self, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
+        self.blink_epoch = self.blink_epoch.wrapping_add(1);
+        let epoch = self.blink_epoch;
+        self._blink_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(530))
+                    .await;
+                let keep_going = this
+                    .update(cx, |input, cx| {
+                        if input.blink_epoch != epoch {
+                            return false;
+                        }
+                        input.cursor_visible = !input.cursor_visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let clamped = self.clamp_boundary(offset);
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
+        if self._blink_task.is_some() {
+            self.reset_cursor_blink(cx);
+        }
         cx.notify();
     }
 
@@ -257,6 +292,9 @@ impl FolderSpecInput {
     }
 
     fn insert_text_with_autobraces(&mut self, range: Range<usize>, raw_text: &str, cx: &mut Context<Self>) {
+        if self._blink_task.is_some() {
+            self.reset_cursor_blink(cx);
+        }
         let text = if self.allow_structure {
             raw_text.replace("\r\n", "\n").replace('\r', "\n")
         } else {
@@ -767,7 +805,27 @@ impl Render for FolderSpecInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let focused = self.focus_handle.is_focused(window);
+        if focused && self.selected_range.is_empty() {
+            if self._blink_task.is_none() {
+                self.reset_cursor_blink(cx);
+            }
+        } else if self._blink_task.is_some() || !self.cursor_visible {
+            self._blink_task = None;
+            self.cursor_visible = true;
+        }
         let border_color = if focused { theme.ring } else { theme.input };
+        let bg = if theme.is_dark() {
+            let fg = theme.secondary.to_rgb();
+            let base = theme.background.to_rgb();
+            Hsla::from(Rgba {
+                r: fg.r * 0.35 + base.r * 0.65,
+                g: fg.g * 0.35 + base.g * 0.65,
+                b: fg.b * 0.35 + base.b * 0.65,
+                a: 1.0,
+            })
+        } else {
+            theme.background
+        };
 
         div()
             .id("folder-spec-input-frame")
@@ -776,10 +834,19 @@ impl Render for FolderSpecInput {
             .overflow_hidden()
             .px_2p5()
             .py_1p5()
-            .rounded_md()
-            .bg(theme.background)
+            .rounded(theme.radius)
+            .bg(bg)
             .border_1()
             .border_color(border_color)
+            .when(focused, |el| {
+                el.shadow(vec![BoxShadow {
+                    color: theme.ring.opacity(0.35),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(3.0),
+                    inset: false,
+                }])
+            })
             .cursor_text()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
@@ -878,6 +945,7 @@ impl Element for FolderSpecTextElement {
         let allow_structure = input.allow_structure;
         let selected_range = input.selected_range.clone();
         let cursor_offset = input.cursor_offset();
+        let cursor_visible = input.cursor_visible;
         let focused = input.focus_handle.is_focused(window);
         let mut scroll_x = input.scroll_x;
         let mut scroll_y = input.scroll_y;
@@ -1084,7 +1152,7 @@ impl Element for FolderSpecTextElement {
             }
         }
 
-        let cursor = if focused && selected_range.is_empty() {
+        let cursor = if focused && selected_range.is_empty() && cursor_visible {
             shaped_lines.get(caret_line).map(|shaped| {
                 let x = if content.is_empty() {
                     px(0.0)
