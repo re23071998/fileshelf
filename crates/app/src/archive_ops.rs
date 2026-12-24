@@ -143,6 +143,10 @@ impl ExplorerShell {
             self.open_archive_member(archive, inner, window, cx);
             return;
         }
+        if fe_win::is_disc_image(&path) {
+            self.mount_and_open_disc_image(pane_id, path, window, cx);
+            return;
+        }
         let (sort_field, ascending) = self
             .workspace
             .pane(pane_id)
@@ -152,6 +156,98 @@ impl ExplorerShell {
             })
             .unwrap_or((fe_core::SortField::Name, true));
         fe_win::open_path_with_sort(&path, sort_field, ascending);
+    }
+
+    pub(crate) fn mount_and_open_disc_image(
+        &mut self,
+        pane_id: PaneId,
+        image_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let drive_root = fe_win::mount_disc_image(&image_path)?;
+                        let drives = fe_win::list_drives();
+                        Ok::<_, anyhow::Error>((drive_root, drives))
+                    })
+                    .await;
+                let _ = cx.update(|window, cx| match res {
+                    Ok((drive_root, drives)) => {
+                        shell.update(cx, |this, cx| {
+                            this.drives = drives;
+                            this.navigate_pane(pane_id, drive_root, window, cx);
+                        });
+                    }
+                    Err(err) => {
+                        open_error_dialog(
+                            window,
+                            cx,
+                            "Could Not Mount Disc Image",
+                            err.to_string(),
+                        );
+                    }
+                });
+            })
+            .detach();
+    }
+
+    pub(crate) fn eject_drive(
+        &mut self,
+        drive_root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Navigate any pane currently inside the drive away to This PC so our directory
+        // watcher releases its handle before Windows locks/ejects the volume.
+        let panes_on_drive: Vec<PaneId> = self
+            .workspace
+            .pane_ids()
+            .into_iter()
+            .filter(|&pid| {
+                self.workspace
+                    .pane(pid)
+                    .is_some_and(|p| p.active_tab().path().starts_with(&drive_root))
+            })
+            .collect();
+        let home = self.effective_home_path();
+        let fallback_dir = if home.starts_with(&drive_root) {
+            fe_core::VirtualLocation::Home.path()
+        } else {
+            home
+        };
+        for pid in panes_on_drive {
+            self.navigate_pane(pid, fallback_dir.clone(), window, cx);
+        }
+
+        let shell = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        fe_win::eject_drive(&drive_root)?;
+                        let drives = fe_win::list_drives();
+                        Ok::<_, anyhow::Error>(drives)
+                    })
+                    .await;
+                let _ = cx.update(|window, cx| match res {
+                    Ok(drives) => {
+                        shell.update(cx, |this, cx| {
+                            this.drives = drives;
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        open_error_dialog(window, cx, "Could Not Eject Drive", err.to_string());
+                    }
+                });
+            })
+            .detach();
     }
 
     pub(crate) fn enter_archive(

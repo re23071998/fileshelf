@@ -146,6 +146,7 @@ pub struct ExplorerShell {
     pub(crate) workspace: WorkspaceState,
     pub(crate) drives: Vec<DriveInfo>,
     pub(crate) quick_access: Vec<QuickAccessItem>,
+    pub(crate) quick_access_loaded: bool,
     pub(crate) favorites_paths: HashSet<String>,
     pub(crate) home_layout: HomeLayout,
     pub(crate) home_editing: bool,
@@ -232,25 +233,27 @@ pub(crate) fn bgra_to_render_image(bgra: BgraImage) -> Option<Arc<RenderImage>> 
 }
 
 pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) -> (String, ImageKind) {
+    let path = entry.path();
+    let in_archive = crate::archive_view::is_inside_archive_by_name(path);
     if !entry.is_dir()
+        && !in_archive
         && prefer_thumb
         && !entry.is_cloud_placeholder()
         && fe_win::supports_thumbnail(entry.extension())
     {
         return (
-            format!("thumb:{}@{size}", entry.path().to_string_lossy()),
+            format!("thumb:{}@{size}", path.to_string_lossy()),
             ImageKind::Thumbnail,
         );
     }
     if entry.is_dir() {
         // Real filesystem folders (not drive roots, virtual locations, or archive virtual dirs)
         // can show Windows' native folder-with-contents thumbnail when `prefer_thumb` is set.
-        let path = entry.path();
         if prefer_thumb
+            && !in_archive
             && !entry.is_cloud_placeholder()
             && path.parent().is_some()
             && VirtualLocation::from_path(path).is_none()
-            && crate::archive_view::split(path).is_none()
         {
             return (
                 format!("dirthumb:{}@{size}", path.to_string_lossy()),
@@ -260,7 +263,7 @@ pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) 
         // In Windows, folders with READONLY or SYSTEM attributes can define a custom icon
         // via desktop.ini (Desktop, Downloads, Documents, Contacts, etc.), so cache them
         // per-path rather than sharing the generic plain-folder cache slot.
-        if (entry.attrs_value() & (attrs::READONLY | attrs::SYSTEM)) != 0 {
+        if !in_archive && (entry.attrs_value() & (attrs::READONLY | attrs::SYSTEM)) != 0 {
             return (
                 format!("dir:{}@{size}", path.to_string_lossy()),
                 ImageKind::Icon,
@@ -269,9 +272,9 @@ pub(crate) fn image_cache_key(entry: &FileEntry, size: u32, prefer_thumb: bool) 
         return (format!("__folder__@{size}"), ImageKind::Icon);
     }
     let ext = entry.extension();
-    if fe_win::has_unique_icon(ext) {
+    if !in_archive && fe_win::has_unique_icon(ext) {
         return (
-            format!("path:{}@{size}", entry.path().to_string_lossy()),
+            format!("path:{}@{size}", path.to_string_lossy()),
             ImageKind::Icon,
         );
     }
@@ -552,6 +555,7 @@ impl ExplorerShell {
             workspace,
             drives,
             quick_access,
+            quick_access_loaded: false,
             favorites_paths: HashSet::new(),
             home_layout: app_settings.home_layout,
             home_editing: false,
@@ -764,8 +768,10 @@ impl ExplorerShell {
         let sort_order = tab.sort_order();
         let show_hidden = tab.show_hidden();
         let show_dotfiles = tab.show_dotfiles();
-        let is_accessed_sorted =
-            VirtualLocation::from_path(&dir).is_some_and(VirtualLocation::is_accessed_sorted);
+        let is_sort_locked =
+            VirtualLocation::from_path(&dir).is_some_and(VirtualLocation::is_sort_locked);
+        let is_quick_access =
+            VirtualLocation::from_path(&dir) == Some(VirtualLocation::QuickAccess);
 
         if VirtualLocation::from_path(&dir) == Some(VirtualLocation::Home) {
             let entry = self.listings.entry(pane_id).or_default();
@@ -879,10 +885,13 @@ impl ExplorerShell {
                             } else {
                                 listing.entries.append(&mut batch);
                             }
-                            if !is_accessed_sorted {
+                            if !is_sort_locked {
                                 sort_entries(&mut listing.entries, sort_field, sort_order);
                             }
                             listing.error = None;
+                            if is_quick_access && shell.quick_access_loaded {
+                                shell.sync_quick_access_panes(false);
+                            }
                             cx.notify();
                         });
                         if ok.is_err() {
@@ -1735,12 +1744,12 @@ impl ExplorerShell {
             self.refresh_open_subdirs(pane_id, cx);
         }
         for (pane_id, field, order) in panes_to_resort {
-            let is_accessed_sorted = self
+            let is_sort_locked = self
                 .workspace
                 .pane(pane_id)
                 .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
-                .is_some_and(VirtualLocation::is_accessed_sorted);
-            if !is_accessed_sorted {
+                .is_some_and(VirtualLocation::is_sort_locked);
+            if !is_sort_locked {
                 if let Some(listing) = self.listings.get_mut(&pane_id) {
                     sort_entries(&mut listing.entries, field, order);
                 }
@@ -1826,9 +1835,9 @@ impl ExplorerShell {
                 self.reload_pane(pane_id, cx);
                 self.refresh_open_subdirs(pane_id, cx);
             } else if prev.sort_field != next.sort_field || prev.sort_order != next.sort_order {
-                let is_accessed_sorted = VirtualLocation::from_path(&path)
-                    .is_some_and(VirtualLocation::is_accessed_sorted);
-                if !is_accessed_sorted {
+                let is_sort_locked = VirtualLocation::from_path(&path)
+                    .is_some_and(VirtualLocation::is_sort_locked);
+                if !is_sort_locked {
                     if let Some(listing) = self.listings.get_mut(&pane_id) {
                         sort_entries(&mut listing.entries, next.sort_field, next.sort_order);
                     }
@@ -1929,7 +1938,7 @@ impl ExplorerShell {
         self.workspace
             .pane(pane_id)
             .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
-            .is_some_and(VirtualLocation::is_accessed_sorted)
+            .is_some_and(VirtualLocation::is_sort_locked)
     }
 
     pub(crate) fn toggle_sort(&mut self, pane_id: PaneId, field: SortField, cx: &mut Context<Self>) {
@@ -3258,6 +3267,8 @@ impl ExplorerShell {
             if let Some(items) = cx.background_spawn(async move { rx.recv().ok() }).await {
                 let _ = this.update(cx, |shell, cx| {
                     shell.quick_access = items;
+                    shell.quick_access_loaded = true;
+                    shell.sync_quick_access_panes(false);
                     shell.sync_jump_list();
                     cx.notify();
                 });
@@ -3341,6 +3352,37 @@ impl ExplorerShell {
         });
     }
 
+    fn sync_quick_access_panes(&mut self, prune: bool) {
+        let qa_order: Vec<String> = self
+            .quick_access
+            .iter()
+            .map(|q| q.path().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        for pid in self.workspace.pane_ids() {
+            let is_qa = self
+                .workspace
+                .pane(pid)
+                .is_some_and(|p| {
+                    VirtualLocation::from_path(p.active_tab().path())
+                        == Some(VirtualLocation::QuickAccess)
+                });
+            if is_qa {
+                if let Some(listing) = self.listings.get_mut(&pid) {
+                    if prune {
+                        listing.entries.retain(|e| {
+                            let key = e.path().to_string_lossy().to_ascii_lowercase();
+                            qa_order.iter().any(|p| p == &key)
+                        });
+                    }
+                    listing.entries.sort_by_key(|e| {
+                        let key = e.path().to_string_lossy().to_ascii_lowercase();
+                        qa_order.iter().position(|p| p == &key).unwrap_or(usize::MAX)
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) fn reorder_quick_access(
         &mut self,
         from: usize,
@@ -3354,6 +3396,7 @@ impl ExplorerShell {
         let insert_at = if to_slot > from { to_slot - 1 } else { to_slot }
             .min(self.quick_access.len());
         self.quick_access.insert(insert_at, item);
+        self.sync_quick_access_panes(false);
         self.sync_jump_list();
         cx.notify();
     }
@@ -3366,6 +3409,7 @@ impl ExplorerShell {
         if self.quick_access.len() == before {
             return;
         }
+        self.sync_quick_access_panes(true);
         self.sync_jump_list();
         cx.notify();
         if self.dry_run {

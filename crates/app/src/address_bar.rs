@@ -430,7 +430,11 @@ impl ExplorerShell {
                 cx.notify();
             }
             AddressCommand::OpenFile(file_path) => {
-                fe_win::open_path(&file_path);
+                if fe_win::is_disc_image(&file_path) {
+                    self.mount_and_open_disc_image(pane_id, file_path, window, cx);
+                } else {
+                    fe_win::open_path(&file_path);
+                }
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }

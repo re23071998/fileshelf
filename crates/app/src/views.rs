@@ -1565,9 +1565,13 @@ impl ExplorerShell {
                                                 .justify_center()
                                                 .gap(px(1.0))
                                                 .child(
-                                                    Icon::new(IconName::HardDrive)
-                                                        .size(px(16.0))
-                                                        .text_color(fg),
+                                                    if drive.kind() == fe_core::DriveKind::Optical {
+                                                        Icon::new(AssetIcon::Disc3)
+                                                    } else {
+                                                        Icon::new(IconName::HardDrive)
+                                                    }
+                                                    .size(px(16.0))
+                                                    .text_color(fg),
                                                 )
                                                 .child(
                                                     div()
@@ -2096,9 +2100,13 @@ impl ExplorerShell {
                                             .items_center()
                                             .text_size(px(ROW_FONT_SIZE))
                                             .child(
-                                                Icon::new(IconName::HardDrive)
-                                                    .size(px(ROW_ICON_SIZE))
-                                                    .text_color(cx.theme().muted_foreground),
+                                                if drive.kind() == fe_core::DriveKind::Optical {
+                                                    Icon::new(AssetIcon::Disc3)
+                                                } else {
+                                                    Icon::new(IconName::HardDrive)
+                                                }
+                                                .size(px(ROW_ICON_SIZE))
+                                                .text_color(cx.theme().muted_foreground),
                                             )
                                             .child(
                                                 div()
@@ -3722,10 +3730,6 @@ impl ExplorerShell {
                                                         )
                                                     })
                                                     .when(is_dir, |t| {
-                                                        let dest_over = entry_path.clone();
-                                                        let dest_ext_over = entry_path.clone();
-                                                        let dest_drop = entry_path.clone();
-                                                        let dest_ext = entry_path.clone();
                                                         let dest_spring = entry_path.clone();
                                                         let dest_spring_ext = entry_path.clone();
                                                         t.on_drag_move::<DraggedItems>(cx.listener(
@@ -3758,7 +3762,17 @@ impl ExplorerShell {
                                                                 );
                                                             },
                                                         ))
-                                                        .drag_over::<DraggedItems>(
+                                                    })
+                                                    .when(
+                                                        is_dir
+                                                            || (!crate::archive_view::is_inside_archive_by_name(&entry_path)
+                                                                && crate::archive_view::is_editable_by_name(&entry_path)),
+                                                        |t| {
+                                                        let dest_over = entry_path.clone();
+                                                        let dest_ext_over = entry_path.clone();
+                                                        let dest_drop = entry_path.clone();
+                                                        let dest_ext = entry_path.clone();
+                                                        t.drag_over::<DraggedItems>(
                                                             move |style, dragged, window, cx| {
                                                                 if can_drop_into_dir(
                                                                     dragged,
@@ -4428,10 +4442,6 @@ impl ExplorerShell {
                                                         )
                                                     })
                                                     .when(is_dir, |tile| {
-                                                        let dest_over = entry_path.clone();
-                                                        let dest_ext_over = entry_path.clone();
-                                                        let dest_drop = entry_path.clone();
-                                                        let dest_ext = entry_path.clone();
                                                         let dest_spring = entry_path.clone();
                                                         let dest_spring_ext = entry_path.clone();
                                                         tile.on_drag_move::<DraggedItems>(cx.listener(
@@ -4464,7 +4474,17 @@ impl ExplorerShell {
                                                                 );
                                                             },
                                                         ))
-                                                        .drag_over::<DraggedItems>(
+                                                    })
+                                                    .when(
+                                                        is_dir
+                                                            || (!crate::archive_view::is_inside_archive_by_name(&entry_path)
+                                                                && crate::archive_view::is_editable_by_name(&entry_path)),
+                                                        |tile| {
+                                                        let dest_over = entry_path.clone();
+                                                        let dest_ext_over = entry_path.clone();
+                                                        let dest_drop = entry_path.clone();
+                                                        let dest_ext = entry_path.clone();
+                                                        tile.drag_over::<DraggedItems>(
                                                             move |style, dragged, window, cx| {
                                                                 if can_drop_into_dir(
                                                                     dragged,
@@ -5030,10 +5050,6 @@ impl ExplorerShell {
                                                                             })
                                                                         })
                                                                         .when(is_dir, |row| {
-                                                                            let dest_over = entry_path.clone();
-                                                                            let dest_ext_over = entry_path.clone();
-                                                                            let dest_drop = entry_path.clone();
-                                                                            let dest_ext = entry_path.clone();
                                                                             let dest_spring = entry_path.clone();
                                                                             let dest_spring_ext = entry_path.clone();
                                                                             row.on_drag_move::<DraggedItems>(cx.listener(
@@ -5064,7 +5080,17 @@ impl ExplorerShell {
                                                                                     );
                                                                                 },
                                                                             ))
-                                                                            .drag_over::<DraggedItems>(
+                                                                        })
+                                                                        .when(
+                                                                            is_dir
+                                                                                || (!crate::archive_view::is_inside_archive_by_name(&entry_path)
+                                                                                    && crate::archive_view::is_editable_by_name(&entry_path)),
+                                                                            |row| {
+                                                                            let dest_over = entry_path.clone();
+                                                                            let dest_ext_over = entry_path.clone();
+                                                                            let dest_drop = entry_path.clone();
+                                                                            let dest_ext = entry_path.clone();
+                                                                            row.drag_over::<DraggedItems>(
                                                                                 move |style, dragged, window, cx| {
                                                                                     if can_drop_into_dir(
                                                                                         dragged,
@@ -5505,10 +5531,6 @@ impl ExplorerShell {
                                                     })
                                                 })
                                                 .when(is_dir, |row| {
-                                                    let dest_over = entry_path.clone();
-                                                    let dest_ext_over = entry_path.clone();
-                                                    let dest_drop = entry_path.clone();
-                                                    let dest_ext = entry_path.clone();
                                                     let dest_spring = entry_path.clone();
                                                     let dest_spring_ext = entry_path.clone();
                                                     row.on_drag_move::<DraggedItems>(cx.listener(
@@ -5541,7 +5563,17 @@ impl ExplorerShell {
                                                             );
                                                         },
                                                     ))
-                                                    .drag_over::<DraggedItems>(
+                                                })
+                                                .when(
+                                                    is_dir
+                                                        || (!crate::archive_view::is_inside_archive_by_name(&entry_path)
+                                                            && crate::archive_view::is_editable_by_name(&entry_path)),
+                                                    |row| {
+                                                    let dest_over = entry_path.clone();
+                                                    let dest_ext_over = entry_path.clone();
+                                                    let dest_drop = entry_path.clone();
+                                                    let dest_ext = entry_path.clone();
+                                                    row.drag_over::<DraggedItems>(
                                                         move |style, dragged, window, cx| {
                                                             if can_drop_into_dir(
                                                                 dragged,
@@ -6016,7 +6048,7 @@ impl ExplorerShell {
             .workspace
             .pane(pane_id)
             .and_then(|p| VirtualLocation::from_path(p.active_tab().path()))
-            .is_some_and(VirtualLocation::is_accessed_sorted);
+            .is_some_and(VirtualLocation::is_sort_locked);
         let is_active = !sort_locked && field == active_field;
         let sort_icon = match active_order {
             SortOrder::Asc => IconName::SortAscending,

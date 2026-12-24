@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use chrono::{DateTime, Local};
 use fe_core::{EntryKind, FileEntry, attrs};
 
-const ARCHIVE_SUFFIXES: [&str; 18] = [
+const ARCHIVE_SUFFIXES: [&str; 17] = [
     ".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2",
-    ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar", ".iso",
+    ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar",
 ];
 
 fn lower_name(p: &Path) -> String {
@@ -44,6 +44,19 @@ pub fn is_browsable(p: &Path) -> bool {
 pub fn runs_as_program(p: &Path) -> bool {
     let n = lower_name(p);
     n.ends_with(".jar") || n.ends_with(".vsix")
+}
+
+/// Fast UI-thread check (no disk I/O): whether `p`'s filename is an editable archive format
+/// (`.zip`, `.7z`, `.tar*`).
+pub fn is_editable_by_name(p: &Path) -> bool {
+    fe_archive::edit::is_editable(p)
+}
+
+/// Fast UI-thread check: whether `p` is strictly inside a browsable archive (any proper
+/// ancestor is named like a browsable archive).
+pub fn is_inside_archive_by_name(p: &Path) -> bool {
+    p.parent()
+        .is_some_and(|parent| parent.ancestors().any(is_browsable_by_name))
 }
 
 /// Fast UI-thread check: whether any ancestor of `p` is named like a browsable archive.

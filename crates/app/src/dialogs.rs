@@ -822,12 +822,16 @@ pub fn open_new_folder_dialog(
         let is_structure = matches!(validation, NewFolderValidation::Structure { .. });
 
         let input_for_ok = input.clone();
+        let input_for_dialog_ok = input.clone();
         let on_submit_btn = on_submit.clone();
+        let on_submit_dialog_ok = on_submit.clone();
         let submitted_btn = submitted.clone();
+        let submitted_dialog_ok = submitted.clone();
         let sub_holder = sub_holder.clone();
         let collapsed_for_render = collapsed.clone();
         let selected_for_render = selected_preview.clone();
         let renaming_for_render = renaming_preview.clone();
+        let renaming_for_dialog_ok = renaming_preview.clone();
         let renaming_for_close = renaming_preview.clone();
         let base_dir_for_render = base_dir.clone();
 
@@ -1240,6 +1244,24 @@ pub fn open_new_folder_dialog(
         dialog
             .title("New Folder")
             .w(if is_structure { px(480.0) } else { px(420.0) })
+            .on_ok(move |_, window, cx| {
+                if renaming_for_dialog_ok.borrow().is_some() {
+                    return false;
+                }
+                let value = input_for_dialog_ok.read(cx).value().trim().to_string();
+                let valid = matches!(
+                    validate_new_folder_input(&value, allow_structure),
+                    NewFolderValidation::Single | NewFolderValidation::Structure { .. }
+                );
+                if !valid {
+                    return false;
+                }
+                if !submitted_dialog_ok.replace(true) {
+                    let cb = on_submit_dialog_ok.clone();
+                    window.defer(cx, move |window, cx| (cb)(value, window, cx));
+                }
+                true
+            })
             .on_close(move |_, _, _| {
                 let _ = sub_holder.borrow_mut().take();
                 let _ = renaming_for_close.borrow_mut().take();

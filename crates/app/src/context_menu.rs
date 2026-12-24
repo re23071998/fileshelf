@@ -822,7 +822,7 @@ impl ExplorerShell {
             use_global_view: crate::settings::is_using_global_view(active_tab.path(), cx),
             is_home: VirtualLocation::from_path(active_tab.path()) == Some(VirtualLocation::Home),
             sort_locked: VirtualLocation::from_path(active_tab.path())
-                .is_some_and(VirtualLocation::is_accessed_sorted),
+                .is_some_and(VirtualLocation::is_sort_locked),
         }
     }
 
@@ -1070,6 +1070,13 @@ impl ExplorerShell {
         let pane_id = self.workspace.active_pane_id();
         let dry_run = self.dry_run;
         let is_pinned = self.is_pinned_to_quick_access(&path);
+        let can_eject = self.drives.iter().any(|d| {
+            d.root() == path.as_path()
+                && matches!(
+                    d.kind(),
+                    fe_core::DriveKind::Removable | fe_core::DriveKind::Optical
+                )
+        });
         let focus = self.focus_handle.clone();
         let shell = cx.entity().downgrade();
 
@@ -1137,6 +1144,21 @@ impl ExplorerShell {
                         }),
                 )
                 .separator();
+
+            if can_eject {
+                let s_eject = shell.clone();
+                let p_eject = path.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("Eject")
+                        .icon(Icon::new(AssetIcon::Eject).size(px(14.0)))
+                        .on_click(move |_, window, cx| {
+                            let p = p_eject.clone();
+                            let _ = s_eject.update(cx, |s, cx| {
+                                s.eject_drive(p, window, cx);
+                            });
+                        }),
+                );
+            }
 
             if is_pinned {
                 menu.item(

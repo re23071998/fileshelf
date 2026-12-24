@@ -28,7 +28,9 @@ pub mod watch;
 pub mod wide;
 pub mod window;
 
-pub use drives::{drive_mask, visible_drives as list_drives};
+pub use drives::{
+    drive_mask, eject_drive, is_disc_image, mount_disc_image, visible_drives as list_drives,
+};
 pub use fileops::{ByteProgress, Held, HeldSkipped, InUse, IntoOwnFolder, NoRoom, Tracker, Transfer};
 pub use icons::{
     BgraImage, IconPool, IconResult, ImageKind, has_unique_icon, is_audio_ext, is_image_ext,

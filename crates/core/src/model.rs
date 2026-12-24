@@ -449,6 +449,12 @@ impl VirtualLocation {
     pub fn is_accessed_sorted(self) -> bool {
         matches!(self, Self::Recent | Self::Frequent)
     }
+
+    /// True for virtual views whose item order is fixed (left-panel order for Quick Access,
+    /// Date Accessed for Recent/Frequent) with manual sorting disabled.
+    pub fn is_sort_locked(self) -> bool {
+        matches!(self, Self::QuickAccess | Self::Recent | Self::Frequent)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]

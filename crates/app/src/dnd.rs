@@ -488,8 +488,12 @@ pub(crate) fn can_drop_paths_into_dir(
     }
     let src_in_archive = sources.iter().any(|p| archive_view::split_inside(p).is_some());
     if let Some((archive, _)) = archive_view::split(dest_dir) {
-        // Dropping disk items into an editable archive is allowed (not archive-to-archive).
-        return !src_in_archive && fe_archive::edit::is_editable(&archive);
+        // Dropping disk items into an editable archive is allowed (not archive-to-archive,
+        // and not dropping an archive or an ancestor folder onto itself).
+        let self_or_ancestor = sources
+            .iter()
+            .any(|s| s == &archive || archive.starts_with(s));
+        return !src_in_archive && !self_or_ancestor && fe_archive::edit::is_editable(&archive);
     }
     if src_in_archive {
         // Dropping archive members onto any normal disk folder extracts them as a copy.
