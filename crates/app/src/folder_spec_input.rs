@@ -8,7 +8,11 @@ use fe_core::{
     tokenize_folder_spec,
 };
 use fe_win::{clipboard, fileops, sta};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{
+    ActiveTheme,
+    menu::{PopupMenu, PopupMenuItem},
+};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 #[derive(Clone, Debug)]
@@ -32,6 +36,7 @@ pub struct FolderSpecInput {
     last_line_ranges: Vec<Range<usize>>,
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
+    context_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
 }
 
 impl EventEmitter<FolderSpecInputEvent> for FolderSpecInput {}
@@ -66,6 +71,7 @@ impl FolderSpecInput {
             last_line_ranges: Vec::new(),
             last_bounds: None,
             line_height: px(20.0),
+            context_menu: None,
         }
     }
 
@@ -91,6 +97,31 @@ impl FolderSpecInput {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
         cx.notify();
+    }
+
+    pub fn copy(&self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            let text = self.content[self.selected_range.clone()].to_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            self.copy(cx);
+            self.delete_selection(cx);
+        }
+    }
+
+    pub fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            let start = self.selected_range.start;
+            self.content.replace_range(self.selected_range.clone(), "");
+            self.selected_range = start..start;
+            self.selection_reversed = false;
+            cx.emit(FolderSpecInputEvent::Change);
+            cx.notify();
+        }
     }
 
     fn cursor_offset(&self) -> usize {
@@ -488,23 +519,11 @@ impl FolderSpecInput {
                 cx.stop_propagation();
             }
             "c" if ctrl => {
-                if !self.selected_range.is_empty() {
-                    let text = self.content[self.selected_range.clone()].to_string();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                self.copy(cx);
                 cx.stop_propagation();
             }
             "x" if ctrl => {
-                if !self.selected_range.is_empty() {
-                    let text = self.content[self.selected_range.clone()].to_string();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    let start = self.selected_range.start;
-                    self.content.replace_range(self.selected_range.clone(), "");
-                    self.selected_range = start..start;
-                    self.selection_reversed = false;
-                    cx.emit(FolderSpecInputEvent::Change);
-                    cx.notify();
-                }
+                self.cut(cx);
                 cx.stop_propagation();
             }
             "v" if ctrl => {
@@ -516,6 +535,7 @@ impl FolderSpecInput {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
         window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         if ev.click_count >= 2 {
@@ -528,6 +548,96 @@ impl FolderSpecInput {
                 self.move_to(offset, cx);
             }
         }
+    }
+
+    fn on_right_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle, cx);
+        if self.selected_range.is_empty() {
+            let offset = self.offset_for_point(ev.position);
+            self.move_to(offset, cx);
+        }
+        let has_selection = !self.selected_range.is_empty();
+        let has_content = !self.content.is_empty();
+        let can_paste = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|t| !t.is_empty())
+            || (self.allow_structure && clipboard::has_files());
+
+        let input_cut = cx.weak_entity();
+        let input_copy = cx.weak_entity();
+        let input_paste = cx.weak_entity();
+        let input_del = cx.weak_entity();
+        let input_sel = cx.weak_entity();
+
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            menu.item(
+                PopupMenuItem::new("Cut")
+                    .disabled(!has_selection)
+                    .on_click(move |_, window, cx| {
+                        let _ = input_cut.update(cx, |this, cx| {
+                            this.cut(cx);
+                            this.focus(window, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Copy")
+                    .disabled(!has_selection)
+                    .on_click(move |_, window, cx| {
+                        let _ = input_copy.update(cx, |this, cx| {
+                            this.copy(cx);
+                            this.focus(window, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Paste")
+                    .disabled(!can_paste)
+                    .on_click(move |_, window, cx| {
+                        let _ = input_paste.update(cx, |this, cx| {
+                            this.paste_from_clipboard(window, cx);
+                            this.focus(window, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("Delete")
+                    .disabled(!has_selection)
+                    .on_click(move |_, window, cx| {
+                        let _ = input_del.update(cx, |this, cx| {
+                            this.delete_selection(cx);
+                            this.focus(window, cx);
+                        });
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Select All")
+                    .disabled(!has_content)
+                    .on_click(move |_, window, cx| {
+                        let _ = input_sel.update(cx, |this, cx| {
+                            this.select_all(cx);
+                            this.focus(window, cx);
+                        });
+                    }),
+            )
+        });
+        let menu_focus = menu.read(cx).focus_handle(cx);
+        let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.context_menu = None;
+            this.focus(window, cx);
+            cx.notify();
+        });
+        window.focus(&menu_focus, cx);
+        self.context_menu = Some((menu, ev.position, sub));
+        cx.notify();
     }
 
     fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -674,12 +784,35 @@ impl Render for FolderSpecInput {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(FolderSpecTextElement {
                 input: cx.entity().clone(),
             })
+            .when_some(
+                self.context_menu
+                    .as_ref()
+                    .map(|(menu, pos, _)| (menu.clone(), *pos)),
+                |this, (menu, pos)| {
+                    this.child(
+                        deferred(
+                            anchored()
+                                .position(pos)
+                                .anchor(Anchor::TopLeft)
+                                .snap_to_window_with_margin(Edges::all(px(6.0)))
+                                .child(
+                                    div()
+                                        .id("folder-spec-context-menu-host")
+                                        .occlude()
+                                        .child(menu),
+                                ),
+                        )
+                        .with_priority(100),
+                    )
+                },
+            )
     }
 }
 
