@@ -13,7 +13,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
-    menu::{DropdownMenu as _, PopupMenu},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     scroll::Scrollbar,
     status_bar::StatusBar,
     v_flex,
@@ -2443,6 +2443,19 @@ impl ExplorerShell {
                                             }),
                                         )
                                     })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_tab_context_menu(
+                                                pane_id,
+                                                ix,
+                                                ev.position,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    )
                                     .on_drag(tab_drag_payload, |d, offset, window, cx| {
                                         crate::dnd::start_tab_drag_popup(
                                             d.title.clone(),
@@ -2489,6 +2502,8 @@ impl ExplorerShell {
                                             })
                                     })
                                     .when(!is_selected, |this| {
+                                        let tab_hover_path = tab_path.clone();
+                                        let tab_hover_path_ext = tab_path.clone();
                                         this.bg(cx.theme().tab_bar)
                                             .text_color(cx.theme().muted_foreground)
                                             .hover(|style| style.bg(cx.theme().accent))
@@ -2497,9 +2512,12 @@ impl ExplorerShell {
                                                       ev: &DragMoveEvent<DraggedItems>,
                                                       window,
                                                       cx| {
+                                                    let sources = ev.drag(cx).paths.clone();
                                                     this.handle_drag_move_over_tab(
                                                         pane_id,
                                                         ix,
+                                                        &tab_hover_path,
+                                                        &sources,
                                                         ev.bounds.contains(&ev.event.position),
                                                         window,
                                                         cx,
@@ -2511,9 +2529,12 @@ impl ExplorerShell {
                                                       ev: &DragMoveEvent<ExternalPaths>,
                                                       window,
                                                       cx| {
+                                                    let sources = ev.drag(cx).paths().to_vec();
                                                     this.handle_drag_move_over_tab(
                                                         pane_id,
                                                         ix,
+                                                        &tab_hover_path_ext,
+                                                        &sources,
                                                         ev.bounds.contains(&ev.event.position),
                                                         window,
                                                         cx,
@@ -2657,15 +2678,49 @@ impl ExplorerShell {
                                 },
                                 cx,
                             ))
-                            .child(Self::render_toolbar_icon_button(
-                                ElementId::Name(format!("tab-more-{pane_key}").into()),
-                                IconName::Ellipsis,
-                                false,
-                                false,
-                                "More Pane Actions",
-                                |_, _, _, _| {},
-                                cx,
-                            )),
+                            .child({
+                                let shell_more = cx.entity().downgrade();
+                                Button::new(ElementId::Name(
+                                    format!("tab-more-{pane_key}").into(),
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .min_w(px(TOOLBAR_BUTTON_BOX))
+                                .size(px(TOOLBAR_BUTTON_BOX))
+                                .p_0()
+                                .px_0()
+                                .rounded(px(4.0))
+                                .child(
+                                    Icon::new(IconName::Ellipsis)
+                                        .size(px(TOOLBAR_ICON_SIZE))
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .tooltip("More Pane Actions")
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let s_close = shell_more.clone();
+                                    let s_others = shell_more.clone();
+                                    menu.min_w(px(170.0))
+                                        .item(
+                                            PopupMenuItem::new("Close panel")
+                                                .disabled(!is_split)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = s_close.update(cx, |s, cx| {
+                                                        s.close_pane_by_id(pane_id, cx);
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Close other panels")
+                                                .disabled(!is_split)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = s_others.update(cx, |s, cx| {
+                                                        s.close_other_panes(pane_id, cx);
+                                                    });
+                                                }),
+                                        )
+                                })
+                            }),
                     ),
             )
             })
@@ -3046,12 +3101,22 @@ impl ExplorerShell {
                     )
                     .on_drag_move::<DraggedItems>(cx.listener(
                         move |this, ev: &DragMoveEvent<DraggedItems>, _, cx| {
-                            this.update_edge_autoscroll(pane_id, ev.event.position, cx);
+                            this.update_drag_edge_autoscroll(
+                                pane_id,
+                                ev.event.position,
+                                ev.bounds.contains(&ev.event.position),
+                                cx,
+                            );
                         },
                     ))
                     .on_drag_move::<ExternalPaths>(cx.listener(
                         move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
-                            this.update_edge_autoscroll(pane_id, ev.event.position, cx);
+                            this.update_drag_edge_autoscroll(
+                                pane_id,
+                                ev.event.position,
+                                ev.bounds.contains(&ev.event.position),
+                                cx,
+                            );
                         },
                     ))
                     .when(!is_virtual, |body| {
@@ -3778,9 +3843,12 @@ impl ExplorerShell {
                                                                   ev: &DragMoveEvent<DraggedItems>,
                                                                   window,
                                                                   cx| {
+                                                                let sources =
+                                                                    ev.drag(cx).paths.clone();
                                                                 this.handle_drag_move_over_folder(
                                                                     pane_id,
                                                                     dest_spring.clone(),
+                                                                    &sources,
                                                                     ev.bounds
                                                                         .contains(&ev.event.position),
                                                                     window,
@@ -3793,9 +3861,12 @@ impl ExplorerShell {
                                                                   ev: &DragMoveEvent<ExternalPaths>,
                                                                   window,
                                                                   cx| {
+                                                                let sources =
+                                                                    ev.drag(cx).paths().to_vec();
                                                                 this.handle_drag_move_over_folder(
                                                                     pane_id,
                                                                     dest_spring_ext.clone(),
+                                                                    &sources,
                                                                     ev.bounds
                                                                         .contains(&ev.event.position),
                                                                     window,
@@ -4014,7 +4085,11 @@ impl ExplorerShell {
                                 )
                             })
                             .into_any_element()
-                    } else if matches!(view_mode, ViewMode::LargeIcons | ViewMode::Icons) {
+                    } else if matches!(
+                        view_mode,
+                        ViewMode::LargeIcons | ViewMode::Icons | ViewMode::SmallIcons
+                    ) {
+                        let is_small_icons = view_mode == ViewMode::SmallIcons;
                         let grid_metrics = tab_view_settings.icon_grid_metrics(view_mode);
                         let min_tile_w: f32 = grid_metrics.tile_w;
                         let icon_px = grid_metrics.icon_px;
@@ -4231,16 +4306,24 @@ impl ExplorerShell {
                                             .w_full()
                                             .h(line_h)
                                             .px(px(pad_x))
-                                            .py(px((min_gap * 0.5).min(4.0)))
+                                            .py(px(if is_small_icons {
+                                                1.0
+                                            } else {
+                                                (min_gap * 0.5).min(4.0)
+                                            }))
                                             .gap(col_gap)
-                                            .items_start()
+                                            .when(is_small_icons, |r| r.items_center())
+                                            .when(!is_small_icons, |r| r.items_start())
                                             .children(entries.iter().map(|entry| {
                                                 let entry_path = entry.path().to_path_buf();
                                                 let is_dir = entry.is_dir();
                                                 let is_selected =
                                                     selected_for_grid.contains(entry.path());
-                                                let (cache_key, img_kind) =
-                                                    image_cache_key(entry, thumb_req_px, true);
+                                                let (cache_key, img_kind) = image_cache_key(
+                                                    entry,
+                                                    thumb_req_px,
+                                                    !is_small_icons,
+                                                );
                                                 let (shell_icon, is_loading) =
                                                     match this.icon_cache.get(&cache_key) {
                                                         Some(cached) => (cached.clone(), false),
@@ -4408,7 +4491,11 @@ impl ExplorerShell {
                                                             EntryKind::File => IconName::File,
                                                         };
                                                         Icon::new(fallback)
-                                                            .size(px(box_px))
+                                                            .size(px(if is_small_icons {
+                                                                ROW_ICON_SIZE
+                                                            } else {
+                                                                box_px
+                                                            }))
                                                             .text_color(if is_dir {
                                                                 cx.theme().foreground
                                                             } else {
@@ -4417,7 +4504,22 @@ impl ExplorerShell {
                                                             .into_any_element()
                                                     };
 
-                                                v_flex()
+                                                let tile_container = if is_small_icons {
+                                                    h_flex()
+                                                        .h(px(ROW_HEIGHT))
+                                                        .px(px(8.0))
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .rounded(px(4.0))
+                                                } else {
+                                                    v_flex()
+                                                        .p(px(6.0))
+                                                        .gap(px(4.0))
+                                                        .items_center()
+                                                        .rounded(px(6.0))
+                                                };
+
+                                                tile_container
                                                     .id(ElementId::Name(
                                                         format!(
                                                             "tile-{pane_key}-{}",
@@ -4432,10 +4534,6 @@ impl ExplorerShell {
                                                         entry_path.clone(),
                                                     ))
                                                     .flex_shrink_0()
-                                                    .p(px(6.0))
-                                                    .gap(px(4.0))
-                                                    .items_center()
-                                                    .rounded(px(6.0))
                                                     .when(this.cut_paths.contains(&entry_path), |tile| {
                                                         tile.opacity(0.5)
                                                     })
@@ -4490,9 +4588,12 @@ impl ExplorerShell {
                                                                   ev: &DragMoveEvent<DraggedItems>,
                                                                   window,
                                                                   cx| {
+                                                                let sources =
+                                                                    ev.drag(cx).paths.clone();
                                                                 this.handle_drag_move_over_folder(
                                                                     pane_id,
                                                                     dest_spring.clone(),
+                                                                    &sources,
                                                                     ev.bounds
                                                                         .contains(&ev.event.position),
                                                                     window,
@@ -4505,9 +4606,12 @@ impl ExplorerShell {
                                                                   ev: &DragMoveEvent<ExternalPaths>,
                                                                   window,
                                                                   cx| {
+                                                                let sources =
+                                                                    ev.drag(cx).paths().to_vec();
                                                                 this.handle_drag_move_over_folder(
                                                                     pane_id,
                                                                     dest_spring_ext.clone(),
+                                                                    &sources,
                                                                     ev.bounds
                                                                         .contains(&ev.event.position),
                                                                     window,
@@ -4656,51 +4760,84 @@ impl ExplorerShell {
                                                                     .child(icon_el),
                                                             )
                                                             .when(is_shortcut_entry(entry), |d| {
-                                                                let badge = (box_px * 0.30)
-                                                                    .clamp(16.0, 22.0);
+                                                                let (badge, inset) = if is_small_icons {
+                                                                    (9.0, 0.0)
+                                                                } else {
+                                                                    ((box_px * 0.30).clamp(16.0, 22.0), 2.0)
+                                                                };
                                                                 d.child(shortcut_overlay_badge(
-                                                                    badge, 2.0,
+                                                                    badge, inset,
                                                                 ))
                                                             }),
                                                     )
-                                                    .child(
+                                                    .child(if is_small_icons {
                                                         if let Some(rename_el) = this
                                                             .render_inline_rename_input(
                                                                 pane_id,
                                                                 entry.path(),
-                                                                true,
+                                                                false,
                                                                 cx,
                                                             )
                                                         {
                                                             div()
-                                                                .w_full()
-                                                                .min_h(px(30.0))
-                                                                .flex()
-                                                                .items_start()
+                                                                .flex_1()
+                                                                .min_w_0()
                                                                 .child(rename_el)
                                                         } else {
                                                             div()
-                                                                .w_full()
-                                                                .h(px(30.0))
-                                                                .text_size(px(12.0))
-                                                                .line_height(px(15.0))
-                                                                .text_center()
-                                                                .overflow_hidden()
-                                                                .text_ellipsis()
-                                                                .line_clamp(2)
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_size(px(ROW_FONT_SIZE))
                                                                 .text_color(if is_dimmed_entry(entry) {
                                                                     cx.theme().muted_foreground
                                                                 } else {
                                                                     cx.theme().foreground
                                                                 })
-                                                                .child(wrap_grid_label(
-                                                                    &entry.display_name(
-                                                                        show_extensions,
-                                                                    ),
-                                                                    tile_w_f32 - 12.0,
-                                                                ))
-                                                        },
-                                                    )
+                                                                .child(
+                                                                    entry
+                                                                        .display_name(
+                                                                            show_extensions,
+                                                                        )
+                                                                        .to_string(),
+                                                                )
+                                                        }
+                                                    } else if let Some(rename_el) = this
+                                                        .render_inline_rename_input(
+                                                            pane_id,
+                                                            entry.path(),
+                                                            true,
+                                                            cx,
+                                                        )
+                                                    {
+                                                        div()
+                                                            .w_full()
+                                                            .min_h(px(30.0))
+                                                            .flex()
+                                                            .items_start()
+                                                            .child(rename_el)
+                                                    } else {
+                                                        div()
+                                                            .w_full()
+                                                            .h(px(30.0))
+                                                            .text_size(px(12.0))
+                                                            .line_height(px(15.0))
+                                                            .text_center()
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .line_clamp(2)
+                                                            .text_color(if is_dimmed_entry(entry) {
+                                                                cx.theme().muted_foreground
+                                                            } else {
+                                                                cx.theme().foreground
+                                                            })
+                                                            .child(wrap_grid_label(
+                                                                &entry.display_name(
+                                                                    show_extensions,
+                                                                ),
+                                                                tile_w_f32 - 12.0,
+                                                            ))
+                                                    })
                                             }))
                                             .into_any_element(),
                                     };
@@ -5114,9 +5251,11 @@ impl ExplorerShell {
                                                                                       ev: &DragMoveEvent<DraggedItems>,
                                                                                       window,
                                                                                       cx| {
+                                                                                    let sources = ev.drag(cx).paths.clone();
                                                                                     this.handle_drag_move_over_folder(
                                                                                         pane_id,
                                                                                         dest_spring.clone(),
+                                                                                        &sources,
                                                                                         ev.bounds.contains(&ev.event.position),
                                                                                         window,
                                                                                         cx,
@@ -5128,9 +5267,11 @@ impl ExplorerShell {
                                                                                       ev: &DragMoveEvent<ExternalPaths>,
                                                                                       window,
                                                                                       cx| {
+                                                                                    let sources = ev.drag(cx).paths().to_vec();
                                                                                     this.handle_drag_move_over_folder(
                                                                                         pane_id,
                                                                                         dest_spring_ext.clone(),
+                                                                                        &sources,
                                                                                         ev.bounds.contains(&ev.event.position),
                                                                                         window,
                                                                                         cx,
@@ -5611,9 +5752,11 @@ impl ExplorerShell {
                                                               ev: &DragMoveEvent<DraggedItems>,
                                                               window,
                                                               cx| {
+                                                            let sources = ev.drag(cx).paths.clone();
                                                             this.handle_drag_move_over_folder(
                                                                 pane_id,
                                                                 dest_spring.clone(),
+                                                                &sources,
                                                                 ev.bounds
                                                                     .contains(&ev.event.position),
                                                                 window,
@@ -5626,9 +5769,12 @@ impl ExplorerShell {
                                                               ev: &DragMoveEvent<ExternalPaths>,
                                                               window,
                                                               cx| {
+                                                            let sources =
+                                                                ev.drag(cx).paths().to_vec();
                                                             this.handle_drag_move_over_folder(
                                                                 pane_id,
                                                                 dest_spring_ext.clone(),
+                                                                &sources,
                                                                 ev.bounds
                                                                     .contains(&ev.event.position),
                                                                 window,

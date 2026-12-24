@@ -10,17 +10,17 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 ### Workspace & Architecture
 - **4-crate Rust 2024 workspace**: `fe-core` (pure state/models), `fe-win` (Windows 11 24H2 Win32/COM plumbing), `fe-archive` (multi-format archive engine), `fe-app` (`gpui-kit` UI).
-- **Multi-window & recursive split workspace**: multiple explorer windows, tabs per pane, recursive horizontal/vertical splits (`Ctrl+\`, `Ctrl+Shift+\`), resizable splitters, window registry (`Bring All to Front`, `Cycle Windows`, `Move Tab to New Window`, `Merge All Windows`).
+- **Multi-window & recursive split workspace**: multiple explorer windows, tabs per pane (with right-click tab context menu: `Close tab`, `Close other tabs`, `Close tab to the right`, `Close tab to the left`), recursive horizontal/vertical splits (`Ctrl+\`, `Ctrl+Shift+\`), `More Pane Actions` (`Close panel`, `Close other panels`), resizable splitters, window registry (`Bring All to Front`, `Cycle Windows`, `Move Tab to New Window`, `Merge All Windows`).
 - **Dry-Run simulation mode** (`--dry-run` / `FE_DRY_RUN=1` / toggle): exercises file ops, conflicts, rename, and archive ops safely without touching disk.
 
 ### Browsing, Views & Visuals
-- **6 view modes**: Details, Tree Details (inline expandable subfolders), Icons, Large Icons, Pictures (aspect-ratio justified photo grid with EXIF/thumbnail aspect tracking), and Columns (Miller columns).
+- **7 view modes**: Details, Tree Details (inline expandable subfolders), Small Icons (Details-matched 16px icons & 24px row pitch with Windows-style wide horizontal columns and configurable horizontal spacing), Icons, Large Icons, Pictures (aspect-ratio justified photo grid with EXIF/thumbnail aspect tracking), and Columns (Miller columns).
 - **Sorting, grouping & live filtering**: natural Windows NLS collation (`CompareStringOrdinal` / `CompareStringEx`), sort by Name/Modified/Type/Size, Group by Name/Modified/Type/Size with collapsible groups, in-folder filter bar (`*`, `ext:png`, `-ext:lnk`, `re:...`).
 - **Async streaming & icons**: streamed directory enumeration with cancellation, live `notify` directory watching, background `IconPool` for shell icons and thumbnails (with byte-budgeted LRU cache, desktop.ini custom folder icon awareness, and native Windows folder-with-contents thumbnails).
 - **Navigation chrome & Explorer sidebar**:
   - Back/Forward/Up history per tab, clickable breadcrumb bar (auto-hidden on virtual views), and expanded `Go` menu with `Set as Home`.
   - Explorer-only left panel (`166px` min width) with native `gpui-kit` resize handle that snaps into a `44px` compact icon rail when dragged past minimum; `Ctrl+B` / single-click toggles Expanded ↔ Rail and double-click hides it completely (`SidebarMode`).
-  - Live Windows 11 Home namespace COM integration (`shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}`) for **Quick Access** (real pinned folders, DnD reorder, DnD between-item pin, `"pintohome"` / `"unpinfromhome"` sync), **Favorites** (`"pintohomefile"` / `"unpinfromhomefile"` sync), **Recent** files, and **Frequent** folders (sorted by `System.DateAccessed` with manual sorting disabled and dedicated `Name` / `Date Accessed` / `Location` columns), with **Open file location** in virtual views and **Open to the Right** / **Open Below** on sidebar items.
+  - Live Windows 11 Home namespace COM integration (`shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}`) for **Quick Access** (real pinned folders, custom display names & icons synced live across the sidebar, `Quick Access` virtual location, and Dashboard Home widget, DnD reorder, DnD between-item pin, `"pintohome"` / `"unpinfromhome"` sync), **Favorites** (`"pintohomefile"` / `"unpinfromhomefile"` sync), **Recent** files, and **Frequent** folders (sorted by `System.DateAccessed` with manual sorting disabled and dedicated `Name` / `Date Accessed` / `Location` columns), with **Open file location** in virtual views and **Open to the Right** / **Open Below** on sidebar items.
   - **Customizable Home** (`Quick Access` default, switchable via Home context menu to `Dashboard Home` or `User Location` set via `Go → Set as Home`): Dashboard Home provides a 4-column bento widget grid with `Customize` mode, drag-to-reorder, between-card & corner snap-resize handles, `+ Add Widget` (Quick Access, This PC, Favorites, Recent, Frequent, or any folder), per-widget `Details` / `Small Icons` / `Icons` / `Large Icons` + sort settings, dynamic padding, and rigid 1-row scrolling.
   - **GNOME Nautilus–style floating status pill** (default, auto-hides with no selection and stays visible while items are selected; classic bottom `StatusBar` preserved for switching) and title-bar **Toggle Tab Bar** button.
 
@@ -58,19 +58,19 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - Supports nested folder-tree syntax (`\`/`/` subfolders, `|` or `Shift+Enter` branches, `{a,b}` nested groups, capped at 500 folders) with a Zed-style native `EntityInputHandler` input featuring inline rainbow syntax coloring, auto-closing/wrapping `{}` braces, overtype `}`, pair-delete, and clipped/scrollable text.
   - Pasting copied directories from the Windows clipboard (`Ctrl+V`) snapshots and recreates their folder structure in the spec; live collapsible tree preview supports slow-click inline folder renaming (committing on `Enter`, blur, or clicking empty dialog space) and unified `UndoOp::NewItems` undo/redo.
 - [x] **Full Keyboard Navigation Across All View Modes**
-  - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Icons, Large Icons, and Pictures views (geometric row-neighbor lookup for variable-width Pictures rows).
+  - 2D arrow-key navigation (`Left`/`Right`/`Up`/`Down`) in Small Icons, Icons, Large Icons, and Pictures views (geometric row-neighbor lookup for variable-width Pictures rows).
   - `Home`, `End`, `PageUp`, `PageDown`, `Shift+Arrow`/`Shift+Home`/`Shift+End`/`Shift+PageUp`/`Shift+PageDown` range selection, and `Ctrl+Arrow` + `Space` non-contiguous focus/toggle selection with keyboard focus ring.
   - `Left`/`Right` expand/collapse & parent jump in Tree Details and column traversal in Columns view.
 - [x] **Drag-and-Drop & Marquee Polish**
-  - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid.
-  - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
+  - **Auto-scroll** when dragging items or marquee-selecting near the top/bottom edge of a scrollable list or grid (pane-bounded, cancelling spring-load hover while scrolling).
+  - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view; guards against auto-opening a dragged folder or its descendants, rejects drops into virtual locations, respects `Shift` transfer modifiers, and shows an always-copy badge for archive drags).
   - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
 - [x] **Recursive Search (Quick-Open Popup)**
   - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming backed by Win32 `FindFirstFileExW` with `FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH` via `fe_win::for_each_dir_entry` — zero SSD writes, zero persistent drive-index RAM, and no per-entry `metadata()` syscalls).
   - Auto-clears the search input, popup, and in-flight scan whenever the active directory changes (`sync_search_dir`).
   - Supports fuzzy, substring, `ext:` / `-ext:`, `*`/`?` glob, and `re:` regex queries with character-level match highlighting, shell icons, `—` relative path display, keyboard navigation (`Up`/`Down`/`Enter`/`Ctrl+Enter`/`Esc`), file-op shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+Shift+C`, `Delete`, `Shift+Delete`, `F2`, `Alt+Enter`), and **Open file location** on every result.
 - [x] **Settings Persistence & Session Restore**
-  - **Folder view settings** (`%APPDATA%\file-explorer-re\folder_views.json`): persists global defaults and per-folder overrides (view mode, sort field/order, group by/order, show hidden/dotfiles/extensions, and `Icons` / `Large Icons` sizes & grid spacings) with LRU pruning. Checking **Use Global View Settings** preserves bypassed per-folder configs; edits in Global mode apply as a tab-scoped temporary view until the tab/pane/window closes; **Set as Global Default** updates persisted global defaults.
+  - **Folder view settings** (`%APPDATA%\file-explorer-re\folder_views.json`): persists global defaults and per-folder overrides (view mode, sort field/order, group by/order, show hidden/dotfiles/extensions, `Icons` / `Large Icons` sizes & grid spacings, and `Small Icons` horizontal spacing) with LRU pruning. Checking **Use Global View Settings** preserves bypassed per-folder configs; edits in Global mode apply as a tab-scoped temporary view until the tab/pane/window closes; **Set as Global Default** updates persisted global defaults.
   - **App settings** (`settings.json`): persists panel sizes & visibility (sidebar mode/width, right panel, tab bar, path bar, status bar style), Explorer sidebar section visibility/collapse states, Home mode/user location & Dashboard widget layout, and `Restore Last Session` toggle (on Home sidebar context menu). Remaining future prefs: theme, confirm-delete toggle, plain-drag copy/move policy.
   - **Session restore** (`session.json`): restores last open windows, outer bounds/maximized state, recursive split layouts, and tabs on startup (with `Refresh` / `F5` unified into `refresh_all` clearing caches and reloading all panes).
 - [x] **Favorites & Windows Quick Access Sync (Sidebar & Context Menu)**
@@ -84,7 +84,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [x] **Clipboard Polish**
   - **Paste clipboard image / text as file** (`Ctrl+V` when clipboard has a screenshot or text saves `Clipboard Image YYYY-MM-DD HHMMSS.png` / `Clipboard Text YYYY-MM-DD HHMMSS.txt`).
-  - **Cut item visual dimming**: entries in `self.cut_paths` render at `0.5` opacity across all 6 view modes until pasted, cancelled with `Esc`, or the OS clipboard sequence changes.
+  - **Cut item visual dimming**: entries in `self.cut_paths` render at `0.5` opacity across all 7 view modes until pasted, cancelled with `Esc`, or the OS clipboard sequence changes.
 - [x] **Recycle Bin Support (`fe-win::recycle`)**
   - Browse `shell:RecycleBinFolder` (showing `Original Location` & `Date Deleted`).
   - Actions: **Restore selected**, **Restore All**, **Empty Recycle Bin**, and **Delete** permanently from Recycle Bin (via context menu and `Delete` key).
@@ -115,8 +115,8 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 
 - [ ] **Wire Remaining UI Placeholders**
   - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
-  - `Customize View…` (**Icons & Large Icons done** — live icon size & grid spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
-  - `More Pane Actions` (`...` button on tab strip in `views.rs`, currently no-op): Close Pane, Close Other Tabs, Duplicate Tab, View/Sort shortcuts.
+  - `Customize View…` (**Icons, Large Icons & Small Icons done** — live icon size, grid spacing, and Small Icons horizontal spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
+  - `More Pane Actions` (`...` button on tab strip in `views.rs` — **Close panel & Close other panels done**, plus tab right-click context menu for Close tab / Close other tabs / Close tab to the right / Close tab to the left): remaining optional items are Duplicate Tab and View/Sort shortcuts.
   - `Help → Shortcuts` (keyboard shortcut cheatsheet dialog; `Help → About` & `Credits` done).
   - `Pin to Start` (or remove if not needed).
 - [ ] **Window Chrome & Settings Polish**

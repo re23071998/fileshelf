@@ -12,6 +12,7 @@ gpui_kit::actions!(
         ViewAsPictures,
         ViewAsLargeIcons,
         ViewAsIcons,
+        ViewAsSmallIcons,
         ViewAsDetails,
         ViewAsTreeDetails,
         ViewAsColumns,

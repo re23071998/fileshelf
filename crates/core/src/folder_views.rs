@@ -28,6 +28,11 @@ pub const LARGE_ICONS_SPACING_MAX: u32 = 48;
 pub const LARGE_ICONS_SPACING_STEP: u32 = 2;
 pub const LARGE_ICONS_SPACING_DEFAULT: u32 = 8;
 
+pub const SMALL_ICONS_SPACING_MIN: u32 = 120;
+pub const SMALL_ICONS_SPACING_MAX: u32 = 360;
+pub const SMALL_ICONS_SPACING_STEP: u32 = 8;
+pub const SMALL_ICONS_SPACING_DEFAULT: u32 = 232;
+
 /// Computed layout metrics for `Icons` / `LargeIcons` grids so rendering and keyboard
 /// navigation stay pixel-for-pixel in sync.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +60,7 @@ pub struct FolderViewSettings {
     pub large_icons_spacing: u32,
     pub icons_size: u32,
     pub icons_spacing: u32,
+    pub small_icons_spacing: u32,
 }
 
 impl Default for FolderViewSettings {
@@ -72,6 +78,7 @@ impl Default for FolderViewSettings {
             large_icons_spacing: LARGE_ICONS_SPACING_DEFAULT,
             icons_size: ICONS_SIZE_DEFAULT,
             icons_spacing: ICONS_SPACING_DEFAULT,
+            small_icons_spacing: SMALL_ICONS_SPACING_DEFAULT,
         }
     }
 }
@@ -89,11 +96,27 @@ impl FolderViewSettings {
         self.icons_spacing = self
             .icons_spacing
             .clamp(ICONS_SPACING_MIN, ICONS_SPACING_MAX);
+        self.small_icons_spacing = self
+            .small_icons_spacing
+            .clamp(SMALL_ICONS_SPACING_MIN, SMALL_ICONS_SPACING_MAX);
     }
 
-    /// Compute layout metrics for `ViewMode::LargeIcons` or `ViewMode::Icons`.
+    /// Compute layout metrics for `ViewMode::LargeIcons`, `ViewMode::Icons`, or `ViewMode::SmallIcons`.
     pub fn icon_grid_metrics(&self, mode: ViewMode) -> IconGridMetrics {
         const GRID_UNIT: f32 = 4.0;
+        if mode == ViewMode::SmallIcons {
+            let col_w = self
+                .small_icons_spacing
+                .clamp(SMALL_ICONS_SPACING_MIN, SMALL_ICONS_SPACING_MAX)
+                as f32;
+            return IconGridMetrics {
+                icon_px: 16,
+                thumb_request_px: 24,
+                tile_w: col_w,
+                min_gap: 8.0,
+                tile_row_units: 6, // 24px (22px row + 2px vertical breathing room)
+            };
+        }
         let (icon_px, spacing, tile_w) = if mode == ViewMode::LargeIcons {
             let icon = self
                 .large_icons_size
@@ -533,6 +556,7 @@ mod tests {
             icons_spacing: 0,
             large_icons_size: 10,
             large_icons_spacing: 999,
+            small_icons_spacing: 999,
             ..Default::default()
         };
         settings.clamp_in_place();
@@ -540,8 +564,15 @@ mod tests {
         assert_eq!(settings.icons_spacing, ICONS_SPACING_MIN);
         assert_eq!(settings.large_icons_size, LARGE_ICONS_SIZE_MIN);
         assert_eq!(settings.large_icons_spacing, LARGE_ICONS_SPACING_MAX);
+        assert_eq!(settings.small_icons_spacing, SMALL_ICONS_SPACING_MAX);
 
         let defaults = FolderViewSettings::default();
+        let small_icons = defaults.icon_grid_metrics(ViewMode::SmallIcons);
+        assert_eq!(small_icons.icon_px, 16);
+        assert_eq!(small_icons.tile_w, SMALL_ICONS_SPACING_DEFAULT as f32);
+        assert_eq!(small_icons.min_gap, 8.0);
+        assert_eq!(small_icons.tile_row_units, 6);
+
         let small = defaults.icon_grid_metrics(ViewMode::Icons);
         assert_eq!(small.icon_px, 48);
         assert_eq!(small.tile_w, 96.0);

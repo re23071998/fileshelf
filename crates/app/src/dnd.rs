@@ -372,16 +372,22 @@ pub(crate) struct DragPreview {
     primary_name: String,
     count: usize,
     is_dir: bool,
+    always_copy: bool,
     icon: Option<Arc<RenderImage>>,
     cursor_offset: Point<Pixels>,
 }
 
 impl DragPreview {
     pub(crate) fn from_dragged(dragged: &DraggedItems, cursor_offset: Point<Pixels>) -> Self {
+        let always_copy = dragged
+            .paths
+            .iter()
+            .any(|p| archive_view::split_inside(p).is_some());
         Self {
             primary_name: dragged.primary_name.clone(),
             count: dragged.paths.len(),
             is_dir: dragged.is_dir,
+            always_copy,
             icon: dragged.icon.clone(),
             cursor_offset,
         }
@@ -390,7 +396,7 @@ impl DragPreview {
 
 impl Render for DragPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_copy = window.modifiers().control;
+        let is_copy = self.always_copy || window.modifiers().control;
         let mode_label = if is_copy { "Copy" } else { "Move" };
 
         let mode_badge = div()
@@ -466,15 +472,44 @@ impl Render for DragPreview {
     }
 }
 
+/// Case-insensitive path equality/prefix check on Windows (component-wise) so a dragged folder
+/// is never treated as distinct from itself or its descendants when casing differs.
+fn path_is_same_or_descendant(candidate: &Path, ancestor: &Path) -> bool {
+    if candidate == ancestor || candidate.starts_with(ancestor) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let mut cand_it = candidate.components();
+        for anc_comp in ancestor.components() {
+            let Some(cand_comp) = cand_it.next() else {
+                return false;
+            };
+            if !cand_comp
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&anc_comp.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Resolve whether dropping `sources` onto `dest_dir` with `modifiers` should Copy or Move.
-/// Archive drops (in or out) are always Copy; holding Ctrl forces Copy.
+/// Archive drops (in or out) are always Copy; holding Ctrl forces Copy and Shift forces Move.
 pub(crate) fn resolve_transfer(sources: &[PathBuf], dest_dir: &Path, modifiers: Modifiers) -> Transfer {
     if archive_view::split(dest_dir).is_some()
         || sources.iter().any(|p| archive_view::split_inside(p).is_some())
     {
         return Transfer::Copy;
     }
-    fe_win::dnd::default_transfer(sources, dest_dir, modifiers.control, false)
+    fe_win::dnd::default_transfer(sources, dest_dir, modifiers.control, modifiers.shift)
 }
 
 /// Whether `sources` can be dropped into `dest_dir` given the current keyboard `modifiers`.
@@ -483,7 +518,7 @@ pub(crate) fn can_drop_paths_into_dir(
     dest_dir: &Path,
     modifiers: Modifiers,
 ) -> bool {
-    if sources.is_empty() {
+    if sources.is_empty() || fe_core::VirtualLocation::from_path(dest_dir).is_some() {
         return false;
     }
     let src_in_archive = sources.iter().any(|p| archive_view::split_inside(p).is_some());
@@ -492,15 +527,42 @@ pub(crate) fn can_drop_paths_into_dir(
         // and not dropping an archive or an ancestor folder onto itself).
         let self_or_ancestor = sources
             .iter()
-            .any(|s| s == &archive || archive.starts_with(s));
+            .any(|s| path_is_same_or_descendant(&archive, s));
         return !src_in_archive && !self_or_ancestor && fe_archive::edit::is_editable(&archive);
     }
     if src_in_archive {
         // Dropping archive members onto any normal disk folder extracts them as a copy.
-        return fe_core::VirtualLocation::from_path(dest_dir).is_none();
+        return true;
+    }
+    if sources.iter().any(|s| path_is_same_or_descendant(dest_dir, s)) {
+        return false;
     }
     let kind = resolve_transfer(sources, dest_dir, modifiers);
     !fe_win::dnd::is_invalid_drop_as(sources, dest_dir, kind)
+}
+
+/// Whether hovering a drag of `sources` over `dest_dir` should spring-load (auto-open/expand) it.
+/// Unlike `can_drop_paths_into_dir`, this allows spring-loading an item's current parent folder
+/// (e.g. to navigate into it in another pane and reach a subfolder), while forbidding spring-loading
+/// any dragged folder itself, any of its descendants, or an uneditable archive.
+pub(crate) fn can_spring_load_folder(sources: &[PathBuf], dest_dir: &Path) -> bool {
+    if sources.is_empty() {
+        return false;
+    }
+    if sources.iter().any(|s| path_is_same_or_descendant(dest_dir, s)) {
+        return false;
+    }
+    let src_in_archive = sources.iter().any(|p| archive_view::split_inside(p).is_some());
+    if let Some((archive, _)) = archive_view::split(dest_dir) {
+        let self_or_ancestor = sources
+            .iter()
+            .any(|s| path_is_same_or_descendant(&archive, s));
+        return !src_in_archive && !self_or_ancestor && fe_archive::edit::is_editable(&archive);
+    }
+    if src_in_archive && fe_core::VirtualLocation::from_path(dest_dir).is_some() {
+        return false;
+    }
+    true
 }
 
 /// Whether in-app `dragged` items can be dropped onto `dest_dir`.
@@ -740,6 +802,8 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         tab_ix: usize,
+        tab_path: &Path,
+        sources: &[PathBuf],
         inside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -752,6 +816,10 @@ impl ExplorerShell {
             {
                 self.drag_tab_hover = None;
             }
+            return;
+        }
+        if !can_spring_load_folder(sources, tab_path) {
+            self.drag_tab_hover = None;
             return;
         }
         if self
@@ -786,6 +854,7 @@ impl ExplorerShell {
         let handle_opt = match mode {
             fe_core::ViewMode::Icons
             | fe_core::ViewMode::LargeIcons
+            | fe_core::ViewMode::SmallIcons
             | fe_core::ViewMode::Pictures => self.grid_scroll_handles.get(&pane_id),
             fe_core::ViewMode::Columns => {
                 let col_ix = self.active_column_for_pane(pane_id);
@@ -810,6 +879,29 @@ impl ExplorerShell {
         true
     }
 
+    /// Auto-scroll `pane_id` while dragging items inside its bounds. Moving outside `pane_id` only
+    /// cancels auto-scroll if `pane_id` was the one scrolling (so split panes never hijack or
+    /// cancel each other's auto-scroll, and dragging over the tab bar/sidebar never scrolls).
+    pub(crate) fn update_drag_edge_autoscroll(
+        &mut self,
+        pane_id: PaneId,
+        position: Point<Pixels>,
+        inside: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !inside {
+            if self
+                .auto_scroll_state
+                .as_ref()
+                .is_some_and(|(cur_pane, _, _)| *cur_pane == pane_id)
+            {
+                self.auto_scroll_state = None;
+            }
+            return;
+        }
+        self.update_edge_autoscroll(pane_id, position, cx);
+    }
+
     /// Auto-scroll `pane_id` when dragging items or marquee-selecting near the top/bottom edge.
     pub(crate) fn update_edge_autoscroll(
         &mut self,
@@ -818,7 +910,13 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         let Some(bounds_cell) = self.pane_body_bounds.get(&pane_id) else {
-            self.auto_scroll_state = None;
+            if self
+                .auto_scroll_state
+                .as_ref()
+                .is_some_and(|(cur_pane, _, _)| *cur_pane == pane_id)
+            {
+                self.auto_scroll_state = None;
+            }
             return;
         };
         let bounds = bounds_cell.get();
@@ -840,8 +938,19 @@ impl ExplorerShell {
         };
 
         if speed.abs() < 0.1 {
-            self.auto_scroll_state = None;
+            if self
+                .auto_scroll_state
+                .as_ref()
+                .is_some_and(|(cur_pane, _, _)| *cur_pane == pane_id)
+            {
+                self.auto_scroll_state = None;
+            }
             return;
+        }
+
+        // Don't spring-load a folder that just scrolled under the pointer during edge auto-scroll.
+        if cx.has_active_drag() {
+            self.drag_folder_hover = None;
         }
 
         if let Some((cur_pane, cur_speed, _)) = self.auto_scroll_state.as_ref() {
@@ -871,6 +980,7 @@ impl ExplorerShell {
                             if let Some(pos) = shell.marquee.as_ref().map(|m| m.current) {
                                 shell.update_marquee(pos, cx);
                             } else {
+                                shell.drag_folder_hover = None;
                                 cx.notify();
                             }
                         }
@@ -891,6 +1001,7 @@ impl ExplorerShell {
         &mut self,
         pane_id: PaneId,
         folder_path: PathBuf,
+        sources: &[PathBuf],
         inside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -903,6 +1014,10 @@ impl ExplorerShell {
             {
                 self.drag_folder_hover = None;
             }
+            return;
+        }
+        if !can_spring_load_folder(sources, &folder_path) {
+            self.drag_folder_hover = None;
             return;
         }
         if self
@@ -1177,5 +1292,62 @@ impl ExplorerShell {
         }
         let kind = resolve_transfer(&sources, &dest_dir, modifiers);
         self.run_transfer(kind, sources, dest_dir, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_load_rejects_dragged_folder_and_descendants() {
+        let sources = vec![PathBuf::from(r"C:\Work\Docs")];
+        assert!(!can_spring_load_folder(&sources, Path::new(r"C:\Work\Docs")));
+        assert!(!can_spring_load_folder(
+            &sources,
+            Path::new(r"C:\Work\Docs\Sub")
+        ));
+        assert!(!can_spring_load_folder(
+            &sources,
+            Path::new(r"c:\work\docs\sub")
+        ));
+        assert!(can_spring_load_folder(
+            &sources,
+            Path::new(r"C:\Work\Other")
+        ));
+        // Spring-loading the parent folder is allowed (e.g. in another pane to reach a sibling).
+        assert!(can_spring_load_folder(&sources, Path::new(r"C:\Work")));
+    }
+
+    #[test]
+    fn drop_validation_rejects_virtual_locations_and_supports_shift_move() {
+        let sources = vec![PathBuf::from(r"C:\Work\a.txt")];
+        assert!(!can_drop_paths_into_dir(
+            &sources,
+            &fe_core::VirtualLocation::Home.path(),
+            Modifiers::default(),
+        ));
+        assert!(!can_drop_paths_into_dir(
+            &sources,
+            &fe_core::VirtualLocation::ThisPc.path(),
+            Modifiers::default(),
+        ));
+
+        let cross_vol = Path::new(r"D:\Target");
+        assert_eq!(
+            resolve_transfer(&sources, cross_vol, Modifiers::default()),
+            Transfer::Copy
+        );
+        assert_eq!(
+            resolve_transfer(
+                &sources,
+                cross_vol,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                }
+            ),
+            Transfer::Move
+        );
     }
 }

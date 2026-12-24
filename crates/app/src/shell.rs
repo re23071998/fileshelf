@@ -52,7 +52,7 @@ use crate::actions::{
     ToggleFileExtensions, ToggleFocusedSelection, ToggleHiddenFiles, TogglePathBar,
     ToggleRightPanel, ToggleSidebar, ToggleSplitHorizontal, ToggleSplitVertical, ToggleStatusBar,
     ToggleTabBar, ToggleUseGlobalViewSettings, UndoAction, ViewAsColumns, ViewAsDetails,
-    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
+    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsSmallIcons, ViewAsTreeDetails,
 };
 
 pub(crate) const TREE_EXPAND_ALL_MAX_DEPTH: usize = 4;
@@ -896,8 +896,12 @@ impl ExplorerShell {
                                 sort_entries(&mut listing.entries, sort_field, sort_order);
                             }
                             listing.error = None;
-                            if is_quick_access && shell.quick_access_loaded {
-                                shell.sync_quick_access_panes(false);
+                            if is_quick_access {
+                                if shell.quick_access_loaded {
+                                    shell.sync_quick_access_panes(false);
+                                } else {
+                                    shell.apply_quick_access_custom_names_to_panes();
+                                }
                             }
                             cx.notify();
                         });
@@ -1621,6 +1625,33 @@ impl ExplorerShell {
         cx.notify();
     }
 
+    fn cleanup_closed_pane(&mut self, pane_id: PaneId) {
+        self.watches.remove(&pane_id);
+        self.listings.remove(&pane_id);
+        self.scroll_handles.remove(&pane_id);
+        self.grid_scroll_handles.remove(&pane_id);
+        self.col_scroll_handles.retain(|&(pid, _), _| pid != pane_id);
+        self.miller_scroll_handles.remove(&pane_id);
+        self.pane_widths.remove(&pane_id);
+        self.pane_body_bounds.remove(&pane_id);
+        self.pane_tab_bar_bounds.remove(&pane_id);
+        self.pane_tab_bounds.remove(&pane_id);
+        self.pane_item_bounds.remove(&pane_id);
+        self.load_cancels.remove(&pane_id);
+        self._load_tasks.remove(&pane_id);
+        self._expand_all_tasks.remove(&pane_id);
+        if self.address_bar.as_ref().is_some_and(|b| b.pane_id == pane_id) {
+            self.address_bar = None;
+        }
+        if self
+            .open_crumb_dropdown
+            .as_ref()
+            .is_some_and(|(pid, _)| *pid == pane_id)
+        {
+            self.open_crumb_dropdown = None;
+        }
+    }
+
     pub(crate) fn close_tab_in(
         &mut self,
         pane_id: PaneId,
@@ -1630,20 +1661,81 @@ impl ExplorerShell {
     ) {
         let (tab_closed, pane_closed) = self.workspace.close_tab_or_pane(pane_id, index);
         if pane_closed {
-            self.watches.remove(&pane_id);
-            self.listings.remove(&pane_id);
-            self.scroll_handles.remove(&pane_id);
-            self.grid_scroll_handles.remove(&pane_id);
-            self.col_scroll_handles.retain(|&(pid, _), _| pid != pane_id);
-            self.miller_scroll_handles.remove(&pane_id);
-            self.pane_widths.remove(&pane_id);
-            self._load_tasks.remove(&pane_id);
+            self.cleanup_closed_pane(pane_id);
             self.sync_branch_states(true, cx);
             self.schedule_preview_upgrade(cx);
             crate::settings::schedule_session_save(cx);
             cx.notify();
         } else if tab_closed {
             self.reload_pane_and_watch(pane_id, cx);
+        }
+    }
+
+    pub(crate) fn close_other_tabs_in(
+        &mut self,
+        pane_id: PaneId,
+        keep_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let (any_closed, active_changed) = self.workspace.close_other_tabs(pane_id, keep_index);
+        if active_changed {
+            self.reload_pane_and_watch(pane_id, cx);
+        } else if any_closed {
+            crate::settings::schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_tabs_to_right_in(
+        &mut self,
+        pane_id: PaneId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let (any_closed, active_changed) = self.workspace.close_tabs_to_right(pane_id, index);
+        if active_changed {
+            self.reload_pane_and_watch(pane_id, cx);
+        } else if any_closed {
+            crate::settings::schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_tabs_to_left_in(
+        &mut self,
+        pane_id: PaneId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let (any_closed, active_changed) = self.workspace.close_tabs_to_left(pane_id, index);
+        if active_changed {
+            self.reload_pane_and_watch(pane_id, cx);
+        } else if any_closed {
+            crate::settings::schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_pane_by_id(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
+        if self.workspace.close_pane(pane_id) {
+            self.cleanup_closed_pane(pane_id);
+            self.sync_branch_states(true, cx);
+            self.schedule_preview_upgrade(cx);
+            crate::settings::schedule_session_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_other_panes(&mut self, keep_pane: PaneId, cx: &mut Context<Self>) {
+        let removed = self.workspace.close_other_panes(keep_pane);
+        if !removed.is_empty() {
+            for pid in removed {
+                self.cleanup_closed_pane(pid);
+            }
+            self.sync_branch_states(true, cx);
+            self.schedule_preview_upgrade(cx);
+            crate::settings::schedule_session_save(cx);
+            cx.notify();
         }
     }
 
@@ -1801,6 +1893,7 @@ impl ExplorerShell {
                             sess.large_icons_spacing = global.large_icons_spacing;
                             sess.icons_size = global.icons_size;
                             sess.icons_spacing = global.icons_spacing;
+                            sess.small_icons_spacing = global.small_icons_spacing;
                             tab.set_session_global_view(Some(sess));
                             if crate::settings::is_using_global_view(tab.path(), cx) {
                                 tab.apply_view_settings(sess);
@@ -2100,7 +2193,10 @@ impl ExplorerShell {
     }
 
     pub(crate) fn grid_columns_for_pane(&self, pane_id: PaneId, mode: ViewMode) -> usize {
-        if !matches!(mode, ViewMode::LargeIcons | ViewMode::Icons) {
+        if !matches!(
+            mode,
+            ViewMode::LargeIcons | ViewMode::Icons | ViewMode::SmallIcons
+        ) {
             return 1;
         }
         let metrics = self
@@ -2859,8 +2955,11 @@ impl ExplorerShell {
             return;
         }
 
-        // Icons / LargeIcons: rustyfiles grid_vertical across groups + exact 4px-unit scrolling.
-        if matches!(mode, ViewMode::Icons | ViewMode::LargeIcons) {
+        // Icons / LargeIcons / SmallIcons: rustyfiles grid_vertical across groups + exact 4px-unit scrolling.
+        if matches!(
+            mode,
+            ViewMode::Icons | ViewMode::LargeIcons | ViewMode::SmallIcons
+        ) {
             let tile_rows = self.grid_tile_rows_for_pane(pane_id, mode);
             let paths: Vec<PathBuf> = tile_rows
                 .iter()
@@ -3388,6 +3487,47 @@ impl ExplorerShell {
                 }
             }
         }
+        self.apply_quick_access_custom_names_to_panes();
+    }
+
+    pub(crate) fn apply_quick_access_custom_names_to_panes(&mut self) {
+        for pid in self.workspace.pane_ids() {
+            let is_qa = self.workspace.pane(pid).is_some_and(|p| {
+                VirtualLocation::from_path(p.active_tab().path())
+                    == Some(VirtualLocation::QuickAccess)
+            });
+            if !is_qa {
+                continue;
+            }
+            if let Some(listing) = self.listings.get_mut(&pid) {
+                for entry in &mut listing.entries {
+                    let key = normalize_folder_key(entry.path());
+                    let custom = self
+                        .quick_access_custom
+                        .get(&key)
+                        .and_then(|c| c.display_name.as_deref())
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty());
+                    if let Some(name) = custom {
+                        entry.set_label(Some(Arc::from(name)));
+                    } else if self.quick_access_loaded {
+                        let original = self
+                            .quick_access
+                            .iter()
+                            .find(|q| normalize_folder_key(q.path()) == key)
+                            .map(|q| q.name());
+                        match original {
+                            Some(orig) if orig != entry.name() => {
+                                entry.set_label(Some(Arc::from(orig)));
+                            }
+                            _ => {
+                                entry.set_label(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn reorder_quick_access(
@@ -3776,7 +3916,9 @@ impl Render for ExplorerShell {
 
         v_flex()
             .id("explorer-shell")
-            .key_context("ExplorerList")
+            .when(self.quick_access_customize.is_none(), |d| {
+                d.key_context("ExplorerList")
+            })
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
@@ -3983,6 +4125,9 @@ impl Render for ExplorerShell {
             .on_action(cx.listener(|this, _: &ViewAsIcons, window, cx| {
                 this.set_view_mode(ViewMode::Icons, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ViewAsSmallIcons, window, cx| {
+                this.set_view_mode(ViewMode::SmallIcons, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ViewAsDetails, window, cx| {
                 this.set_view_mode(ViewMode::Details, window, cx);
             }))
@@ -4079,15 +4224,25 @@ impl Render for ExplorerShell {
                 });
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                if this.quick_access_customize.is_some() {
+                    return;
+                }
                 this.go_back(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                if this.quick_access_customize.is_some() {
+                    return;
+                }
                 this.go_forward(window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoUp, window, cx| {
                 if this.inline_rename.is_some()
                     || this.search_editing
                     || this.address_bar.is_some()
+                    || this.quick_access_customize.is_some()
+                    || this.picker.as_ref().is_some_and(|p| {
+                        p.name_input.read(cx).focus_handle(cx).is_focused(window)
+                    })
                 {
                     return;
                 }

@@ -27,7 +27,7 @@ use crate::actions::{
     SortByName, SortBySize, SortByType, SortDescending, ToggleDotfiles, ToggleFileExtensions,
     ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleStatusBar,
     ToggleTabBar, ToggleUseGlobalViewSettings, UndoAction, ViewAsColumns, ViewAsDetails,
-    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsTreeDetails,
+    ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsSmallIcons, ViewAsTreeDetails,
 };
 use crate::open_explorer_window;
 use crate::shell::{ExplorerShell, bgra_to_render_image};
@@ -303,6 +303,11 @@ pub(crate) fn populate_view_menu(
                     .disabled(true),
             )
             .item(
+                PopupMenuItem::new("as Small Icons")
+                    .icon(Icon::new(AssetIcon::Grid3x3).size(px(14.0)))
+                    .disabled(true),
+            )
+            .item(
                 PopupMenuItem::new("as Details")
                     .icon(Icon::new(IconName::Menu).size(px(14.0)))
                     .disabled(true),
@@ -333,6 +338,11 @@ pub(crate) fn populate_view_menu(
                 state.view_mode == ViewMode::Icons,
                 Box::new(ViewAsIcons),
                 view_item(Icon::new(AssetIcon::LayoutGrid), "as Icons"),
+            )
+            .menu_element_with_check(
+                state.view_mode == ViewMode::SmallIcons,
+                Box::new(ViewAsSmallIcons),
+                view_item(Icon::new(AssetIcon::Grid3x3), "as Small Icons"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::Details,
@@ -1282,6 +1292,78 @@ impl ExplorerShell {
                                     p,
                                     cx,
                                 );
+                            });
+                        }),
+                )
+        });
+    }
+
+    /// Context menu for an individual tab on a pane's tab bar.
+    pub(crate) fn open_tab_context_menu(
+        &mut self,
+        pane_id: PaneId,
+        tab_index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.workspace.pane(pane_id) else {
+            return;
+        };
+        let tab_count = pane.tabs().len();
+        if tab_index >= tab_count {
+            return;
+        }
+        let is_split = self.workspace.pane_count() > 1;
+        let can_close = tab_count > 1 || is_split;
+        let can_close_others = tab_count > 1;
+        let can_close_right = tab_index + 1 < tab_count;
+        let can_close_left = tab_index > 0;
+
+        let focus = self.focus_handle.clone();
+        let shell = cx.entity().downgrade();
+
+        self.show_context_menu(position, window, cx, move |menu, _, _| {
+            let s_close = shell.clone();
+            let s_others = shell.clone();
+            let s_right = shell.clone();
+            let s_left = shell.clone();
+
+            menu.action_context(focus.clone())
+                .min_w(px(190.0))
+                .item(
+                    PopupMenuItem::new("Close tab")
+                        .disabled(!can_close)
+                        .on_click(move |_, window, cx| {
+                            let _ = s_close.update(cx, |s, cx| {
+                                s.close_tab_in(pane_id, tab_index, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Close other tabs")
+                        .disabled(!can_close_others)
+                        .on_click(move |_, _, cx| {
+                            let _ = s_others.update(cx, |s, cx| {
+                                s.close_other_tabs_in(pane_id, tab_index, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Close tab to the right")
+                        .disabled(!can_close_right)
+                        .on_click(move |_, _, cx| {
+                            let _ = s_right.update(cx, |s, cx| {
+                                s.close_tabs_to_right_in(pane_id, tab_index, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Close tab to the left")
+                        .disabled(!can_close_left)
+                        .on_click(move |_, _, cx| {
+                            let _ = s_left.update(cx, |s, cx| {
+                                s.close_tabs_to_left_in(pane_id, tab_index, cx);
                             });
                         }),
                 )

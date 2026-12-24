@@ -271,6 +271,7 @@ pub(crate) fn sync_quick_access_custom(
             let cloned = custom.clone();
             shell.update(cx, |s, cx| {
                 s.quick_access_custom = cloned;
+                s.apply_quick_access_custom_names_to_panes();
                 cx.notify();
             });
         }

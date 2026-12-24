@@ -130,6 +130,10 @@ impl FileEntry {
         self
     }
 
+    pub fn set_label(&mut self, label: Option<Arc<str>>) {
+        self.label = label;
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -382,6 +386,7 @@ pub enum ViewMode {
     Pictures,
     LargeIcons,
     Icons,
+    SmallIcons,
     #[default]
     Details,
     TreeDetails,

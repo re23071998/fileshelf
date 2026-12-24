@@ -244,6 +244,7 @@ pub struct PaneTab {
     large_icons_spacing: u32,
     icons_size: u32,
     icons_spacing: u32,
+    small_icons_spacing: u32,
     /// Temporary tab-scoped view settings used when visiting global-mode folders
     /// until this tab/pane/window is closed (does not overwrite saved global defaults).
     session_global_view: Option<FolderViewSettings>,
@@ -277,6 +278,7 @@ impl PaneTab {
             large_icons_spacing: crate::LARGE_ICONS_SPACING_DEFAULT,
             icons_size: crate::ICONS_SIZE_DEFAULT,
             icons_spacing: crate::ICONS_SPACING_DEFAULT,
+            small_icons_spacing: crate::SMALL_ICONS_SPACING_DEFAULT,
             session_global_view: None,
             collapsed_groups: HashSet::new(),
             expanded_dirs: HashSet::new(),
@@ -501,6 +503,7 @@ impl PaneTab {
             large_icons_spacing: self.large_icons_spacing,
             icons_size: self.icons_size,
             icons_spacing: self.icons_spacing,
+            small_icons_spacing: self.small_icons_spacing,
         }
     }
 
@@ -520,6 +523,7 @@ impl PaneTab {
         self.large_icons_spacing = settings.large_icons_spacing;
         self.icons_size = settings.icons_size;
         self.icons_spacing = settings.icons_spacing;
+        self.small_icons_spacing = settings.small_icons_spacing;
     }
 
     pub fn session_global_view(&self) -> Option<FolderViewSettings> {
@@ -774,6 +778,47 @@ impl PaneState {
             self.active_tab_index -= 1;
         }
         true
+    }
+
+    /// Close every tab in this pane except `keep_index`. Returns `(any_closed, active_changed)`.
+    pub fn close_other_tabs(&mut self, keep_index: usize) -> (bool, bool) {
+        if self.tabs.len() <= 1 || keep_index >= self.tabs.len() {
+            return (false, false);
+        }
+        let active_changed = self.active_tab_index != keep_index;
+        let kept = self.tabs.remove(keep_index);
+        self.tabs.clear();
+        self.tabs.push(kept);
+        self.active_tab_index = 0;
+        (true, active_changed)
+    }
+
+    /// Close all tabs strictly to the right of `index`. Returns `(any_closed, active_changed)`.
+    pub fn close_tabs_to_right(&mut self, index: usize) -> (bool, bool) {
+        if index + 1 >= self.tabs.len() {
+            return (false, false);
+        }
+        let active_changed = self.active_tab_index > index;
+        self.tabs.truncate(index + 1);
+        if active_changed {
+            self.active_tab_index = index;
+        }
+        (true, active_changed)
+    }
+
+    /// Close all tabs strictly to the left of `index`. Returns `(any_closed, active_changed)`.
+    pub fn close_tabs_to_left(&mut self, index: usize) -> (bool, bool) {
+        if index == 0 || index >= self.tabs.len() {
+            return (false, false);
+        }
+        let active_changed = self.active_tab_index < index;
+        self.tabs.drain(..index);
+        if active_changed {
+            self.active_tab_index = 0;
+        } else {
+            self.active_tab_index -= index;
+        }
+        (true, active_changed)
     }
 }
 
@@ -1265,6 +1310,23 @@ impl WorkspaceState {
         true
     }
 
+    /// Close every pane except `keep_pane`, folding the split tree back to a single leaf.
+    /// Returns the IDs of all removed panes.
+    pub fn close_other_panes(&mut self, keep_pane: PaneId) -> Vec<PaneId> {
+        if self.panes.len() <= 1 || !self.panes.contains_key(&keep_pane) {
+            return Vec::new();
+        }
+        let removed: Vec<PaneId> = self
+            .pane_ids()
+            .into_iter()
+            .filter(|&id| id != keep_pane)
+            .collect();
+        self.panes.retain(|&id, _| id == keep_pane);
+        self.root = SplitNode::Leaf(keep_pane);
+        self.active_pane = keep_pane;
+        removed
+    }
+
     /// Close a tab in `pane_id`. If it is the last tab of a split pane, closes the pane instead
     /// (matching VS Code / rscode behavior). Returns `(tab_closed, pane_closed)`.
     pub fn close_tab_or_pane(&mut self, pane_id: PaneId, tab_index: usize) -> (bool, bool) {
@@ -1282,6 +1344,32 @@ impl WorkspaceState {
         } else {
             (false, false)
         }
+    }
+
+    /// Close all tabs in `pane_id` except `keep_index`. Returns `(any_closed, active_changed)`.
+    pub fn close_other_tabs(&mut self, pane_id: PaneId, keep_index: usize) -> (bool, bool) {
+        self.panes
+            .get_mut(&pane_id)
+            .map(|p| p.close_other_tabs(keep_index))
+            .unwrap_or((false, false))
+    }
+
+    /// Close all tabs strictly to the right of `index` in `pane_id`.
+    /// Returns `(any_closed, active_changed)`.
+    pub fn close_tabs_to_right(&mut self, pane_id: PaneId, index: usize) -> (bool, bool) {
+        self.panes
+            .get_mut(&pane_id)
+            .map(|p| p.close_tabs_to_right(index))
+            .unwrap_or((false, false))
+    }
+
+    /// Close all tabs strictly to the left of `index` in `pane_id`.
+    /// Returns `(any_closed, active_changed)`.
+    pub fn close_tabs_to_left(&mut self, pane_id: PaneId, index: usize) -> (bool, bool) {
+        self.panes
+            .get_mut(&pane_id)
+            .map(|p| p.close_tabs_to_left(index))
+            .unwrap_or((false, false))
     }
 
     pub fn sidebar_mode(&self) -> SidebarMode {
@@ -1520,6 +1608,44 @@ mod tests {
         assert!(pane_closed);
         assert_eq!(ws.pane_count(), 1);
         assert_eq!(ws.active_pane_id(), p1);
+    }
+
+    #[test]
+    fn close_other_left_and_right_tabs() {
+        let mut ws = WorkspaceState::new(PathBuf::from(r"C:\a"));
+        let p = ws.active_pane_id();
+        ws.open_new_tab(p, PathBuf::from(r"C:\b"));
+        ws.open_new_tab(p, PathBuf::from(r"C:\c"));
+        ws.open_new_tab(p, PathBuf::from(r"C:\d"));
+        // Active is index 3 (d). Close to the right of 2 (c) -> removes d, active moves to 2.
+        assert_eq!(ws.close_tabs_to_right(p, 2), (true, true));
+        assert_eq!(ws.pane(p).unwrap().tabs().len(), 3);
+        assert_eq!(ws.pane(p).unwrap().active_tab_index(), 2);
+
+        // Close to the left of 1 (b) -> removes a, active stays on c (now index 1).
+        assert_eq!(ws.close_tabs_to_left(p, 1), (true, false));
+        assert_eq!(ws.pane(p).unwrap().tabs().len(), 2);
+        assert_eq!(ws.pane(p).unwrap().active_tab_index(), 1);
+        assert_eq!(ws.pane(p).unwrap().active_tab().path(), Path::new(r"C:\c"));
+
+        // Close other tabs keeping 0 (b) -> active changes to b (index 0).
+        assert_eq!(ws.close_other_tabs(p, 0), (true, true));
+        assert_eq!(ws.pane(p).unwrap().tabs().len(), 1);
+        assert_eq!(ws.pane(p).unwrap().active_tab().path(), Path::new(r"C:\b"));
+    }
+
+    #[test]
+    fn close_other_panes_keeps_only_target() {
+        let mut ws = WorkspaceState::new(PathBuf::from(r"C:\"));
+        let p1 = ws.active_pane_id();
+        let p2 = ws.split_pane(p1, SplitDirection::Horizontal).unwrap();
+        let p3 = ws.split_pane(p2, SplitDirection::Vertical).unwrap();
+        let removed = ws.close_other_panes(p2);
+        assert_eq!(removed, vec![p1, p3]);
+        assert_eq!(ws.pane_count(), 1);
+        assert_eq!(ws.active_pane_id(), p2);
+        assert_eq!(ws.split_root(), &SplitNode::Leaf(p2));
+        assert!(ws.close_other_panes(p2).is_empty());
     }
 
     #[test]

@@ -193,6 +193,7 @@ impl ExplorerShell {
             .and_then(|custom| custom.icon.clone());
         let display_name = normalize_display_name(value, original_name);
         self.set_quick_access_customization_entry(key, display_name, icon);
+        self.apply_quick_access_custom_names_to_panes();
     }
 
     pub(crate) fn open_quick_access_customize(
@@ -469,6 +470,7 @@ impl ExplorerShell {
             return;
         };
         self.quick_access_custom.remove(&key);
+        self.apply_quick_access_custom_names_to_panes();
         if let Some(state) = self.quick_access_customize.as_mut() {
             state.applied_icon = None;
             state.picker_icon = None;

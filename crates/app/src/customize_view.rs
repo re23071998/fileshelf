@@ -1,12 +1,13 @@
 //! `Customize View…` dialog for adjusting view-mode presentation settings
-//! (currently `as Large Icons` and `as Icons` icon size & grid spacing).
+//! (`as Large Icons`, `as Icons`, and `as Small Icons`).
 
 use fe_core::{
     FolderViewSettings, ICONS_SIZE_DEFAULT, ICONS_SIZE_MAX, ICONS_SIZE_MIN, ICONS_SIZE_STEP,
     ICONS_SPACING_DEFAULT, ICONS_SPACING_MAX, ICONS_SPACING_MIN, ICONS_SPACING_STEP,
     LARGE_ICONS_SIZE_DEFAULT, LARGE_ICONS_SIZE_MAX, LARGE_ICONS_SIZE_MIN, LARGE_ICONS_SIZE_STEP,
     LARGE_ICONS_SPACING_DEFAULT, LARGE_ICONS_SPACING_MAX, LARGE_ICONS_SPACING_MIN,
-    LARGE_ICONS_SPACING_STEP, VirtualLocation,
+    LARGE_ICONS_SPACING_STEP, SMALL_ICONS_SPACING_DEFAULT, SMALL_ICONS_SPACING_MAX,
+    SMALL_ICONS_SPACING_MIN, SMALL_ICONS_SPACING_STEP, VirtualLocation,
 };
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
@@ -27,10 +28,12 @@ struct CustomizeViewBody {
     large_spacing: u32,
     icons_size: u32,
     icons_spacing: u32,
+    small_spacing: u32,
     large_size_slider: Entity<SliderState>,
     large_spacing_slider: Entity<SliderState>,
     icons_size_slider: Entity<SliderState>,
     icons_spacing_slider: Entity<SliderState>,
+    small_spacing_slider: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,8 +73,15 @@ impl CustomizeViewBody {
                 .step(ICONS_SPACING_STEP as f32)
                 .default_value(initial.icons_spacing as f32)
         });
+        let small_spacing_slider = cx.new(|_| {
+            SliderState::new()
+                .min(SMALL_ICONS_SPACING_MIN as f32)
+                .max(SMALL_ICONS_SPACING_MAX as f32)
+                .step(SMALL_ICONS_SPACING_STEP as f32)
+                .default_value(initial.small_icons_spacing as f32)
+        });
 
-        let mut subs = Vec::with_capacity(4);
+        let mut subs = Vec::with_capacity(5);
 
         subs.push(cx.subscribe(&large_size_slider, |this, _, event: &SliderEvent, cx| {
             let (val, persist) = match event {
@@ -133,6 +143,23 @@ impl CustomizeViewBody {
             cx.notify();
         }));
 
+        subs.push(cx.subscribe(&small_spacing_slider, |this, _, event: &SliderEvent, cx| {
+            let (val, persist) = match event {
+                SliderEvent::Change(v) => (v.start().round() as u32, false),
+                SliderEvent::Release(v) => (v.start().round() as u32, true),
+            };
+            let clamped = val.clamp(SMALL_ICONS_SPACING_MIN, SMALL_ICONS_SPACING_MAX);
+            this.small_spacing = clamped;
+            this.shell.update(cx, |shell, cx| {
+                shell.update_active_folder_view_live(
+                    persist,
+                    |s| s.small_icons_spacing = clamped,
+                    cx,
+                );
+            });
+            cx.notify();
+        }));
+
         Self {
             shell,
             scope_label,
@@ -140,10 +167,12 @@ impl CustomizeViewBody {
             large_spacing: initial.large_icons_spacing,
             icons_size: initial.icons_size,
             icons_spacing: initial.icons_spacing,
+            small_spacing: initial.small_icons_spacing,
             large_size_slider,
             large_spacing_slider,
             icons_size_slider,
             icons_spacing_slider,
+            small_spacing_slider,
             _subscriptions: subs,
         }
     }
@@ -153,6 +182,7 @@ impl CustomizeViewBody {
         self.large_spacing = LARGE_ICONS_SPACING_DEFAULT;
         self.icons_size = ICONS_SIZE_DEFAULT;
         self.icons_spacing = ICONS_SPACING_DEFAULT;
+        self.small_spacing = SMALL_ICONS_SPACING_DEFAULT;
 
         self.large_size_slider.update(cx, |s, cx| {
             s.set_value(LARGE_ICONS_SIZE_DEFAULT as f32, window, cx);
@@ -166,6 +196,9 @@ impl CustomizeViewBody {
         self.icons_spacing_slider.update(cx, |s, cx| {
             s.set_value(ICONS_SPACING_DEFAULT as f32, window, cx);
         });
+        self.small_spacing_slider.update(cx, |s, cx| {
+            s.set_value(SMALL_ICONS_SPACING_DEFAULT as f32, window, cx);
+        });
 
         self.shell.update(cx, |shell, cx| {
             shell.update_active_folder_view_live(
@@ -175,6 +208,7 @@ impl CustomizeViewBody {
                     s.large_icons_spacing = LARGE_ICONS_SPACING_DEFAULT;
                     s.icons_size = ICONS_SIZE_DEFAULT;
                     s.icons_spacing = ICONS_SPACING_DEFAULT;
+                    s.small_icons_spacing = SMALL_ICONS_SPACING_DEFAULT;
                 },
                 cx,
             );
@@ -278,6 +312,26 @@ impl Render for CustomizeViewBody {
                         "Grid spacing",
                         format!("{} px", self.icons_spacing),
                         &self.icons_spacing_slider,
+                        cx,
+                    )),
+            )
+            .child(div().w_full().h(px(1.0)).bg(cx.theme().border))
+            // Section 3: as Small Icons
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("as Small Icons"),
+                    )
+                    .child(render_slider_row(
+                        "Horizontal spacing",
+                        format!("{} px", self.small_spacing),
+                        &self.small_spacing_slider,
                         cx,
                     )),
             )

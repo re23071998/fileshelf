@@ -1092,7 +1092,7 @@ impl ExplorerShell {
                 for ix in chunk_start..chunk_end {
                     let item = &qa_items[ix];
                     let path = item.path().to_path_buf();
-                    let name = item.name().to_string();
+                    let name = self.quick_access_display_name(item);
                     let cached = self.cached_shell_icon(&path, 24);
                     let icon_el: AnyElement = if let Some(img) = cached {
                         gpui_kit::img(img)
@@ -1172,7 +1172,7 @@ impl ExplorerShell {
                 for ix in chunk_start..chunk_end {
                     let item = &qa_items[ix];
                     let path = item.path().to_path_buf();
-                    let name = item.name().to_string();
+                    let name = self.quick_access_display_name(item);
                     let cached = self.cached_shell_icon(&path, req_px);
                     let icon_el: AnyElement = if let Some(img) = cached {
                         gpui_kit::img(img)
@@ -1296,7 +1296,7 @@ impl ExplorerShell {
         for ix in scroll_row..end_ix {
             let item = &qa_items[ix];
             let path = item.path().to_path_buf();
-            let name = item.name().to_string();
+            let name = self.quick_access_display_name(item);
             let cached = self.cached_shell_icon(&path, 24);
             let icon_el: AnyElement = if let Some(img) = cached {
                 gpui_kit::img(img)
