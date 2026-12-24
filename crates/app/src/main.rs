@@ -17,6 +17,7 @@ mod home;
 mod photos;
 mod picker;
 mod progress_window;
+mod quick_access_customize;
 mod rename;
 mod right_panel;
 mod search_popup;

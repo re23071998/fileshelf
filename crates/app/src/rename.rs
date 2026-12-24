@@ -155,7 +155,8 @@ impl ExplorerShell {
             .pane(pane_id)
             .map(|p| p.active_tab().show_extensions())
             .unwrap_or(true);
-        let hidden_ext = (!show_extensions && !is_dir && !ext.is_empty())
+        let is_lnk = !is_dir && ext.eq_ignore_ascii_case(".lnk");
+        let hidden_ext = ((!show_extensions || is_lnk) && !is_dir && !ext.is_empty())
             .then(|| ext.to_string());
         let initial_text = if hidden_ext.is_some() {
             stem.to_string()

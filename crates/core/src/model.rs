@@ -195,13 +195,28 @@ impl FileEntry {
         self.name.starts_with('.')
     }
 
+    /// Whether this entry is a Windows `.lnk` shortcut file (case-insensitive).
+    pub fn is_shortcut(&self) -> bool {
+        !self.is_dir()
+            && (self.extension.as_deref() == Some("lnk")
+                || self
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
+    }
+
     /// Display name respecting localized folder labels and the "Show File Extensions" setting.
-    /// Folders and dotfiles (e.g. `.gitignore`) always keep their full name.
+    /// Folders and dotfiles (e.g. `.gitignore`) always keep their full name; `.lnk` shortcuts
+    /// always hide their extension even when `show_extensions` is enabled.
     pub fn display_name(&self, show_extensions: bool) -> &str {
         if let Some(label) = self.label.as_deref() {
             return label;
         }
-        if show_extensions || self.is_dir() || self.is_dotfile() {
+        if self.is_dir() || self.is_dotfile() {
+            return &self.name;
+        }
+        if show_extensions && !self.is_shortcut() {
             return &self.name;
         }
         match self.name.rfind('.') {
@@ -780,6 +795,28 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{value:.1} {}", UNITS[unit_ix])
     } else {
         format!("{value:.2} {}", UNITS[unit_ix])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_name_always_hides_lnk_extension() {
+        let lnk = FileEntry::new("Fileshelf.lnk", PathBuf::from(r"C:\Desktop\Fileshelf.lnk"), EntryKind::File);
+        assert!(lnk.is_shortcut());
+        assert_eq!(lnk.display_name(true), "Fileshelf");
+        assert_eq!(lnk.display_name(false), "Fileshelf");
+
+        let upper = FileEntry::new("Notes.LNK", PathBuf::from(r"C:\Desktop\Notes.LNK"), EntryKind::File);
+        assert!(upper.is_shortcut());
+        assert_eq!(upper.display_name(true), "Notes");
+
+        let txt = FileEntry::new("readme.txt", PathBuf::from(r"C:\Desktop\readme.txt"), EntryKind::File);
+        assert!(!txt.is_shortcut());
+        assert_eq!(txt.display_name(true), "readme.txt");
+        assert_eq!(txt.display_name(false), "readme");
     }
 }
 

@@ -248,6 +248,35 @@ pub(crate) fn set_tab_drop_indicator(
     }
 }
 
+/// Broadcast updated Quick Access customizations to all other open explorer windows
+/// so every sidebar stays in sync and no other window overwrites them with stale state.
+pub(crate) fn sync_quick_access_custom(
+    custom: &std::collections::HashMap<String, fe_core::QuickAccessCustomization>,
+    exclude: EntityId,
+    cx: &mut App,
+) {
+    let shells: Vec<Entity<ExplorerShell>> = cx
+        .try_global::<WindowRegistry>()
+        .map(|reg| {
+            reg.entries
+                .iter()
+                .filter_map(|e| e.shell.upgrade())
+                .filter(|s| s.entity_id() != exclude)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for shell in shells {
+        if shell.read(cx).quick_access_custom != *custom {
+            let cloned = custom.clone();
+            shell.update(cx, |s, cx| {
+                s.quick_access_custom = cloned;
+                cx.notify();
+            });
+        }
+    }
+}
+
 pub(crate) fn bring_all_to_front(current: WindowId, cx: &mut App) {
     let handles: Vec<AnyWindowHandle> = cx
         .try_global::<WindowRegistry>()

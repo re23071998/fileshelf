@@ -29,8 +29,8 @@ pub use folder_views::{
 pub use persistence::{
     APP_SETTINGS_SCHEMA_VERSION, AppSettings, DEFAULT_RIGHT_PANEL_WIDTH, DEFAULT_SIDEBAR_WIDTH,
     HomeMode, MAX_RIGHT_PANEL_WIDTH, MAX_SIDEBAR_WIDTH, MIN_RIGHT_PANEL_WIDTH, MIN_SIDEBAR_WIDTH,
-    SESSION_SCHEMA_VERSION, SavedPane, SavedSplitNode, SavedWindow, SavedWindowBounds,
-    SessionState,
+    QuickAccessCustomization, SESSION_SCHEMA_VERSION, SavedPane, SavedSplitNode, SavedWindow,
+    SavedWindowBounds, SessionState,
 };
 pub use group::{DisplayRow, GroupBy, build_display_rows, expand_tree_rows};
 pub use model::{

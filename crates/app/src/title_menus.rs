@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fe_core::{DriveInfo, QuickAccessItem, SplitDirection, VirtualLocation};
+use fe_core::{DriveInfo, SplitDirection, VirtualLocation};
 use fe_win::{openwith, sta};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -627,7 +627,16 @@ pub(crate) fn populate_go_menu(
                 top,
                 s.workspace.explorer_show_quick_access(),
                 s.workspace.explorer_show_this_pc(),
-                s.quick_access.clone(),
+                s.quick_access
+                    .iter()
+                    .map(|item| {
+                        (
+                            item.path().to_path_buf(),
+                            s.quick_access_display_name(item),
+                            s.quick_access_display_icon(item),
+                        )
+                    })
+                    .collect::<Vec<(PathBuf, String, AssetIcon)>>(),
                 s.drives.clone(),
                 s.workspace.active_pane_id(),
             )
@@ -692,7 +701,7 @@ pub(crate) fn populate_go_menu(
 
     // Mirror the Explorer sidebar panel: replace category headers with separators only when
     // another category appeared above.
-    let qa_items: Vec<QuickAccessItem> = if show_qa { quick_access } else { Vec::new() };
+    let qa_items: Vec<(PathBuf, String, AssetIcon)> = if show_qa { quick_access } else { Vec::new() };
     let pc_items: Vec<DriveInfo> = if show_pc { drives } else { Vec::new() };
 
     if !top_items.is_empty() || !qa_items.is_empty() || !pc_items.is_empty() {
@@ -721,11 +730,8 @@ pub(crate) fn populate_go_menu(
         if had_category_above {
             menu = menu.separator();
         }
-        for item in qa_items {
+        for (path, label, icon) in qa_items {
             let s_nav = shell.clone();
-            let path: PathBuf = item.path().to_path_buf();
-            let label = item.name().to_string();
-            let icon = ExplorerShell::quick_access_icon(&item);
             menu = menu.item(
                 PopupMenuItem::new(label)
                     .icon(Icon::new(icon).size(px(14.0)))

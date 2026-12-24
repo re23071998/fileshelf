@@ -16,6 +16,20 @@ pub const DEFAULT_RIGHT_PANEL_WIDTH: f32 = 300.0;
 pub const MIN_RIGHT_PANEL_WIDTH: f32 = 240.0;
 pub const MAX_RIGHT_PANEL_WIDTH: f32 = 520.0;
 
+/// Visual-only customization for a pinned Quick Access item in the left sidebar.
+///
+/// Keyed in [`AppSettings::quick_access_custom`] by the normalized folder key so the
+/// real folder name and native Windows icon are never modified.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QuickAccessCustomization {
+    /// Optional sidebar-only display label. Empty/whitespace falls back to the folder name.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Optional bundled Lucide icon variant name (e.g. `"Folder"`).
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
 /// Which destination clicking `Home` in the sidebar navigates to.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HomeMode {
@@ -65,6 +79,9 @@ pub struct AppSettings {
     pub dialog_last_folders: HashMap<String, String>,
     /// Remembered Open/Save picker window size (`[width, height]` logical px).
     pub picker_size: Option<[u16; 2]>,
+    /// Sidebar-only Quick Access label/icon customizations keyed by normalized folder key.
+    #[serde(default)]
+    pub quick_access_custom: HashMap<String, QuickAccessCustomization>,
 }
 
 impl Default for AppSettings {
@@ -98,6 +115,7 @@ impl Default for AppSettings {
             dialog_folders: HashMap::new(),
             dialog_last_folders: HashMap::new(),
             picker_size: None,
+            quick_access_custom: HashMap::new(),
         }
     }
 }
@@ -257,6 +275,31 @@ mod tests {
         settings.save_to_path(&file).expect("save");
         let loaded = AppSettings::load_from_path(&file).expect("load");
         assert_eq!(loaded, settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quick_access_custom_roundtrip_and_legacy_default() {
+        let mut settings = AppSettings::default();
+        settings.quick_access_custom.insert(
+            r"c:\users\re\projects".to_string(),
+            QuickAccessCustomization {
+                display_name: Some("Work".to_string()),
+                icon: Some("Briefcase".to_string()),
+            },
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "fe_core_qa_custom_test_{}",
+            std::process::id()
+        ));
+        let file = dir.join("settings.json");
+        settings.save_to_path(&file).expect("save");
+        let loaded = AppSettings::load_from_path(&file).expect("load");
+        assert_eq!(loaded.quick_access_custom, settings.quick_access_custom);
+
+        let legacy = r#"{"version":1,"sidebar_width":200.0}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy parse");
+        assert!(parsed.quick_access_custom.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -114,6 +114,44 @@ fn is_dimmed_entry(entry: &FileEntry) -> bool {
     entry.is_hidden() || entry.is_dotfile()
 }
 
+fn is_shortcut_entry(entry: &FileEntry) -> bool {
+    entry.is_shortcut() || entry.is_link()
+}
+
+fn shortcut_overlay_badge(circle_px: f32, inset_px: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(inset_px))
+        .bottom(px(inset_px))
+        .size(px(circle_px))
+        .rounded_full()
+        .bg(gpui_kit::black().opacity(0.55))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::new(AssetIcon::ArrowUpRight)
+                .size(px((circle_px * 0.55).round()))
+                .text_color(gpui_kit::white()),
+        )
+}
+
+fn shortcut_inline_badge(bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .size(px(16.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::new(AssetIcon::ArrowUpRight)
+                .size(px(10.0))
+                .text_color(fg),
+        )
+}
+
 fn approx_char_width_12px(ch: char) -> f32 {
     match ch {
         ' ' => 3.3,
@@ -1224,7 +1262,7 @@ impl ExplorerShell {
                                         .children(self.quick_access.iter().enumerate().flat_map(
                                             |(index, item)| {
                                                 let path = item.path().to_path_buf();
-                                                let name = item.name().to_string();
+                                                let name = self.quick_access_display_name(item);
                                                 let is_active = active_path == path;
                                                 let id = ElementId::Name(
                                                     format!("rail-qa-{}", path.to_string_lossy())
@@ -1406,7 +1444,7 @@ impl ExplorerShell {
                                                             ))
                                                             .child(
                                                                 Icon::new(
-                                                                    Self::quick_access_icon(item),
+                                                                    self.quick_access_display_icon(item),
                                                                 )
                                                                 .size(px(RAIL_ICON_SIZE))
                                                                 .text_color(icon_color),
@@ -1787,7 +1825,7 @@ impl ExplorerShell {
                                 .children(self.quick_access.iter().enumerate().flat_map(
                                     |(index, item)| {
                                         let path = item.path().to_path_buf();
-                                        let name = item.name().to_string();
+                                        let name = self.quick_access_display_name(item);
                                         let is_active = active_path == path;
                                         let id = ElementId::Name(
                                             format!("qa-{}", path.to_string_lossy()).into(),
@@ -1951,7 +1989,7 @@ impl ExplorerShell {
                                                 this.navigate_pane(pane, path.clone(), window, cx);
                                             }))
                                             .child(
-                                                Icon::new(Self::quick_access_icon(item))
+                                                Icon::new(self.quick_access_display_icon(item))
                                                     .size(px(ROW_ICON_SIZE))
                                                     .text_color(cx.theme().muted_foreground),
                                             )
@@ -3427,6 +3465,9 @@ impl ExplorerShell {
                                                                 ),
                                                         )
                                                     })
+                                                    .when(is_shortcut_entry(entry), |d| {
+                                                        d.child(shortcut_overlay_badge(22.0, 6.0))
+                                                    })
                                                     .when(is_selected, |d| {
                                                         let is_active_pane =
                                                             this.workspace.active_pane_id()
@@ -4600,11 +4641,27 @@ impl ExplorerShell {
                                                     ))
                                                     .child(
                                                         div()
+                                                            .relative()
                                                             .flex_shrink_0()
-                                                            .when(is_dimmed_entry(entry), |d| {
-                                                                d.opacity(HIDDEN_ICON_OPACITY)
-                                                            })
-                                                            .child(icon_el),
+                                                            .child(
+                                                                div()
+                                                                    .when(
+                                                                        is_dimmed_entry(entry),
+                                                                        |d| {
+                                                                            d.opacity(
+                                                                                HIDDEN_ICON_OPACITY,
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                    .child(icon_el),
+                                                            )
+                                                            .when(is_shortcut_entry(entry), |d| {
+                                                                let badge = (box_px * 0.30)
+                                                                    .clamp(16.0, 22.0);
+                                                                d.child(shortcut_overlay_badge(
+                                                                    badge, 2.0,
+                                                                ))
+                                                            }),
                                                     )
                                                     .child(
                                                         if let Some(rename_el) = this
@@ -5254,6 +5311,22 @@ impl ExplorerShell {
                                                                                                     .to_string(),
                                                                                             )
                                                                                     },
+                                                                                )
+                                                                                .when(
+                                                                                    !is_renaming
+                                                                                        && is_shortcut_entry(
+                                                                                            entry,
+                                                                                        ),
+                                                                                    |row| {
+                                                                                        row.child(
+                                                                                            shortcut_inline_badge(
+                                                                                                cx.theme()
+                                                                                                    .muted,
+                                                                                                cx.theme()
+                                                                                                    .muted_foreground,
+                                                                                            ),
+                                                                                        )
+                                                                                    },
                                                                                 ),
                                                                         )
                                                                         .when(is_dir, |row| {
@@ -5817,6 +5890,16 @@ impl ExplorerShell {
                                                                     )
                                                             }
                                                         })
+                                                        .when(
+                                                            !is_renaming
+                                                                && is_shortcut_entry(entry),
+                                                            |this| {
+                                                                this.child(shortcut_inline_badge(
+                                                                    cx.theme().muted,
+                                                                    cx.theme().muted_foreground,
+                                                                ))
+                                                            },
+                                                        )
                                                         .when(
                                                             entry.is_cloud_placeholder(),
                                                             |this| {

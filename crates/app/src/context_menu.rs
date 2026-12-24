@@ -1085,11 +1085,13 @@ impl ExplorerShell {
             let s_right = shell.clone();
             let s_below = shell.clone();
             let s_qa = shell.clone();
+            let s_custom = shell.clone();
             let p_tab = path.clone();
             let p_win = path.clone();
             let p_right = path.clone();
             let p_below = path.clone();
             let p_qa = path.clone();
+            let p_custom = path.clone();
 
             menu = menu
                 .action_context(focus.clone())
@@ -1161,18 +1163,29 @@ impl ExplorerShell {
             }
 
             if is_pinned {
-                menu.item(
-                    PopupMenuItem::new("Remove from Quick Access")
-                        .icon(Icon::new(AssetIcon::PinOff).size(px(14.0)))
-                        .on_click(move |_, _, cx| {
-                            let p = p_qa.clone();
-                            let _ = s_qa.update(cx, |s, cx| {
-                                s.remove_from_quick_access(&p, cx);
-                            });
-                        }),
-                )
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("Remove from Quick Access")
+                            .icon(Icon::new(AssetIcon::PinOff).size(px(14.0)))
+                            .on_click(move |_, _, cx| {
+                                let p = p_qa.clone();
+                                let _ = s_qa.update(cx, |s, cx| {
+                                    s.remove_from_quick_access(&p, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Customize…")
+                            .icon(Icon::new(AssetIcon::Pencil).size(px(14.0)))
+                            .on_click(move |_, window, cx| {
+                                let p = p_custom.clone();
+                                let _ = s_custom.update(cx, |s, cx| {
+                                    s.open_quick_access_customize(p, position, window, cx);
+                                });
+                            }),
+                    )
             } else {
-                menu.item(
+                menu = menu.item(
                     PopupMenuItem::new("Pin to Quick Access")
                         .icon(Icon::new(AssetIcon::Pin).size(px(14.0)))
                         .on_click(move |_, _, cx| {
@@ -1181,8 +1194,9 @@ impl ExplorerShell {
                                 s.pin_to_quick_access(vec![p], cx);
                             });
                         }),
-                )
+                );
             }
+            menu
         });
     }
 

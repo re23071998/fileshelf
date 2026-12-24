@@ -10,7 +10,8 @@ use crossbeam_channel as channel;
 use fe_core::{
     AppSettings, DEFAULT_BUDGET_BYTES, DisplayRow, DriveInfo, FileEntry, FolderViewSettings,
     FolderViewUpdateScope, GroupBy, HomeLayout, HomeMode, HomeWidgetId, HomeWidgetSource,
-    MAX_RIGHT_PANEL_WIDTH, MIN_RIGHT_PANEL_WIDTH, NameFilter, PaneId, QuickAccessItem, SavedWindow,
+    MAX_RIGHT_PANEL_WIDTH, MIN_RIGHT_PANEL_WIDTH, NameFilter, PaneId, QuickAccessCustomization,
+    QuickAccessItem, SavedWindow,
     SortField, SortOrder, SplitDirection, SplitNode, StatusBarStyle, ThumbLru, UndoStack, ViewMode,
     VirtualLocation, WorkspaceState, attrs, build_display_rows, expand_tree_rows,
     normalize_folder_key, sort_entries,
@@ -146,6 +147,9 @@ pub struct ExplorerShell {
     pub(crate) workspace: WorkspaceState,
     pub(crate) drives: Vec<DriveInfo>,
     pub(crate) quick_access: Vec<QuickAccessItem>,
+    pub(crate) quick_access_custom: HashMap<String, QuickAccessCustomization>,
+    pub(crate) quick_access_customize:
+        Option<crate::quick_access_customize::QuickAccessCustomizeState>,
     pub(crate) quick_access_loaded: bool,
     pub(crate) favorites_paths: HashSet<String>,
     pub(crate) home_layout: HomeLayout,
@@ -555,6 +559,8 @@ impl ExplorerShell {
             workspace,
             drives,
             quick_access,
+            quick_access_custom: app_settings.quick_access_custom.clone(),
+            quick_access_customize: None,
             quick_access_loaded: false,
             favorites_paths: HashSet::new(),
             home_layout: app_settings.home_layout,
@@ -647,6 +653,7 @@ impl ExplorerShell {
         settings.home_mode = self.home_mode;
         settings.custom_home_dir = self.custom_home_dir.clone();
         settings.home_layout = self.home_layout.clone();
+        settings.quick_access_custom = self.quick_access_custom.clone();
         settings.clamp_in_place();
         settings
     }
@@ -3409,6 +3416,19 @@ impl ExplorerShell {
         if self.quick_access.len() == before {
             return;
         }
+        let key = normalize_folder_key(path);
+        if self
+            .quick_access_customize
+            .as_ref()
+            .is_some_and(|state| state.key == key)
+        {
+            self.quick_access_customize = None;
+        }
+        let cleared = self.quick_access_custom.remove(&key).is_some();
+        if cleared {
+            self.persist_app_settings(true, cx);
+            crate::windows::sync_quick_access_custom(&self.quick_access_custom, cx.entity_id(), cx);
+        }
         self.sync_quick_access_panes(true);
         self.sync_jump_list();
         cx.notify();
@@ -3797,6 +3817,24 @@ impl Render for ExplorerShell {
                 }),
             )
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    let picker_open = this
+                        .quick_access_customize
+                        .as_ref()
+                        .is_some_and(|state| state.picker_open);
+                    if picker_open {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.cancel_quick_access_icon_picker(window, cx);
+                        return;
+                    }
+                    if this.quick_access_customize.is_some() {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.close_quick_access_customize(window, cx);
+                        return;
+                    }
+                }
                 if this.inline_rename.is_none() {
                     return;
                 }
@@ -4496,6 +4534,10 @@ impl Render for ExplorerShell {
             })
             .when_some(crate::picker::render_picker_bar(self, window, cx), |this, bar| {
                 this.child(bar)
+            })
+            .when(self.quick_access_customize.is_some(), |this| {
+                this.child(Self::render_quick_access_customize_backdrop(cx))
+                    .child(self.render_quick_access_customize(cx))
             })
             .when_some(
                 self.context_menu
