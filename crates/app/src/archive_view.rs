@@ -144,11 +144,21 @@ pub fn needs_password_now(archive: &Path) -> bool {
     fe_archive::needs_password(archive).unwrap_or(false)
 }
 
-// ---------- Cached archive listings ----------
+// ---------- Cached archive listings (bounded LRU + entry budget) ----------
 
 type Listing = Arc<Vec<fe_archive::ArchiveEntry>>;
 
-static LISTINGS: Mutex<Option<HashMap<PathBuf, (i64, Listing)>>> = Mutex::new(None);
+const MAX_CACHED_ARCHIVES: usize = 8;
+const MAX_CACHED_ENTRIES: usize = 250_000;
+
+struct CachedListing {
+    mtime: i64,
+    last_used: u64,
+    entries: Listing,
+}
+
+static LISTINGS: Mutex<Option<HashMap<PathBuf, CachedListing>>> = Mutex::new(None);
+static LISTING_TICK: AtomicU64 = AtomicU64::new(1);
 
 fn mtime_ms(p: &Path) -> i64 {
     std::fs::metadata(p)
@@ -168,20 +178,49 @@ pub fn forget(archive: &Path) {
 fn listing(archive: &Path) -> anyhow::Result<Listing> {
     let m = mtime_ms(archive);
     {
-        let g = LISTINGS.lock().unwrap();
-        if let Some((t, l)) = g.as_ref().and_then(|c| c.get(archive)) {
-            if *t == m {
-                return Ok(l.clone());
+        let mut g = LISTINGS.lock().unwrap();
+        if let Some(entry) = g.as_mut().and_then(|c| c.get_mut(archive)) {
+            if entry.mtime == m {
+                entry.last_used = LISTING_TICK.fetch_add(1, Ordering::Relaxed);
+                return Ok(entry.entries.clone());
             }
         }
     }
-    let l: Listing = Arc::new(fe_archive::list_with(archive, &options(archive))?);
+    let mut raw = fe_archive::list_with(archive, &options(archive))?;
+    // Pre-normalize slashes once so browsing subfolders avoids per-entry String allocations.
+    for e in &mut raw {
+        if e.path.contains('\\') {
+            e.path = e.path.replace('\\', "/");
+        }
+    }
+    let l: Listing = Arc::new(raw);
     let mut g = LISTINGS.lock().unwrap();
     let c = g.get_or_insert_with(HashMap::new);
-    if c.len() > 32 {
-        c.clear();
+    let tick = LISTING_TICK.fetch_add(1, Ordering::Relaxed);
+    c.insert(
+        archive.to_path_buf(),
+        CachedListing {
+            mtime: m,
+            last_used: tick,
+            entries: l.clone(),
+        },
+    );
+    // Evict least-recently-used archives until within archive count and entry-count budgets.
+    while c.len() > 1
+        && (c.len() > MAX_CACHED_ARCHIVES
+            || c.values().map(|v| v.entries.len()).sum::<usize>() > MAX_CACHED_ENTRIES)
+    {
+        if let Some(oldest_key) = c
+            .iter()
+            .filter(|(k, _)| k.as_path() != archive)
+            .min_by_key(|(_, v)| v.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            c.remove(&oldest_key);
+        } else {
+            break;
+        }
     }
-    c.insert(archive.to_path_buf(), (m, l.clone()));
     Ok(l)
 }
 
@@ -216,8 +255,8 @@ pub fn list_inside(archive: &Path, inner: &Path) -> anyhow::Result<Vec<FileEntry
 
     let mut out: BTreeMap<String, FileEntry> = BTreeMap::new();
     for e in entries.iter() {
-        let p = e.path.replace('\\', "/");
-        let Some(rest) = p
+        let Some(rest) = e
+            .path
             .trim_matches('/')
             .strip_prefix(&prefix)
             .filter(|r| !r.is_empty())
@@ -287,7 +326,7 @@ fn folder_bytes(path: &Path) -> u64 {
     total
 }
 
-fn clean_temp() {
+fn clean_temp_async() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -301,64 +340,74 @@ fn clean_temp() {
     {
         return;
     }
-    let root = temp_root();
-    let Ok(rd) = std::fs::read_dir(&root) else {
-        return;
-    };
-    let old = std::time::Duration::from_secs(2 * 24 * 3600);
-    let mut folders: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
-    for e in rd.flatten() {
-        let Ok(m) = e.metadata() else { continue };
-        if !m.is_dir() {
-            continue;
+    std::thread::spawn(move || {
+        let root = temp_root();
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            return;
+        };
+        let old = std::time::Duration::from_secs(2 * 24 * 3600);
+        let mut folders: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+        for e in rd.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if !m.is_dir() {
+                continue;
+            }
+            let made = m
+                .created()
+                .or_else(|_| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if made.elapsed().is_ok_and(|a| a > old) {
+                let _ = std::fs::remove_dir_all(e.path());
+            } else {
+                let bytes = folder_bytes(&e.path());
+                folders.push((made, e.path(), bytes));
+            }
         }
-        let made = m
-            .created()
-            .or_else(|_| m.modified())
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        if made.elapsed().is_ok_and(|a| a > old) {
-            let _ = std::fs::remove_dir_all(e.path());
-        } else {
-            let bytes = folder_bytes(&e.path());
-            folders.push((made, e.path(), bytes));
+        folders.sort_by_key(|(t, _, _)| *t);
+        let mut total: u64 = folders.iter().map(|(_, _, b)| *b).sum();
+        for (_, path, bytes) in folders {
+            if total <= TEMP_MAX_BYTES {
+                break;
+            }
+            if std::fs::remove_dir_all(&path).is_ok() {
+                total = total.saturating_sub(bytes);
+            }
         }
-    }
-    folders.sort_by_key(|(t, _, _)| *t);
-    let mut total: u64 = folders.iter().map(|(_, _, b)| *b).sum();
-    for (_, path, bytes) in folders {
-        if total <= TEMP_MAX_BYTES {
-            break;
-        }
-        if std::fs::remove_dir_all(&path).is_ok() {
-            total = total.saturating_sub(bytes);
-        }
-    }
+    });
 }
 
-/// Extracts `inner` from `archive` into a temp directory and returns the extracted file path.
+fn archive_temp_key(archive: &Path, mtime: i64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in archive.to_string_lossy().to_lowercase().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    for b in mtime.to_le_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Extracts `inner` from `archive` into a deterministic temp directory keyed by
+/// `(archive_path, mtime)`, reusing an already-extracted file to avoid redundant SSD writes.
 pub fn extract_member_to_temp(archive: &Path, inner: &Path) -> anyhow::Result<PathBuf> {
-    clean_temp();
-    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    clean_temp_async();
     let stem = archive
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".to_string());
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let n = SERIAL.fetch_add(1, Ordering::Relaxed);
-    let dir = temp_root().join(format!("{stem}-{stamp:x}{n}"));
+    let key = archive_temp_key(archive, mtime_ms(archive));
+    let dir = temp_root().join(format!("{stem}-{key:016x}"));
+    let out = dir.join(inner);
+    if out.is_file() {
+        return Ok(out);
+    }
 
     let mut opts = options(archive);
     opts.only = vec![inner.to_string_lossy().replace('\\', "/")];
-    if let Err(e) = fe_archive::extract_with(archive, &dir, &opts, &mut |_| {}, &|| false) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
-    }
-    let out = dir.join(inner);
+    fe_archive::extract_with(archive, &dir, &opts, &mut |_| {}, &|| false)?;
     if !out.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
         anyhow::bail!("Item not found in archive: {}", inner.display());
     }
     Ok(out)
@@ -367,7 +416,7 @@ pub fn extract_member_to_temp(archive: &Path, inner: &Path) -> anyhow::Result<Pa
 /// Extracts multiple `inners` from `archive` into a temp directory for deferred drag-out
 /// (`fe_win::dnd::drag_out_deferred`) and returns the extracted paths.
 pub fn extract_members_to_temp(archive: &Path, inners: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
-    clean_temp();
+    clean_temp_async();
     static SERIAL: AtomicU32 = AtomicU32::new(0);
     let stem = archive
         .file_stem()

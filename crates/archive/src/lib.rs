@@ -206,6 +206,20 @@ impl Only {
         let p = only_norm(&rel.to_string_lossy());
         self.0.iter().any(|s| p == *s || (p.len() > s.len() && p.starts_with(s.as_str()) && p.as_bytes()[s.len()] == b'/'))
     }
+
+    /// Whether a directory at `dir_path` (`/`-separated, relative to archive root) can contain
+    /// any wanted member. Allows random-access readers (e.g. ISO/UDF) to prune unrelated subtrees.
+    pub(crate) fn may_descend(&self, dir_path: &str) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let d = only_norm(dir_path);
+        self.0.iter().any(|s| {
+            d == *s
+                || (s.len() > d.len() && s.starts_with(d.as_str()) && s.as_bytes()[d.len()] == b'/')
+                || (d.len() > s.len() && d.starts_with(s.as_str()) && d.as_bytes()[s.len()] == b'/')
+        })
+    }
 }
 
 fn only_norm(s: &str) -> String {

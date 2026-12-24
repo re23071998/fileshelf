@@ -66,9 +66,9 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **Spring-loaded folders** (hovering a drag over a folder row/tile for ~900ms opens it, expands it in Tree Details, or opens the next column in Columns view).
   - **Tab drag-and-drop**: drag tabs to reorder within a pane, move between split panes, or tear off into a new window.
 - [x] **Recursive Search (Quick-Open Popup)**
-  - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming).
+  - Quick-Open style search popup anchored below the title-bar search box (`Ctrl+F`) without altering the active file panel, split into **In This Folder** (instant) and **In Subfolders** (debounced, cancellable async BFS streaming backed by Win32 `FindFirstFileExW` with `FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH` via `fe_win::for_each_dir_entry` — zero SSD writes, zero persistent drive-index RAM, and no per-entry `metadata()` syscalls).
+  - Auto-clears the search input, popup, and in-flight scan whenever the active directory changes (`sync_search_dir`).
   - Supports fuzzy, substring, `ext:` / `-ext:`, `*`/`?` glob, and `re:` regex queries with character-level match highlighting, shell icons, `—` relative path display, keyboard navigation (`Up`/`Down`/`Enter`/`Ctrl+Enter`/`Esc`), file-op shortcuts (`Ctrl+C`, `Ctrl+X`, `Ctrl+Shift+C`, `Delete`, `Shift+Delete`, `F2`, `Alt+Enter`), and **Open file location** on every result.
-  - Optional future fast backends: **Everything** SDK IPC (`rf-win::everything`), Windows Search (`wsearch`), or NTFS USN/MFT index (`usn` / `mft`).
 - [x] **Settings Persistence & Session Restore**
   - **Folder view settings** (`%APPDATA%\file-explorer-re\folder_views.json`): persists global defaults and per-folder overrides (view mode, sort field/order, group by/order, show hidden/dotfiles/extensions, and `Icons` / `Large Icons` sizes & grid spacings) with LRU pruning. Checking **Use Global View Settings** preserves bypassed per-folder configs; edits in Global mode apply as a tab-scoped temporary view until the tab/pane/window closes; **Set as Global Default** updates persisted global defaults.
   - **App settings** (`settings.json`): persists panel sizes & visibility (sidebar mode/width, right panel, tab bar, path bar, status bar style), Explorer sidebar section visibility/collapse states, Home mode/user location & Dashboard widget layout, and `Restore Last Session` toggle (on Home sidebar context menu). Remaining future prefs: theme, confirm-delete toggle, plain-drag copy/move policy.
@@ -95,9 +95,11 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **"File in use" / Locked-file handling**: wired `Tracker.in_use` to `open_in_use_dialog` (`Try Again` / `Skip`) during Delete and Move.
   - **Low disk space check**: wired `Tracker.no_room` to `open_low_disk_dialog` (`Try Again` / `Continue Anyway` / `Cancel`) during transfers.
   - **Undo/Redo completeness**: 2-phase cyclic-swap-safe batch rename undo/redo, unified `UndoOp::GroupIntoFolder` for `New Folder from Selection`, true shell-verb Recycle Bin restore (`fe_win::recycle::restore_by_keys`) on undo, and `UndoOp::Selection` for restoring previous/next selections.
-- [x] **In-Archive Editing & Deferred Drag-Out**
-  - Wired `fe-archive::edit` into `fe-app`: paste or drag-and-drop disk files into open editable archives (`.zip`, `.7z`, `.tar*`), delete, inline rename, and create folders inside editable archives.
+- [x] **In-Archive Editing, Disc Images & Archive Performance**
+  - Wired `fe-archive::edit` into `fe-app`: paste or drag-and-drop disk files into open editable archives (`.zip`, `.7z`, `.tar*`) with same-directory atomic `.part` staging, plus delete, inline rename, and create folders inside editable archives.
   - Dragging items *out* of an open archive extracts directly into disk folders (always copy) for in-app drops and launches `fe_win::dnd::drag_out_deferred` for outbound drags to Explorer/Desktop.
+  - Disc images (`.iso`/`.img`): native Windows mount/eject (`fe_win::mount_disc_image` / `eject_drive`) plus `fe_archive::iso` (`hadris-iso` / `hadris-udf`) with 256 KB buffered reads and `Only::may_descend` subtree pruning for selective extraction.
+  - Archive browsing & temp I/O hardening (`archive_view.rs`): LRU + entry-budgeted listing cache (`8` archives / `250k` entries) with pre-normalized `/` paths (zero per-entry allocation when browsing subfolders), deterministic `(archive_path, mtime)` temp-extraction reuse to avoid redundant SSD writes on repeat opens, and background `clean_temp_async()` pruning.
 	
 ### Priority 3 — Navigation, Selection & Drag-and-Drop Polish
 

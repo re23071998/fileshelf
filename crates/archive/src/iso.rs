@@ -26,8 +26,9 @@ use super::{ArchiveEntry, ExtractStats, Extractor, Options, Progress, sanitize};
 
 const MAX_DEPTH: usize = 64;
 const MAX_ENTRIES: usize = 2_000_000;
+const ISO_READ_BUF: usize = 256 * 1024;
 
-type Device = StreamDevice<ReadOnly<StdIo<Box<dyn ReadSeek>>>>;
+type Device = StreamDevice<ReadOnly<StdIo<std::io::BufReader<Box<dyn ReadSeek>>>>>;
 
 struct Node {
     path: String,
@@ -39,7 +40,8 @@ struct Node {
 
 fn device(path: &Path) -> Result<Device> {
     let src = open_source(path).with_context(|| crate::tr::tr("Arşiv açılamadı: {path}").replace("{path}", &path.display().to_string()))?;
-    StreamDevice::new(ReadOnly::new(StdIo::new(src)), BlockSize::new(2048).unwrap())
+    let buffered = std::io::BufReader::with_capacity(ISO_READ_BUF, src);
+    StreamDevice::new(ReadOnly::new(StdIo::new(buffered)), BlockSize::new(2048).unwrap())
         .map_err(|e| anyhow!(crate::tr::tr("ISO okunamadı: {error}").replace("{error}", &format!("{e:?}"))))
 }
 
@@ -51,9 +53,9 @@ fn open_udf(path: &Path) -> Result<UdfFs<Device>> {
     UdfFs::mount(device(path)?, MountOptions::new()).map_err(|e| anyhow!(crate::tr::tr("UDF okunamadı: {error}").replace("{error}", &e.to_string())))
 }
 
-/// Walks the whole tree (depth-first, directories before their children); links and special
-/// files are left out.
-fn walk<F: FileSystem>(fs: &mut F) -> Result<Vec<Node>> {
+/// Walks the tree (depth-first, directories before their children), optionally pruning
+/// subtrees that cannot match `only`; links and special files are left out.
+fn walk<F: FileSystem>(fs: &mut F, only: Option<&crate::Only>) -> Result<Vec<Node>> {
     let mut out = Vec::new();
     let mut stack: Vec<(NodeId, String, usize)> = vec![(fs.root(), String::new(), 0)];
     while let Some((dir, prefix, depth)) = stack.pop() {
@@ -75,7 +77,11 @@ fn walk<F: FileSystem>(fs: &mut F) -> Result<Vec<Node>> {
                 if s >= 0 { UNIX_EPOCH + Duration::from_secs(s as u64) } else { UNIX_EPOCH - Duration::from_secs(s.unsigned_abs()) }
             });
             match meta.file_type() {
-                FileType::Dir => children.push(Node { path, id: e.node(), is_dir: true, size: 0, mtime }),
+                FileType::Dir => {
+                    if only.is_none_or(|o| o.may_descend(&path)) {
+                        children.push(Node { path, id: e.node(), is_dir: true, size: 0, mtime });
+                    }
+                }
                 FileType::File => children.push(Node { path, id: e.node(), is_dir: false, size: meta.len(), mtime }),
                 _ => {}
             }
@@ -112,9 +118,9 @@ fn entries(nodes: Vec<Node>) -> Vec<ArchiveEntry> {
 
 pub fn list(path: &Path, _opts: &Options) -> Result<Vec<ArchiveEntry>> {
     if let Ok(mut udf) = open_udf(path) {
-        return Ok(entries(walk(&mut udf)?));
+        return Ok(entries(walk(&mut udf, None)?));
     }
-    Ok(entries(walk(&mut open_iso(path)?)?))
+    Ok(entries(walk(&mut open_iso(path)?, None)?))
 }
 
 /// Adapts an open ISO node to `std::io::Read`.
@@ -156,11 +162,14 @@ fn extract_fs<F: FileSystem>(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
-    let nodes = walk(fs)?;
+    let nodes = walk(fs, Some(only))?;
     let mut total = 0u64;
     for n in &nodes {
-        sanitize(&n.path)?;
-        total += n.size;
+        if let Some(rel) = sanitize(&n.path)? {
+            if !n.is_dir && only.wants(&rel) {
+                total += n.size;
+            }
+        }
     }
     let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(only.clone());
     for n in &nodes {
