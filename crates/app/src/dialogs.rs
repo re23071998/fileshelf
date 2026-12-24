@@ -11,7 +11,7 @@ use fe_core::{
     FolderTreeNode, build_folder_tree, count_tree_folders, format_bytes, format_folder_tree_spec,
     is_folder_structure_spec, parse_folder_spec, rename_tree_node, validate_filename,
 };
-use fe_win::{Held, NoRoom};
+use fe_win::{FileOpError, FileOpErrorAction, FileOpErrorKind, Held, NoRoom};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, WindowExt,
@@ -250,6 +250,9 @@ pub struct ConflictItem {
     pub source: PathBuf,
     pub dest: PathBuf,
     pub kind: ConflictKind,
+    /// Optional relative destination folder path (e.g. `"Project\\sub"`) shown for nested
+    /// file conflicts discovered while merging folders.
+    pub rel_folder: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,15 +278,17 @@ pub fn open_conflict_dialog(
     on_resolve: impl Fn(ConflictAction, bool, &mut Window, &mut App) + 'static,
 ) {
     let name = item_display_name(&conflict.source);
-    let dest_folder_name = conflict
-        .dest
-        .parent()
-        .map(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.to_string_lossy().into_owned())
-        })
-        .unwrap_or_default();
+    let dest_folder_name = conflict.rel_folder.clone().unwrap_or_else(|| {
+        conflict
+            .dest
+            .parent()
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
+    });
 
     let title = match conflict.kind {
         ConflictKind::File => format!("Replace or keep \"{name}\"?"),
@@ -316,6 +321,7 @@ pub fn open_conflict_dialog(
 
     let apply_all_state = cx.new(|_| false);
     let on_resolve = Rc::new(on_resolve);
+    let replied = Rc::new(std::cell::Cell::new(false));
     let kind = conflict.kind;
 
     window.open_dialog(cx, move |dialog, _, cx| {
@@ -327,14 +333,20 @@ pub fn open_conflict_dialog(
 
         let on_primary = on_resolve.clone();
         let apply_primary = apply_all_entity.clone();
+        let replied_primary = replied.clone();
         let on_secondary = on_resolve.clone();
         let apply_secondary = apply_all_entity.clone();
+        let replied_secondary = replied.clone();
         let on_cancel = on_resolve.clone();
         let apply_cancel = apply_all_entity.clone();
+        let replied_cancel = replied.clone();
         let apply_toggle = apply_all_entity.clone();
 
         let on_ok_resolve = on_resolve.clone();
         let apply_ok = apply_all_entity.clone();
+        let replied_ok = replied.clone();
+        let on_close_resolve = on_resolve.clone();
+        let replied_close = replied.clone();
         let footer = match kind {
             ConflictKind::File => DialogFooter::new()
                 .child(
@@ -342,6 +354,9 @@ pub fn open_conflict_dialog(
                         .primary()
                         .label("Replace")
                         .on_click(move |_, window, cx| {
+                            if replied_primary.replace(true) {
+                                return;
+                            }
                             let all = *apply_primary.read(cx);
                             let cb = on_primary.clone();
                             window.close_dialog(cx);
@@ -356,6 +371,9 @@ pub fn open_conflict_dialog(
                         .outline()
                         .label("Keep Both")
                         .on_click(move |_, window, cx| {
+                            if replied_secondary.replace(true) {
+                                return;
+                            }
                             let all = *apply_secondary.read(cx);
                             let cb = on_secondary.clone();
                             window.close_dialog(cx);
@@ -370,6 +388,9 @@ pub fn open_conflict_dialog(
                         .outline()
                         .label("Cancel")
                         .on_click(move |_, window, cx| {
+                            if replied_cancel.replace(true) {
+                                return;
+                            }
                             let all = *apply_cancel.read(cx);
                             let cb = on_cancel.clone();
                             window.close_dialog(cx);
@@ -385,6 +406,9 @@ pub fn open_conflict_dialog(
                         .primary()
                         .label("Merge")
                         .on_click(move |_, window, cx| {
+                            if replied_primary.replace(true) {
+                                return;
+                            }
                             let all = *apply_primary.read(cx);
                             let cb = on_primary.clone();
                             window.close_dialog(cx);
@@ -399,6 +423,9 @@ pub fn open_conflict_dialog(
                         .outline()
                         .label("Cancel")
                         .on_click(move |_, window, cx| {
+                            if replied_cancel.replace(true) {
+                                return;
+                            }
                             let all = *apply_cancel.read(cx);
                             let cb = on_cancel.clone();
                             window.close_dialog(cx);
@@ -414,6 +441,9 @@ pub fn open_conflict_dialog(
             .title(title)
             .w(px(460.0))
             .on_ok(move |_, window, cx| {
+                if replied_ok.replace(true) {
+                    return true;
+                }
                 let all = *apply_ok.read(cx);
                 let cb = on_ok_resolve.clone();
                 let act = match kind {
@@ -422,6 +452,14 @@ pub fn open_conflict_dialog(
                 };
                 window.defer(cx, move |window, cx| (cb)(act, all, window, cx));
                 true
+            })
+            .on_close(move |_, window, cx| {
+                if !replied_close.replace(true) {
+                    let cb = on_close_resolve.clone();
+                    window.defer(cx, move |window, cx| {
+                        (cb)(ConflictAction::Cancel, false, window, cx)
+                    });
+                }
             })
             .overlay_closable(false)
             .child(
@@ -1331,6 +1369,7 @@ pub fn open_error_dialog(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_sm()
                             .text_color(cx.theme().foreground)
                             .child(message),
@@ -1368,21 +1407,37 @@ pub fn open_in_use_dialog(
     let names: Vec<String> = items.iter().take(5).map(item_display_name).collect();
     let remaining = items.len().saturating_sub(names.len());
     let on_decision = Rc::new(on_decision);
+    let replied = Rc::new(std::cell::Cell::new(false));
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_retry = on_decision.clone();
+        let replied_retry = replied.clone();
         let on_retry_ok = on_decision.clone();
+        let replied_ok = replied.clone();
         let on_skip = on_decision.clone();
+        let replied_skip = replied.clone();
+        let on_close = on_decision.clone();
+        let replied_close = replied.clone();
         let names = names.clone();
         let title = title.clone();
 
         dialog
             .title(title)
             .w(px(440.0))
+            .overlay_closable(false)
             .on_ok(move |_, window, cx| {
+                if replied_ok.replace(true) {
+                    return true;
+                }
                 let cb = on_retry_ok.clone();
                 window.defer(cx, move |window, cx| (cb)(true, window, cx));
                 true
+            })
+            .on_close(move |_, window, cx| {
+                if !replied_close.replace(true) {
+                    let cb = on_close.clone();
+                    window.defer(cx, move |window, cx| (cb)(false, window, cx));
+                }
             })
             .child(
                 v_flex()
@@ -1427,6 +1482,9 @@ pub fn open_in_use_dialog(
                             .primary()
                             .label("Try Again")
                             .on_click(move |_, window, cx| {
+                                if replied_retry.replace(true) {
+                                    return;
+                                }
                                 let cb = on_retry.clone();
                                 window.close_dialog(cx);
                                 window.refresh();
@@ -1438,6 +1496,9 @@ pub fn open_in_use_dialog(
                             .outline()
                             .label("Skip")
                             .on_click(move |_, window, cx| {
+                                if replied_skip.replace(true) {
+                                    return;
+                                }
                                 let cb = on_skip.clone();
                                 window.close_dialog(cx);
                                 window.refresh();
@@ -1449,7 +1510,7 @@ pub fn open_in_use_dialog(
 }
 
 /// Show a modal dialog when the destination drive does not have enough free space for a transfer.
-/// WinUI 3 button order: `[Continue Anyway] [Cancel]`.
+/// WinUI 3 button order: `[Try Again] [Continue Anyway] [Cancel]`.
 pub fn open_low_disk_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -1463,12 +1524,19 @@ pub fn open_low_disk_dialog(
     let free_str = format_bytes(free);
     let shortfall_str = format_bytes(needed.saturating_sub(free));
     let on_decision = Rc::new(on_decision);
+    let replied = Rc::new(std::cell::Cell::new(false));
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_retry = on_decision.clone();
+        let replied_retry = replied.clone();
         let on_retry_ok = on_decision.clone();
+        let replied_ok = replied.clone();
         let on_anyway = on_decision.clone();
+        let replied_anyway = replied.clone();
         let on_cancel = on_decision.clone();
+        let replied_cancel = replied.clone();
+        let on_close = on_decision.clone();
+        let replied_close = replied.clone();
         let dest_label = dest_label.clone();
         let needed_str = needed_str.clone();
         let free_str = free_str.clone();
@@ -1477,10 +1545,20 @@ pub fn open_low_disk_dialog(
         dialog
             .title("Not enough disk space")
             .w(px(460.0))
+            .overlay_closable(false)
             .on_ok(move |_, window, cx| {
+                if replied_ok.replace(true) {
+                    return true;
+                }
                 let cb = on_retry_ok.clone();
                 window.defer(cx, move |window, cx| (cb)(NoRoom::Retry, window, cx));
                 true
+            })
+            .on_close(move |_, window, cx| {
+                if !replied_close.replace(true) {
+                    let cb = on_close.clone();
+                    window.defer(cx, move |window, cx| (cb)(NoRoom::Cancel, window, cx));
+                }
             })
             .child(
                 v_flex()
@@ -1516,6 +1594,9 @@ pub fn open_low_disk_dialog(
                             .primary()
                             .label("Try Again")
                             .on_click(move |_, window, cx| {
+                                if replied_retry.replace(true) {
+                                    return;
+                                }
                                 let cb = on_retry.clone();
                                 window.close_dialog(cx);
                                 window.refresh();
@@ -1527,6 +1608,9 @@ pub fn open_low_disk_dialog(
                             .outline()
                             .label("Continue Anyway")
                             .on_click(move |_, window, cx| {
+                                if replied_anyway.replace(true) {
+                                    return;
+                                }
                                 let cb = on_anyway.clone();
                                 window.close_dialog(cx);
                                 window.refresh();
@@ -1538,10 +1622,391 @@ pub fn open_low_disk_dialog(
                             .outline()
                             .label("Cancel")
                             .on_click(move |_, window, cx| {
+                                if replied_cancel.replace(true) {
+                                    return;
+                                }
                                 let cb = on_cancel.clone();
                                 window.close_dialog(cx);
                                 window.refresh();
                                 window.defer(cx, move |window, cx| (cb)(NoRoom::Cancel, window, cx));
+                            }),
+                    ),
+            )
+    });
+}
+
+/// Show a modal mid-batch file operation error dialog (Access Denied, Path Too Long,
+/// Read-Only / System file, Destination Unavailable, or other Windows shell error).
+/// WinUI 3 button order: `[Try Again] [Skip] [Skip All] [Cancel]`.
+pub fn open_file_op_error_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    error: FileOpError,
+    on_decision: impl Fn(FileOpErrorAction, &mut Window, &mut App) + 'static,
+) {
+    let title = match error.kind {
+        FileOpErrorKind::AccessDenied => "Access denied".to_string(),
+        FileOpErrorKind::PathTooLong => "Path too long".to_string(),
+        FileOpErrorKind::ReadOnlyOrSystem => "Read-only or system item".to_string(),
+        FileOpErrorKind::DestinationUnavailable => "Location unavailable".to_string(),
+        FileOpErrorKind::Other => format!("{} failed", error.op.what()),
+    };
+    let subtitle = format!(
+        "While {} (0x{:08X})",
+        error.op.what().to_lowercase(),
+        error.hresult as u32
+    );
+    let item_info: Option<(String, String)> = error.path.as_ref().map(|p| {
+        let name = item_display_name(p);
+        let parent = p
+            .parent()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| p.display().to_string());
+        (name, parent)
+    });
+    let show_skip_all = error.remaining > 1;
+    let detail = error.detail;
+    let on_decision = Rc::new(on_decision);
+    let replied = Rc::new(std::cell::Cell::new(false));
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let title = title.clone();
+        let detail = detail.clone();
+        let subtitle = subtitle.clone();
+        let item_info = item_info.clone();
+
+        let on_retry = on_decision.clone();
+        let replied_retry = replied.clone();
+        let on_retry_ok = on_decision.clone();
+        let replied_ok = replied.clone();
+        let on_skip = on_decision.clone();
+        let replied_skip = replied.clone();
+        let on_skip_all = on_decision.clone();
+        let replied_skip_all = replied.clone();
+        let on_cancel = on_decision.clone();
+        let replied_cancel = replied.clone();
+        let on_close = on_decision.clone();
+        let replied_close = replied.clone();
+
+        let mut footer = DialogFooter::new()
+            .child(
+                Button::new("fileop-err-retry-btn")
+                    .primary()
+                    .label("Try Again")
+                    .on_click(move |_, window, cx| {
+                        if replied_retry.replace(true) {
+                            return;
+                        }
+                        let cb = on_retry.clone();
+                        window.close_dialog(cx);
+                        window.refresh();
+                        window.defer(cx, move |window, cx| {
+                            (cb)(FileOpErrorAction::TryAgain, window, cx)
+                        });
+                    }),
+            )
+            .child(
+                Button::new("fileop-err-skip-btn")
+                    .outline()
+                    .label("Skip")
+                    .on_click(move |_, window, cx| {
+                        if replied_skip.replace(true) {
+                            return;
+                        }
+                        let cb = on_skip.clone();
+                        window.close_dialog(cx);
+                        window.refresh();
+                        window.defer(cx, move |window, cx| {
+                            (cb)(FileOpErrorAction::Skip, window, cx)
+                        });
+                    }),
+            );
+
+        if show_skip_all {
+            footer = footer.child(
+                Button::new("fileop-err-skip-all-btn")
+                    .outline()
+                    .label("Skip All")
+                    .on_click(move |_, window, cx| {
+                        if replied_skip_all.replace(true) {
+                            return;
+                        }
+                        let cb = on_skip_all.clone();
+                        window.close_dialog(cx);
+                        window.refresh();
+                        window.defer(cx, move |window, cx| {
+                            (cb)(FileOpErrorAction::SkipAll, window, cx)
+                        });
+                    }),
+            );
+        }
+
+        footer = footer.child(
+            Button::new("fileop-err-cancel-btn")
+                .outline()
+                .label("Cancel")
+                .on_click(move |_, window, cx| {
+                    if replied_cancel.replace(true) {
+                        return;
+                    }
+                    let cb = on_cancel.clone();
+                    window.close_dialog(cx);
+                    window.refresh();
+                    window.defer(cx, move |window, cx| {
+                        (cb)(FileOpErrorAction::Cancel, window, cx)
+                    });
+                }),
+        );
+
+        dialog
+            .title(title)
+            .w(px(460.0))
+            .overlay_closable(false)
+            .on_ok(move |_, window, cx| {
+                if replied_ok.replace(true) {
+                    return true;
+                }
+                let cb = on_retry_ok.clone();
+                window.defer(cx, move |window, cx| {
+                    (cb)(FileOpErrorAction::TryAgain, window, cx)
+                });
+                true
+            })
+            .on_close(move |_, window, cx| {
+                if !replied_close.replace(true) {
+                    let cb = on_close.clone();
+                    window.defer(cx, move |window, cx| {
+                        (cb)(FileOpErrorAction::Cancel, window, cx)
+                    });
+                }
+            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px(18.0))
+                                    .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().foreground)
+                                            .child(detail),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(subtitle),
+                                    ),
+                            ),
+                    )
+                    .when_some(item_info, |el, (name, parent)| {
+                        el.child(
+                            v_flex()
+                                .gap_0p5()
+                                .p_2()
+                                .rounded(px(6.0))
+                                .bg(cx.theme().secondary)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(parent),
+                                ),
+                        )
+                    }),
+            )
+            .footer(footer)
+    });
+}
+
+/// Show a confirmation dialog when one or more items are too large for the Recycle Bin,
+/// prompting whether to permanently delete them instead.
+/// WinUI 3 button order: `[Delete Permanently] [Cancel]`.
+pub fn open_too_large_for_recycle_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    paths: Vec<PathBuf>,
+    on_decision: impl Fn(bool, &mut Window, &mut App) + 'static,
+) {
+    let count = paths.len();
+    let title = if count == 1 {
+        "File too large for Recycle Bin".to_string()
+    } else {
+        format!("{count} items too large for Recycle Bin")
+    };
+    let body = if count == 1 {
+        "This item is too large for the Recycle Bin. Do you want to permanently delete it? It cannot be recovered."
+            .to_string()
+    } else {
+        "These items are too large for the Recycle Bin. Do you want to permanently delete them? They cannot be recovered."
+            .to_string()
+    };
+    let previews: Vec<(String, Option<String>)> = paths
+        .iter()
+        .take(5)
+        .map(|p| {
+            let name = item_display_name(p);
+            let size = std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| format_bytes(m.len()));
+            (name, size)
+        })
+        .collect();
+    let remaining = count.saturating_sub(previews.len());
+    let on_decision = Rc::new(on_decision);
+    let replied = Rc::new(std::cell::Cell::new(false));
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let title = title.clone();
+        let body = body.clone();
+        let previews = previews.clone();
+        let on_delete = on_decision.clone();
+        let replied_delete = replied.clone();
+        let on_delete_ok = on_decision.clone();
+        let replied_ok = replied.clone();
+        let on_cancel = on_decision.clone();
+        let replied_cancel = replied.clone();
+        let on_close = on_decision.clone();
+        let replied_close = replied.clone();
+
+        dialog
+            .title(title)
+            .w(px(450.0))
+            .overlay_closable(false)
+            .on_ok(move |_, window, cx| {
+                if replied_ok.replace(true) {
+                    return true;
+                }
+                let cb = on_delete_ok.clone();
+                window.defer(cx, move |window, cx| (cb)(true, window, cx));
+                true
+            })
+            .on_close(move |_, window, cx| {
+                if !replied_close.replace(true) {
+                    let cb = on_close.clone();
+                    window.defer(cx, move |window, cx| (cb)(false, window, cx));
+                }
+            })
+            .child(
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px(18.0))
+                                    .flex_shrink_0()
+                                    .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(cx.theme().foreground)
+                                    .child(body),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(6.0))
+                            .bg(cx.theme().secondary)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .children(previews.into_iter().enumerate().map(|(i, (name, size))| {
+                                h_flex()
+                                    .id(("recycle-large-item", i))
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(cx.theme().foreground)
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .when_some(size, |row, sz| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(sz),
+                                        )
+                                    })
+                            }))
+                            .when(remaining > 0, |list| {
+                                list.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("…and {remaining} more")),
+                                )
+                            }),
+                    ),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("recycle-large-delete-btn")
+                            .danger()
+                            .label("Delete Permanently")
+                            .on_click(move |_, window, cx| {
+                                if replied_delete.replace(true) {
+                                    return;
+                                }
+                                let cb = on_delete.clone();
+                                window.close_dialog(cx);
+                                window.refresh();
+                                window.defer(cx, move |window, cx| (cb)(true, window, cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("recycle-large-cancel-btn")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(move |_, window, cx| {
+                                if replied_cancel.replace(true) {
+                                    return;
+                                }
+                                let cb = on_cancel.clone();
+                                window.close_dialog(cx);
+                                window.refresh();
+                                window.defer(cx, move |window, cx| (cb)(false, window, cx));
                             }),
                     ),
             )

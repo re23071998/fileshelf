@@ -57,6 +57,7 @@ pub struct OpProgressHandle {
     pub bytes: Arc<ByteProgress>,
     pub cancel: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
+    pub waiting_for_prompt: Arc<AtomicBool>,
 }
 
 impl OpProgressHandle {
@@ -173,10 +174,18 @@ struct ProgressWindowView {
 impl ProgressWindowView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.on_window_should_close(cx, |_window, _cx| {
-            if let Ok(guard) = center().ops.lock() {
+            if let Ok(mut guard) = center().ops.lock() {
+                if guard
+                    .iter()
+                    .any(|op| op.waiting_for_prompt.load(Ordering::Relaxed))
+                {
+                    return false;
+                }
                 for op in guard.iter() {
                     op.cancel.store(true, Ordering::Relaxed);
+                    op.finish();
                 }
+                guard.clear();
             }
             center().window_open.store(false, Ordering::SeqCst);
             true
@@ -236,6 +245,8 @@ impl ProgressWindowView {
         let (bytes_done, bytes_total) = op.bytes.get();
         let paused = op.paused.load(Ordering::Relaxed);
         let cancelled = op.cancel.load(Ordering::Relaxed);
+        let waiting_for_prompt = op.waiting_for_prompt.load(Ordering::Relaxed);
+        let controls_disabled = cancelled || waiting_for_prompt;
 
         let pct: f32 = if bytes_total > 0 {
             ((bytes_done as f64 / bytes_total as f64) * 100.0).clamp(0.0, 100.0) as f32
@@ -250,6 +261,8 @@ impl ProgressWindowView {
 
         let detail_line = if cancelled {
             "Stopping…".to_string()
+        } else if waiting_for_prompt {
+            "Waiting for confirmation…".to_string()
         } else if bytes_total > 0 {
             if paused {
                 format!(
@@ -354,7 +367,7 @@ impl ProgressWindowView {
                     .child(
                         Progress::new(("progress-bar", op_id))
                             .value(pct)
-                            .loading(indeterminate && !paused),
+                            .loading(indeterminate && !paused && !waiting_for_prompt),
                     )
                     .child(
                         div()
@@ -376,11 +389,18 @@ impl ProgressWindowView {
                             .h(px(22.0))
                             .rounded_full()
                             .bg(cx.theme().secondary)
-                            .hover(|s| s.bg(cx.theme().accent))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .when(controls_disabled, |el| el.opacity(0.4))
+                            .when(!controls_disabled, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().accent))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        let was = paused_flag.load(Ordering::Relaxed);
+                                        paused_flag.store(!was, Ordering::Relaxed);
+                                    })
+                            })
                             .map(|btn| {
                                 if paused {
                                     btn.pl(px(1.0)).child(
@@ -412,12 +432,6 @@ impl ProgressWindowView {
                                             ),
                                     )
                                 }
-                            })
-                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                                if !cancelled {
-                                    let was = paused_flag.load(Ordering::Relaxed);
-                                    paused_flag.store(!was, Ordering::Relaxed);
-                                }
                             }),
                     )
                     .child(
@@ -427,19 +441,22 @@ impl ProgressWindowView {
                             .h(px(22.0))
                             .rounded_full()
                             .bg(cx.theme().secondary)
-                            .hover(|s| s.bg(cx.theme().danger))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .when(controls_disabled, |el| el.opacity(0.4))
+                            .when(!controls_disabled, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(cx.theme().danger))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                        cancel_flag.store(true, Ordering::Relaxed);
+                                    })
+                            })
                             .child(
                                 Icon::new(IconName::Close)
                                     .size(px(11.0))
                                     .text_color(cx.theme().foreground),
-                            )
-                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                                cancel_flag.store(true, Ordering::Relaxed);
-                            }),
+                            ),
                     ),
             )
     }
@@ -521,6 +538,7 @@ pub fn open_progress_window(
         bytes: Arc::new(ByteProgress::default()),
         cancel: Arc::new(AtomicBool::new(false)),
         paused: Arc::new(AtomicBool::new(false)),
+        waiting_for_prompt: Arc::new(AtomicBool::new(false)),
     };
 
     let row_count = {
@@ -547,6 +565,7 @@ pub fn open_progress_window(
                 appears_transparent: false,
                 ..Default::default()
             }),
+            focus: false,
             is_resizable: false,
             ..Default::default()
         };

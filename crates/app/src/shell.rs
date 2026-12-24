@@ -3900,6 +3900,9 @@ impl Focusable for ExplorerShell {
 
 impl Render for ExplorerShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.is_window_active() && self.window_hwnd != 0 {
+            fe_win::fileops::set_dialog_owner(self.window_hwnd);
+        }
         if let Some(seq) = self.cut_clipboard_seq {
             if fe_win::clipboard::sequence() != seq {
                 self.cut_paths.clear();

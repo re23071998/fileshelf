@@ -2,19 +2,20 @@
 //! New Folder / Empty File / New Folder from Selection, Properties, Copy as Path,
 //! Create Shortcut, Open in Terminal, and Invert Selection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use fe_core::UndoOp;
-use fe_win::{Transfer, clipboard, fileops, shortcut, sta};
+use fe_win::{Transfer, TransferItem, clipboard, fileops, shortcut, sta};
 use gpui_kit::*;
 
 use crate::dialogs::{
     ConflictAction, ConflictItem, ConflictKind, open_confirm_dialog, open_conflict_dialog,
-    open_delete_confirm_dialog, open_error_dialog, open_in_use_dialog, open_low_disk_dialog,
-    open_name_input_dialog, open_new_folder_dialog,
+    open_delete_confirm_dialog, open_error_dialog, open_file_op_error_dialog, open_in_use_dialog,
+    open_low_disk_dialog, open_name_input_dialog, open_new_folder_dialog,
+    open_too_large_for_recycle_dialog,
 };
 use crate::progress_window::{ProgressIconKind, open_progress_window};
 use crate::shell::ExplorerShell;
@@ -391,49 +392,75 @@ impl ExplorerShell {
         if same_dir {
             // Copying into the same folder auto-numbers each copy without prompting.
             let mut reserved = HashSet::new();
-            let plan: Vec<(PathBuf, Option<String>)> = sources
+            let count = sources.len();
+            let items: Vec<TransferItem> = sources
                 .into_iter()
                 .map(|src| {
                     let numbered = unique_numbered_filename(&dest_dir, &src, &mut reserved);
-                    (src, Some(numbered))
+                    TransferItem {
+                        source: src,
+                        dest_dir: dest_dir.clone(),
+                        new_name: Some(numbered),
+                    }
                 })
                 .collect();
-            self.execute_transfer_plan(kind, plan, dest_dir, window, cx);
+            self.execute_transfer_items(kind, items, Vec::new(), dest_dir, count, window, cx);
             return;
         }
 
-        // Detect top-level file and folder collisions in `dest_dir` before starting.
-        let mut conflicts = Vec::new();
-        for src in &sources {
+        // Partition top-level sources into non-conflicting items and collisions.
+        let original_count = sources.len();
+        let mut ready_items = Vec::new();
+        let mut conflicts = VecDeque::new();
+        for src in sources {
             if let Some(name) = src.file_name() {
                 let dest = dest_dir.join(name);
                 if dest.exists() {
-                    let conflict_kind = if src.is_dir() && dest.is_dir() {
+                    let conflict_kind = if is_real_dir(&src) && is_real_dir(&dest) {
                         ConflictKind::Folder
                     } else {
                         ConflictKind::File
                     };
-                    conflicts.push(ConflictItem {
-                        source: src.clone(),
+                    conflicts.push_back(ConflictItem {
+                        source: src,
                         dest,
                         kind: conflict_kind,
+                        rel_folder: None,
                     });
+                    continue;
                 }
             }
+            ready_items.push(TransferItem {
+                source: src,
+                dest_dir: dest_dir.clone(),
+                new_name: None,
+            });
         }
 
         if conflicts.is_empty() {
-            let plan = sources.into_iter().map(|s| (s, None)).collect();
-            self.execute_transfer_plan(kind, plan, dest_dir, window, cx);
+            self.execute_transfer_items(
+                kind,
+                ready_items,
+                Vec::new(),
+                dest_dir,
+                original_count,
+                window,
+                cx,
+            );
             return;
         }
 
+        let total_seen = conflicts.len();
         let resolver = PendingTransferConflicts {
             kind,
-            sources,
             dest_dir,
+            original_count,
+            ready_items,
+            cleanup_empty_dirs: Vec::new(),
+            reserved_per_dir: HashMap::new(),
             conflicts,
-            resolved: Vec::new(),
+            resolved_count: 0,
+            total_seen,
             apply_all_file: None,
             apply_all_folder: None,
         };
@@ -447,64 +474,53 @@ impl ExplorerShell {
         cx: &mut Context<Self>,
     ) {
         // Auto-resolve any conflicts covered by a previous "Apply to all" choice.
-        while pending.resolved.len() < pending.conflicts.len() {
-            let idx = pending.resolved.len();
-            let kind = pending.conflicts[idx].kind;
-            let cached = match kind {
+        while let Some(front) = pending.conflicts.front() {
+            let cached = match front.kind {
                 ConflictKind::File => pending.apply_all_file,
                 ConflictKind::Folder => pending.apply_all_folder,
             };
-            if let Some(action) = cached {
-                pending.resolved.push(action);
-            } else {
+            let Some(action) = cached else {
                 break;
-            }
-        }
-
-        if pending.resolved.len() >= pending.conflicts.len() {
-            let mut reserved = HashSet::new();
-            let mut plan = Vec::with_capacity(pending.sources.len());
-            for src in &pending.sources {
-                if let Some(ci) = pending.conflicts.iter().position(|c| &c.source == src) {
-                    match pending.resolved[ci] {
-                        ConflictAction::Replace | ConflictAction::Merge => {
-                            plan.push((src.clone(), None));
-                        }
-                        ConflictAction::KeepBoth => {
-                            let numbered =
-                                unique_numbered_filename(&pending.dest_dir, src, &mut reserved);
-                            plan.push((src.clone(), Some(numbered)));
-                        }
-                        ConflictAction::Cancel => {
-                            if self.dry_run {
-                                self.note_dry_run("Cancelled transfer at conflict prompt", cx);
-                            }
-                            return;
-                        }
-                    }
-                } else {
-                    plan.push((src.clone(), None));
+            };
+            let conflict = pending.conflicts.pop_front().unwrap();
+            if action == ConflictAction::Cancel {
+                if self.dry_run {
+                    self.note_dry_run("Cancelled transfer at conflict prompt", cx);
                 }
+                return;
             }
-            self.execute_transfer_plan(pending.kind, plan, pending.dest_dir, window, cx);
-            return;
+            pending.apply_decision(conflict, action);
         }
 
-        let idx = pending.resolved.len();
-        let total = pending.conflicts.len();
-        let current = pending.conflicts[idx].clone();
-        let remaining_same_kind = pending.conflicts[idx..]
+        let Some(current) = pending.conflicts.pop_front() else {
+            self.execute_transfer_items(
+                pending.kind,
+                pending.ready_items,
+                pending.cleanup_empty_dirs,
+                pending.dest_dir,
+                pending.original_count,
+                window,
+                cx,
+            );
+            return;
+        };
+
+        let idx = pending.resolved_count;
+        let total = pending.total_seen;
+        let remaining_same_kind = 1 + pending
+            .conflicts
             .iter()
             .filter(|c| c.kind == current.kind)
             .count();
         let show_apply_all = remaining_same_kind > 1;
         let shell_entity = cx.entity().clone();
         let pending_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(pending)));
+        let current_for_cb = current.clone();
 
         open_conflict_dialog(
             window,
             cx,
-            current.clone(),
+            current,
             idx,
             total,
             show_apply_all,
@@ -521,12 +537,12 @@ impl ExplorerShell {
                     return;
                 }
                 if apply_all {
-                    match current.kind {
+                    match current_for_cb.kind {
                         ConflictKind::File => pending.apply_all_file = Some(action),
                         ConflictKind::Folder => pending.apply_all_folder = Some(action),
                     }
                 }
-                pending.resolved.push(action);
+                pending.apply_decision(current_for_cb.clone(), action);
                 shell_entity.update(cx, |shell, cx| {
                     shell.step_conflict_resolution(pending, window, cx);
                 });
@@ -534,18 +550,20 @@ impl ExplorerShell {
         );
     }
 
-    fn execute_transfer_plan(
+    fn execute_transfer_items(
         &mut self,
         kind: Transfer,
-        plan: Vec<(PathBuf, Option<String>)>,
+        items: Vec<TransferItem>,
+        cleanup_empty_dirs: Vec<PathBuf>,
         dest_dir: PathBuf,
+        original_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if plan.is_empty() {
+        if items.is_empty() && cleanup_empty_dirs.is_empty() {
             return;
         }
-        let sources: Vec<PathBuf> = plan.iter().map(|(s, _)| s.clone()).collect();
+        let sources: Vec<PathBuf> = items.iter().map(|it| it.source.clone()).collect();
         let verb = if kind == Transfer::Copy {
             "Copying"
         } else {
@@ -555,8 +573,8 @@ impl ExplorerShell {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| dest_dir.to_string_lossy().into_owned());
-        let count = sources.len();
-        let title = if count == 1 {
+        let count = original_count.max(items.len());
+        let title = if count == 1 && !sources.is_empty() {
             let item_name = sources[0]
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -569,20 +587,20 @@ impl ExplorerShell {
             Transfer::Copy => ProgressIconKind::Copy,
             Transfer::Move => ProgressIconKind::Move,
         };
-        let icon_path = (count == 1).then(|| sources[0].clone());
+        let icon_path = (count == 1).then(|| sources.first().cloned()).flatten();
         let subtitle = "Calculating…".to_string();
         let progress = open_progress_window(icon_kind, icon_path, title, subtitle, cx);
         let mut tracker = progress.into_tracker();
         if !self.dry_run {
             if let Some(t) = std::sync::Arc::get_mut(&mut tracker) {
-                attach_resilience_callbacks(t, window, cx);
+                attach_resilience_callbacks(t, progress.waiting_for_prompt.clone(), window, cx);
             }
         }
         let tracker_for_results = tracker.clone();
 
         if self.dry_run {
             let dest_display = dest_dir.display().to_string();
-            let renamed_count = plan.iter().filter(|(_, n)| n.is_some()).count();
+            let renamed_count = items.iter().filter(|it| it.new_name.is_some()).count();
             cx.spawn_in(window, async move |this, cx| {
                 let completed = cx
                     .background_executor()
@@ -592,7 +610,7 @@ impl ExplorerShell {
                 let _ = this.update_in(cx, |shell, _, cx| {
                     if kind == Transfer::Move {
                         shell.cut_paths.clear();
-                    shell.cut_clipboard_seq = None;
+                        shell.cut_clipboard_seq = None;
                     }
                     let summary = if completed {
                         if renamed_count > 0 {
@@ -621,7 +639,7 @@ impl ExplorerShell {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    fileops::transfer_tracked_plan(kind, &plan, &dest_dir, tracker)
+                    fileops::transfer_tracked_items(kind, &items, &cleanup_empty_dirs, tracker)
                 })
                 .await;
             progress.finish();
@@ -660,7 +678,9 @@ impl ExplorerShell {
                     }
                     Err(err) => {
                         shell.reload_all_panes(cx);
-                        open_error_dialog(window, cx, format!("{verb} Failed"), err.to_string());
+                        if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
+                            open_error_dialog(window, cx, format!("{verb} Failed"), err.to_string());
+                        }
                     }
                 }
             });
@@ -962,7 +982,7 @@ impl ExplorerShell {
         let mut tracker = progress.into_tracker();
         if !self.dry_run {
             if let Some(t) = std::sync::Arc::get_mut(&mut tracker) {
-                attach_resilience_callbacks(t, window, cx);
+                attach_resilience_callbacks(t, progress.waiting_for_prompt.clone(), window, cx);
             }
         }
         let tracker_for_results = tracker.clone();
@@ -1014,7 +1034,9 @@ impl ExplorerShell {
                 }
                 Err(err) => {
                     shell.reload_all_panes(cx);
-                    open_error_dialog(window, cx, "Delete Failed", err.to_string());
+                    if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
+                        open_error_dialog(window, cx, "Delete Failed", err.to_string());
+                    }
                 }
             });
         })
@@ -1225,7 +1247,14 @@ impl ExplorerShell {
                                 });
                             }
                             Err(err) => {
-                                open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                                if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
+                                    open_error_dialog(
+                                        window,
+                                        cx,
+                                        "New Folder Failed",
+                                        err.to_string(),
+                                    );
+                                }
                             }
                         });
                         return;
@@ -1244,7 +1273,9 @@ impl ExplorerShell {
                             });
                         }
                         Err(err) => {
-                            open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                            if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
+                                open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                            }
                         }
                     });
                 })
@@ -1281,12 +1312,7 @@ impl ExplorerShell {
                         .background_executor()
                         .spawn(async move {
                             if name.contains('.') {
-                                let target = dir.join(&name);
-                                std::fs::OpenOptions::new()
-                                    .write(true)
-                                    .create_new(true)
-                                    .open(&target)?;
-                                Ok(target)
+                                fileops::new_file(&dir, &name)
                             } else {
                                 fileops::new_text_file(&dir, &name)
                             }
@@ -1300,7 +1326,9 @@ impl ExplorerShell {
                             });
                         }
                         Err(err) => {
-                            open_error_dialog(window, cx, "New File Failed", err.to_string());
+                            if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
+                                open_error_dialog(window, cx, "New File Failed", err.to_string());
+                            }
                         }
                     });
                 })
@@ -1497,12 +1525,147 @@ impl ExplorerShell {
 
 struct PendingTransferConflicts {
     kind: Transfer,
-    sources: Vec<PathBuf>,
     dest_dir: PathBuf,
-    conflicts: Vec<ConflictItem>,
-    resolved: Vec<ConflictAction>,
+    original_count: usize,
+    ready_items: Vec<TransferItem>,
+    cleanup_empty_dirs: Vec<PathBuf>,
+    reserved_per_dir: HashMap<PathBuf, HashSet<String>>,
+    conflicts: VecDeque<ConflictItem>,
+    resolved_count: usize,
+    total_seen: usize,
     apply_all_file: Option<ConflictAction>,
     apply_all_folder: Option<ConflictAction>,
+}
+
+impl PendingTransferConflicts {
+    fn apply_decision(&mut self, conflict: ConflictItem, action: ConflictAction) {
+        self.resolved_count += 1;
+        match action {
+            ConflictAction::Replace => {
+                let parent = conflict
+                    .dest
+                    .parent()
+                    .unwrap_or(&self.dest_dir)
+                    .to_path_buf();
+                self.ready_items.push(TransferItem {
+                    source: conflict.source,
+                    dest_dir: parent,
+                    new_name: None,
+                });
+            }
+            ConflictAction::KeepBoth => {
+                let parent = conflict
+                    .dest
+                    .parent()
+                    .unwrap_or(&self.dest_dir)
+                    .to_path_buf();
+                let reserved = self.reserved_per_dir.entry(parent.clone()).or_default();
+                let numbered = unique_numbered_filename(&parent, &conflict.source, reserved);
+                self.ready_items.push(TransferItem {
+                    source: conflict.source,
+                    dest_dir: parent,
+                    new_name: Some(numbered),
+                });
+            }
+            ConflictAction::Merge => {
+                let mut nested_conflicts = Vec::new();
+                expand_folder_merge(
+                    &conflict.source,
+                    &conflict.dest,
+                    &self.dest_dir,
+                    0,
+                    &mut self.ready_items,
+                    &mut nested_conflicts,
+                    &mut self.cleanup_empty_dirs,
+                );
+                self.total_seen += nested_conflicts.len();
+                for nested in nested_conflicts.into_iter().rev() {
+                    self.conflicts.push_front(nested);
+                }
+            }
+            ConflictAction::Cancel => {}
+        }
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
+const MAX_MERGE_DEPTH: usize = 32;
+
+/// Recursively expand a merged `(src_dir, dst_dir)` pair into non-conflicting `TransferItem`s
+/// and file-level `ConflictItem`s so nested conflicts inside merged folders are surfaced
+/// through `open_conflict_dialog`.
+fn expand_folder_merge(
+    src_dir: &Path,
+    dst_dir: &Path,
+    root_dest: &Path,
+    depth: usize,
+    ready_items: &mut Vec<TransferItem>,
+    nested_conflicts: &mut Vec<ConflictItem>,
+    cleanup_empty_dirs: &mut Vec<PathBuf>,
+) {
+    cleanup_empty_dirs.push(src_dir.to_path_buf());
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return;
+    };
+    let rel_folder = dst_dir
+        .strip_prefix(root_dest)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty());
+
+    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    children.sort();
+
+    for child_src in children {
+        let Some(name) = child_src.file_name() else {
+            continue;
+        };
+        let child_dst = dst_dir.join(name);
+        // Use symlink_metadata so broken symlinks at child_dst are treated as existing conflicts.
+        if std::fs::symlink_metadata(&child_dst).is_err() {
+            ready_items.push(TransferItem {
+                source: child_src,
+                dest_dir: dst_dir.to_path_buf(),
+                new_name: None,
+            });
+        } else if depth < MAX_MERGE_DEPTH && is_real_dir(&child_src) && is_real_dir(&child_dst) {
+            expand_folder_merge(
+                &child_src,
+                &child_dst,
+                root_dest,
+                depth + 1,
+                ready_items,
+                nested_conflicts,
+                cleanup_empty_dirs,
+            );
+        } else {
+            let kind = if is_real_dir(&child_src) && is_real_dir(&child_dst) {
+                ConflictKind::Folder
+            } else {
+                ConflictKind::File
+            };
+            nested_conflicts.push(ConflictItem {
+                source: child_src,
+                dest: child_dst,
+                kind,
+                rel_folder: rel_folder.clone(),
+            });
+        }
+    }
 }
 
 /// Compute a unique numbered filename (`name (2).ext`, `name (3).ext`, …) inside `dest_dir`,
@@ -1608,12 +1771,42 @@ enum ResiliencePrompt {
         free: u64,
         reply: std::sync::mpsc::SyncSender<fe_win::NoRoom>,
     },
+    FileError {
+        error: fe_win::FileOpError,
+        reply: std::sync::mpsc::SyncSender<fe_win::FileOpErrorAction>,
+    },
+    TooLargeForRecycle {
+        paths: Vec<PathBuf>,
+        reply: std::sync::mpsc::SyncSender<bool>,
+    },
 }
 
-fn attach_resilience_callbacks(tracker: &mut fe_win::Tracker, window: &mut Window, cx: &mut App) {
+struct PromptWaitGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl PromptWaitGuard {
+    fn enter(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag.clone())
+    }
+}
+
+impl Drop for PromptWaitGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+fn attach_resilience_callbacks(
+    tracker: &mut fe_win::Tracker,
+    waiting_for_prompt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (tx, rx) = crossbeam_channel::unbounded::<ResiliencePrompt>();
     let tx_in_use = tx.clone();
+    let wait_in_use = waiting_for_prompt.clone();
     tracker.in_use = Some(Box::new(move |items, held| {
+        let _guard = PromptWaitGuard::enter(&wait_in_use);
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<bool>(1);
         if tx_in_use
             .send(ResiliencePrompt::InUse {
@@ -1628,9 +1821,12 @@ fn attach_resilience_callbacks(tracker: &mut fe_win::Tracker, window: &mut Windo
         reply_rx.recv().unwrap_or(false)
     }));
 
+    let tx_no_room = tx.clone();
+    let wait_no_room = waiting_for_prompt.clone();
     tracker.no_room = Some(Box::new(move |dest, needed, free| {
+        let _guard = PromptWaitGuard::enter(&wait_no_room);
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<fe_win::NoRoom>(1);
-        if tx
+        if tx_no_room
             .send(ResiliencePrompt::NoRoom {
                 dest: dest.to_path_buf(),
                 needed,
@@ -1644,11 +1840,48 @@ fn attach_resilience_callbacks(tracker: &mut fe_win::Tracker, window: &mut Windo
         reply_rx.recv().unwrap_or(fe_win::NoRoom::Cancel)
     }));
 
+    let tx_error = tx.clone();
+    let wait_error = waiting_for_prompt.clone();
+    tracker.on_error = Some(Box::new(move |error| {
+        let _guard = PromptWaitGuard::enter(&wait_error);
+        let (reply_tx, reply_rx) =
+            std::sync::mpsc::sync_channel::<fe_win::FileOpErrorAction>(1);
+        if tx_error
+            .send(ResiliencePrompt::FileError {
+                error: error.clone(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return fe_win::FileOpErrorAction::Cancel;
+        }
+        reply_rx.recv().unwrap_or(fe_win::FileOpErrorAction::Cancel)
+    }));
+
+    let wait_recycle = waiting_for_prompt;
+    tracker.too_large_for_recycle = Some(Box::new(move |paths| {
+        let _guard = PromptWaitGuard::enter(&wait_recycle);
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        if tx
+            .send(ResiliencePrompt::TooLargeForRecycle {
+                paths: paths.to_vec(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.recv().unwrap_or(false)
+    }));
+
     window
         .spawn(cx, async move |cx| {
             loop {
                 let rx_bg = rx.clone();
-                let prompt = cx.background_executor().spawn(async move { rx_bg.recv().ok() }).await;
+                let prompt = cx
+                    .background_executor()
+                    .spawn(async move { rx_bg.recv().ok() })
+                    .await;
                 let Some(prompt) = prompt else {
                     break;
                 };
@@ -1666,6 +1899,16 @@ fn attach_resilience_callbacks(tracker: &mut fe_win::Tracker, window: &mut Windo
                     } => {
                         open_low_disk_dialog(window, cx, dest, needed, free, move |choice, _, _| {
                             let _ = reply.send(choice);
+                        });
+                    }
+                    ResiliencePrompt::FileError { error, reply } => {
+                        open_file_op_error_dialog(window, cx, error, move |choice, _, _| {
+                            let _ = reply.send(choice);
+                        });
+                    }
+                    ResiliencePrompt::TooLargeForRecycle { paths, reply } => {
+                        open_too_large_for_recycle_dialog(window, cx, paths, move |perm, _, _| {
+                            let _ = reply.send(perm);
                         });
                     }
                 });

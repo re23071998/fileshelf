@@ -101,7 +101,22 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - Disc images (`.iso`/`.img`): native Windows mount/eject (`fe_win::mount_disc_image` / `eject_drive`) plus `fe_archive::iso` (`hadris-iso` / `hadris-udf`) with 256 KB buffered reads and `Only::may_descend` subtree pruning for selective extraction.
   - Archive browsing & temp I/O hardening (`archive_view.rs`): LRU + entry-budgeted listing cache (`8` archives / `250k` entries) with pre-normalized `/` paths (zero per-entry allocation when browsing subfolders), deterministic `(archive_path, mtime)` temp-extraction reuse to avoid redundant SSD writes on repeat opens, and background `clean_temp_async()` pruning.
 	
-### Priority 3 — Navigation, Selection & Drag-and-Drop Polish
+### Priority 3 — Native Dialog Parity & Custom Properties Window (Next Up)
+
+- [ ] **Custom Properties Window (`Alt+Enter`)**
+  - **General tab**: shell icon, editable filename, Type, Opens with (+ Change…), Location, live async recursive **Size / Size on disk** + file/folder counts (with multi-selection totals), Created / Modified / Accessed timestamps, editable attributes (`Read-only`, `Hidden`), and an **Unblock** toggle when a `Zone.Identifier` stream is present.
+  - **Details tab**: full `IPropertyStore` metadata table (media, EXIF, document fields) reusing `fe_win::props`.
+  - **Shortcut tab** (for `.lnk` files): Target, Start in, Comment, Run mode, and *Open File Location*.
+  - **Native escape hatch**: *System Properties…* button (or `Shift+Alt+Enter`) to still open Windows' native Properties sheet for NTFS Security / Digital Signatures / Previous Versions.
+- [x] **Remaining File Operation Dialogs & Explorer Fallbacks**
+  - **Mid-batch File Operation Error dialog** (`Try Again` / `Skip` / `Skip All` / `Cancel`) for Access Denied, Path Too Long, Read-Only / System file, and Destination Unavailable / disconnected drive via `open_file_op_error_dialog` and `Tracker.on_error` (keeping `FOF_NOERRORUI` enabled instead of surfacing Explorer's native error dialog).
+  - **File Too Large for Recycle Bin** confirmation dialog (`open_too_large_for_recycle_dialog` + `Tracker.too_large_for_recycle`, prompting `Delete Permanently` / `Cancel` instead of falling back to Explorer's prompt).
+  - **Nested Folder Merge Conflicts**: recursively expands merged folders into per-destination `TransferItem` plans and surfaces file-level conflicts inside merged folders through `open_conflict_dialog` with relative folder context.
+  - **Shell `NewItem` & UAC elevation hardening (`new_item_by_shell` / `new_folder_in_shell` / `run_batch_quietly` / `rename`)**: runs a quiet `FOF_NOERRORUI` pass first and retries once with `FOFX_SHOWELEVATIONPROMPT` (without `FOF_NOERRORUI`) only on `needs_rights`, registers the active window via `set_dialog_owner` + `AllowSetForegroundWindow` with a non-focus-stealing progress window so UAC stays in front, clears stale pre-elevation progress-sink failures on elevated `S_OK`, handles `COPYENGINE_E_CANCELLED` (`0x80270001`) / `COPYENGINE_E_REQUIRES_ELEVATION` (`0x80270002`), and guards `0x8027xxxx` against bogus NAP error text.
+  - **File-op security hardening**: single-component & reserved-device-name validation (`validate_single_name`), reparse-point/junction guards in `new_folders`, `remove_device_named`, and `expand_folder_merge` (plus broken-symlink conflict detection and `MAX_MERGE_DEPTH = 32`), Recycle Bin capacity guard even without a prompt callback (preventing silent permanent delete on Undo), `wt.exe` launched via `.current_dir` + `-d .` to prevent `;` command-line splitting, and case-insensitive temp-path filtering in `add_to_recent`.
+  - **Open With chooser**: intentionally keeps Windows' native `SHOpenWithDialog` on *Choose another app…*.
+
+### Priority 4 — Optional Navigation, UI Completeness & Polish
 
 - [ ] **Type-Ahead Jump-to-Item**
   - Typing characters while the file list has focus jumps selection to the first item starting with that prefix (with ~700 ms reset timeout), matching File Explorer.
@@ -110,9 +125,6 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **Expandable folder tree** in the sidebar under Quick Access / Drives (`rf-core::navtree` + `rf-win::tree_watch`).
   - **Network / SMB discovery** (`rf-win::network` / `neighbours`) and mapped network drives.
   - **Safely Eject / Remove** action on removable USB drives (`rf-win::device_eject`) + capacity bar on drive rows.
-
-### Priority 4 — UI Completeness & Customization
-
 - [ ] **Wire Remaining UI Placeholders**
   - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
   - `Customize View…` (**Icons, Large Icons & Small Icons done** — live icon size, grid spacing, and Small Icons horizontal spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).

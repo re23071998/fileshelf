@@ -63,7 +63,7 @@ pub fn add_to_recent(path: &Path) {
         return;
     }
     let temp = std::env::temp_dir();
-    if path.starts_with(&temp) {
+    if crate::fileops::name_inside(path, &temp) {
         return;
     }
     let w = shell_name(path);
@@ -163,7 +163,12 @@ pub fn open_in_terminal(dir: &Path) -> anyhow::Result<()> {
         .or_else(|| dir_str.strip_prefix(r"\\?\").map(str::to_string))
         .unwrap_or_else(|| dir_str.into_owned());
 
-    if Command::new("wt.exe").args(["-d", &clean]).spawn().is_ok() {
+    if Command::new("wt.exe")
+        .current_dir(&clean)
+        .args(["-d", "."])
+        .spawn()
+        .is_ok()
+    {
         return Ok(());
     }
     if Command::new("pwsh.exe")

@@ -2,6 +2,7 @@
 //! elevation retries, and Windows 11 edge-case handling.
 //! All operations are blocking — invoke from a worker thread.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
@@ -12,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, HWND};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    GetFullPathNameW, MOVE_FILE_FLAGS, MoveFileExW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, GetDiskFreeSpaceExW, GetFullPathNameW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
@@ -25,7 +27,9 @@ use windows::Win32::UI::Shell::{
     IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
     SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, GetShellWindow, IsWindow,
+};
 use windows::core::PCWSTR;
 use windows_core::{HRESULT, Ref, implement};
 
@@ -145,6 +149,56 @@ pub enum NoRoom {
     Cancel,
 }
 
+/// High-level category for a mid-batch file operation error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileOpErrorKind {
+    AccessDenied,
+    PathTooLong,
+    ReadOnlyOrSystem,
+    DestinationUnavailable,
+    Other,
+}
+
+/// Details about a single failing item during a tracked file operation.
+#[derive(Debug, Clone)]
+pub struct FileOpError {
+    pub op: Op,
+    pub kind: FileOpErrorKind,
+    pub path: Option<PathBuf>,
+    pub detail: String,
+    pub hresult: i32,
+    pub remaining: usize,
+}
+
+/// User decision returned from the mid-batch file operation error dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOpErrorAction {
+    TryAgain,
+    Skip,
+    SkipAll,
+    Cancel,
+}
+
+/// Returned when the user cancels a native UAC elevation prompt or shell confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserCancelled;
+
+impl std::fmt::Display for UserCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The operation was cancelled.")
+    }
+}
+
+impl std::error::Error for UserCancelled {}
+
+/// A single item in a resolved multi-destination transfer plan (supporting nested folder merges).
+#[derive(Debug, Clone)]
+pub struct TransferItem {
+    pub source: PathBuf,
+    pub dest_dir: PathBuf,
+    pub new_name: Option<String>,
+}
+
 /// Returned when a folder is asked to be copied/moved into itself or one of its own subfolders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntoOwnFolder {
@@ -221,16 +275,34 @@ fn supervise<T: Send + 'static>(
     life: Arc<Life>,
     job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
+    supervise_cancellable(op, life, None, job)
+}
+
+fn supervise_cancellable<T: Send + 'static>(
+    op: Op,
+    life: Arc<Life>,
+    cancel: Option<Arc<AtomicBool>>,
+    job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<anyhow::Result<T>>(1);
     std::thread::Builder::new()
         .name(format!("fe-fileop-{op:?}"))
         .spawn(move || {
             let _ = tx.send(job());
         })?;
+    let mut cancelled_at: Option<Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(res) => return res,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(ref c) = cancel
+                    && c.load(Ordering::Relaxed)
+                {
+                    let started = *cancelled_at.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= Duration::from_secs(2) {
+                        return Err(UserCancelled.into());
+                    }
+                }
                 if life.stalled() {
                     return Err(EngineStalled {
                         op,
@@ -271,6 +343,9 @@ pub fn new_op(flags: u32) -> anyhow::Result<IFileOperation> {
             let _ = unsafe { op.SetOwnerWindow(hwnd) };
         }
     }
+    if (flags & FOFX_SHOWELEVATIONPROMPT.0) != 0 || (flags & FOF_NOERRORUI.0 as u32) == 0 {
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
     Ok(op)
 }
 
@@ -305,6 +380,8 @@ pub struct Tracker {
     pub paused: Arc<AtomicBool>,
     /// `(source, created_or_recycle_path)` pairs for building undo records.
     pub results: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
+    /// Normalized lowercase keys of source paths that succeeded in the current operation.
+    pub succeeded: std::sync::Mutex<HashSet<String>>,
     pub failures: std::sync::Mutex<Vec<(HRESULT, Option<PathBuf>)>>,
     pub limit: AtomicU64,
     pub verify: AtomicU8,
@@ -312,6 +389,12 @@ pub struct Tracker {
     pub in_use: Option<Box<dyn Fn(&[PathBuf], Held) -> bool + Send + Sync>>,
     #[allow(clippy::type_complexity)]
     pub no_room: Option<Box<dyn Fn(&Path, u64, u64) -> NoRoom + Send + Sync>>,
+    /// Mid-batch error callback (`Try Again` / `Skip` / `Skip All` / `Cancel`).
+    #[allow(clippy::type_complexity)]
+    pub on_error: Option<Box<dyn Fn(&FileOpError) -> FileOpErrorAction + Send + Sync>>,
+    /// Confirmation callback when items are too large for the Recycle Bin (`true` = permanently delete).
+    #[allow(clippy::type_complexity)]
+    pub too_large_for_recycle: Option<Box<dyn Fn(&[PathBuf]) -> bool + Send + Sync>>,
     pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
 }
 
@@ -326,11 +409,14 @@ impl Tracker {
             cancel,
             paused: Default::default(),
             results: Default::default(),
+            succeeded: Default::default(),
             failures: Default::default(),
             limit: Default::default(),
             verify: Default::default(),
             in_use: None,
             no_room: None,
+            on_error: None,
+            too_large_for_recycle: None,
             retitle: None,
         }
     }
@@ -384,7 +470,19 @@ impl Sink {
                 .push((hr, fs_path(src)));
             return;
         }
-        if let (Some(a), Some(b)) = (fs_path(src), fs_path(created)) {
+        let src_path = fs_path(src);
+        if let Some(ref a) = src_path {
+            let key = plain_key(a);
+            self.tracker.succeeded.lock().unwrap().insert(key.clone());
+            // IFileOperation fires Post*Item with ACCESS_DENIED before UAC and again with
+            // S_OK after elevation succeeds — clear the stale pre-elevation failure.
+            self.tracker
+                .failures
+                .lock()
+                .unwrap()
+                .retain(|(_, p)| p.as_deref().map(plain_key).as_deref() != Some(key.as_str()));
+        }
+        if let (Some(a), Some(b)) = (src_path, fs_path(created)) {
             self.tracker.results.lock().unwrap().push((a, b));
         }
     }
@@ -501,13 +599,24 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PostNewItem(
         &self,
         _f: u32,
-        _d: Ref<IShellItem>,
+        d: Ref<IShellItem>,
         _n: &PCWSTR,
         _t: &PCWSTR,
         _a: u32,
-        _hr: HRESULT,
+        hr: HRESULT,
         _c: Ref<IShellItem>,
     ) -> windows_core::Result<()> {
+        let dir_path = fs_path(d);
+        if hr.is_err() {
+            self.tracker.failures.lock().unwrap().push((hr, dir_path));
+        } else if let Some(ref p) = dir_path {
+            let key = plain_key(p);
+            self.tracker
+                .failures
+                .lock()
+                .unwrap()
+                .retain(|(_, fp)| fp.as_deref().map(plain_key).as_deref() != Some(key.as_str()));
+        }
         self.check()
     }
     fn UpdateProgress(&self, total: u32, done: u32) -> windows_core::Result<()> {
@@ -570,62 +679,470 @@ pub fn in_use(hr: HRESULT) -> bool {
 }
 
 fn declined(hr: HRESULT) -> bool {
-    hr == ERROR_CANCELLED.to_hresult() || hr == COPYENGINE_E_USER_CANCELLED
+    const COPYENGINE_E_CANCELLED: HRESULT = HRESULT(0x80270001_u32 as i32);
+    hr == ERROR_CANCELLED.to_hresult()
+        || hr == COPYENGINE_E_USER_CANCELLED
+        || hr == COPYENGINE_E_CANCELLED
+}
+
+fn elevation_required(hr: HRESULT) -> bool {
+    const COPYENGINE_E_REQUIRES_ELEVATION: HRESULT = HRESULT(0x80270002_u32 as i32);
+    hr == COPYENGINE_E_REQUIRES_ELEVATION || hr == HRESULT(0x800702E4_u32 as i32)
 }
 
 fn needs_rights(hr: HRESULT) -> bool {
-    hr == COPYENGINE_E_ACCESS_DENIED_SRC
+    elevation_required(hr)
+        || hr == COPYENGINE_E_ACCESS_DENIED_SRC
         || hr == COPYENGINE_E_ACCESS_DENIED_DEST
         || hr == HRESULT(0x80070005_u32 as i32)
-        || hr == HRESULT(0x800702E4_u32 as i32)
 }
 
+/// Returns `true` when `IFileOperation` failed because an item is too large for the Recycle Bin
+/// or the Recycle Bin cannot accept it.
+pub fn too_large_for_recycle(hr: HRESULT) -> bool {
+    const COPYENGINE_E_RECYCLE_BIN_NOT_FOUND: HRESULT = HRESULT(0x80270035_u32 as i32);
+    const COPYENGINE_E_RECYCLE_SIZE_EXCEEDED: HRESULT = HRESULT(0x80270036_u32 as i32);
+    const COPYENGINE_E_RECYCLE_FORCE_NUKE: HRESULT = HRESULT(0x80270038_u32 as i32);
+    [
+        COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+        COPYENGINE_E_RECYCLE_SIZE_EXCEEDED,
+        COPYENGINE_E_RECYCLE_FORCE_NUKE,
+    ]
+    .contains(&hr)
+}
+
+/// Returns `true` when an operation failed due to insufficient disk space.
+pub fn disk_full(hr: HRESULT) -> bool {
+    const COPYENGINE_E_DISK_FULL: HRESULT = HRESULT(0x80270012_u32 as i32);
+    const COPYENGINE_E_DISK_FULL_CLEAN: HRESULT = HRESULT(0x80270013_u32 as i32);
+    const ERROR_DISK_FULL_HR: HRESULT = HRESULT(0x80070070_u32 as i32);
+    const ERROR_HANDLE_DISK_FULL_HR: HRESULT = HRESULT(0x80070027_u32 as i32);
+    [
+        COPYENGINE_E_DISK_FULL,
+        COPYENGINE_E_DISK_FULL_CLEAN,
+        ERROR_DISK_FULL_HR,
+        ERROR_HANDLE_DISK_FULL_HR,
+    ]
+    .contains(&hr)
+}
+
+/// Classify a Windows `HRESULT` from `IFileOperation` into a user-facing error category and message.
+pub fn classify_error(hr: HRESULT, path: Option<&Path>) -> (FileOpErrorKind, String) {
+    const COPYENGINE_E_PATH_TOO_DEEP_DEST: HRESULT = HRESULT(0x8027000D_u32 as i32);
+    const COPYENGINE_E_PATH_TOO_DEEP_SRC: HRESULT = HRESULT(0x80270016_u32 as i32);
+    const ERROR_FILENAME_EXCED_RANGE_HR: HRESULT = HRESULT(0x800700CE_u32 as i32);
+    const ERROR_INVALID_NAME_HR: HRESULT = HRESULT(0x8007007B_u32 as i32);
+
+    const ERROR_WRITE_PROTECT_HR: HRESULT = HRESULT(0x80070013_u32 as i32);
+    const COPYENGINE_E_DEST_IS_RO_CD: i32 = 0x80270019_u32 as i32;
+    const COPYENGINE_E_DEST_IS_R_DVD: i32 = 0x8027001E_u32 as i32;
+
+    const COPYENGINE_E_CANT_REACH_SOURCE: HRESULT = HRESULT(0x80270031_u32 as i32);
+    const COPYENGINE_E_NET_DISCONNECT_SRC: HRESULT = HRESULT(0x80270032_u32 as i32);
+    const COPYENGINE_E_NET_DISCONNECT_DEST: HRESULT = HRESULT(0x80270033_u32 as i32);
+    const ERROR_PATH_NOT_FOUND_HR: HRESULT = HRESULT(0x80070003_u32 as i32);
+    const ERROR_INVALID_DRIVE_HR: HRESULT = HRESULT(0x8007000F_u32 as i32);
+    const ERROR_NOT_READY_HR: HRESULT = HRESULT(0x80070015_u32 as i32);
+    const ERROR_BAD_NETPATH_HR: HRESULT = HRESULT(0x80070035_u32 as i32);
+    const ERROR_DEV_NOT_EXIST_HR: HRESULT = HRESULT(0x80070037_u32 as i32);
+    const ERROR_UNEXP_NET_ERR_HR: HRESULT = HRESULT(0x8007003B_u32 as i32);
+    const ERROR_NETNAME_DELETED_HR: HRESULT = HRESULT(0x80070040_u32 as i32);
+    const ERROR_NETWORK_UNREACHABLE_HR: HRESULT = HRESULT(0x800704CF_u32 as i32);
+
+    if [
+        COPYENGINE_E_PATH_TOO_DEEP_DEST,
+        COPYENGINE_E_PATH_TOO_DEEP_SRC,
+        ERROR_FILENAME_EXCED_RANGE_HR,
+        ERROR_INVALID_NAME_HR,
+    ]
+    .contains(&hr)
+    {
+        return (
+            FileOpErrorKind::PathTooLong,
+            "The file path is too long or contains characters not supported by the destination."
+                .to_string(),
+        );
+    }
+
+    let is_ro_media = hr == ERROR_WRITE_PROTECT_HR
+        || (hr.0 >= COPYENGINE_E_DEST_IS_RO_CD && hr.0 <= COPYENGINE_E_DEST_IS_R_DVD);
+    if is_ro_media {
+        return (
+            FileOpErrorKind::ReadOnlyOrSystem,
+            "The destination volume or media is write-protected or read-only.".to_string(),
+        );
+    }
+
+    if needs_rights(hr) {
+        if let Some(p) = path
+            && let Ok(meta) = std::fs::symlink_metadata(p)
+        {
+            let attrs = meta.file_attributes();
+            let ro_or_sys = (attrs & FILE_ATTRIBUTE_READONLY.0 != 0)
+                || (attrs & FILE_ATTRIBUTE_SYSTEM.0 != 0);
+            if ro_or_sys {
+                return (
+                    FileOpErrorKind::ReadOnlyOrSystem,
+                    "This item is marked read-only or is a protected system file.".to_string(),
+                );
+            }
+        }
+        return (
+            FileOpErrorKind::AccessDenied,
+            "Access was denied. You may need administrator permission or the file's permissions may prevent this action."
+                .to_string(),
+        );
+    }
+
+    if [
+        COPYENGINE_E_CANT_REACH_SOURCE,
+        COPYENGINE_E_NET_DISCONNECT_SRC,
+        COPYENGINE_E_NET_DISCONNECT_DEST,
+        ERROR_PATH_NOT_FOUND_HR,
+        ERROR_INVALID_DRIVE_HR,
+        ERROR_NOT_READY_HR,
+        ERROR_BAD_NETPATH_HR,
+        ERROR_DEV_NOT_EXIST_HR,
+        ERROR_UNEXP_NET_ERR_HR,
+        ERROR_NETNAME_DELETED_HR,
+        ERROR_NETWORK_UNREACHABLE_HR,
+    ]
+    .contains(&hr)
+    {
+        return (
+            FileOpErrorKind::DestinationUnavailable,
+            "The drive or network location is unavailable or has been disconnected.".to_string(),
+        );
+    }
+
+    // Facility 0x27 is shared between Shell CopyEngine (`ShErrors.h`) and NAP (`winerror.h`),
+    // so `FormatMessageW` formats unhandled `0x8027xxxx` codes as bogus NAP packet errors.
+    let detail = if ((hr.0 as u32) >> 16) == 0x8027 {
+        format!("File operation failed (0x{:08X}).", hr.0 as u32)
+    } else {
+        let msg = windows_core::Error::from(hr).message();
+        if msg.trim().is_empty() {
+            format!("Windows error 0x{:08X}", hr.0 as u32)
+        } else {
+            msg
+        }
+    };
+    (FileOpErrorKind::Other, detail)
+}
+
+fn volume_recycle_max_bytes(path: &Path) -> Option<u64> {
+    let w = wide(path.as_os_str());
+    let mut mount = [0u16; 260];
+    unsafe { GetVolumePathNameW(PCWSTR(w.as_ptr()), &mut mount) }.ok()?;
+    let mut vol_name = [0u16; 64];
+    unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut vol_name) }.ok()?;
+    let vol_str = crate::wide::from_wide(&vol_name);
+    // Format: `\\?\Volume{GUID}\` -> extract `{GUID}`
+    let start = vol_str.find('{')?;
+    let end = vol_str.find('}')?;
+    let guid = &vol_str[start..=end];
+    let subkey = format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"
+    );
+    let key = windows_registry::CURRENT_USER.open(&subkey).ok()?;
+    if key.get_u32("NukeOnDelete").ok() == Some(1) {
+        return Some(0);
+    }
+    let max_mb = key.get_u32("MaxCapacity").ok()?;
+    Some((max_mb as u64).saturating_mul(1024 * 1024))
+}
+
+fn item_exceeds_bytes(path: &Path, limit: u64) -> bool {
+    fn walk(p: &Path, limit: u64, acc: &mut u64, depth: usize) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            return false;
+        };
+        if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            *acc = acc.saturating_add(meta.len());
+            return *acc > limit;
+        }
+        if depth >= 16 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(p) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if walk(&entry.path(), limit, acc, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+    let mut acc = 0u64;
+    walk(path, limit, &mut acc, 0)
+}
+
+/// Returns `true` if `path`'s size exceeds the Recycle Bin's configured capacity for its volume.
+pub fn exceeds_recycle_bin_capacity(path: &Path) -> bool {
+    let Some(limit) = volume_recycle_max_bytes(path) else {
+        return false;
+    };
+    item_exceeds_bytes(path, limit)
+}
+
+fn free_space_for(path: &Path) -> u64 {
+    let w = wide(path.as_os_str());
+    let mut free_available = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(w.as_ptr()),
+            Some(&mut free_available),
+            None,
+            None,
+        )
+    };
+    if ok.is_ok() { free_available } else { 0 }
+}
+
+fn estimate_size_bytes(paths: &[PathBuf]) -> u64 {
+    fn walk(p: &Path, depth: usize) -> u64 {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            return 0;
+        };
+        if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            return meta.len();
+        }
+        if depth >= 16 {
+            return 0;
+        }
+        let Ok(entries) = std::fs::read_dir(p) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|e| walk(&e.path(), depth + 1))
+            .sum()
+    }
+    paths.iter().map(|p| walk(p, 0)).sum()
+}
+
+#[cfg(test)]
 fn final_after_quiet(aborted: bool, failures: &[HRESULT]) -> bool {
     if failures.iter().any(|h| declined(*h)) {
         return true;
     }
-    aborted && !failures.iter().any(|h| needs_rights(*h) || in_use(*h))
+    aborted
+        && !failures.iter().any(|h| {
+            needs_rights(*h) || in_use(*h) || too_large_for_recycle(*h) || disk_full(*h)
+        })
 }
 
-fn quietly(
-    mut items: Vec<PathBuf>,
-    held: Held,
-    retry_extra: u32,
+/// Run a batch operation with `FOF_NOERRORUI` so Windows Explorer never shows its native error
+/// or recycle-too-large dialogs. When `needs_rights` fires (e.g., `C:\Program Files`), runs one
+/// elevation pass with `FOFX_SHOWELEVATIONPROMPT` (and without `FOF_NOERRORUI`, which otherwise
+/// suppresses UAC on Windows) while keeping `FOF_SILENT` for our own progress window.
+#[allow(clippy::too_many_arguments)]
+fn run_batch_quietly<T: Clone>(
+    mut items: Vec<T>,
+    op: Op,
+    held: Option<Held>,
+    dest_hint: Option<&Path>,
     tracker: Arc<Tracker>,
-    run: impl Fn(&[PathBuf], u32, Arc<Tracker>) -> anyhow::Result<bool>,
+    key: impl Fn(&T) -> &Path,
+    run: impl Fn(&[T], u32, Arc<Tracker>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
+    let mut tried_elevation = false;
+    let mut elev_pass = false;
+    let mut skip_all = false;
+
     loop {
+        if items.is_empty() {
+            return Ok(true);
+        }
         tracker.failures.lock().unwrap().clear();
-        let r = run(&items, FOF_NOERRORUI.0 as u32, tracker.clone());
+        let extra = if elev_pass {
+            elev_pass = false;
+            FOFX_SHOWELEVATIONPROMPT.0
+        } else {
+            FOF_NOERRORUI.0 as u32
+        };
+        let r = run(&items, extra, tracker.clone());
         let failures = std::mem::take(&mut *tracker.failures.lock().unwrap());
-        if failures.is_empty() || tracker.cancel.load(Ordering::Relaxed) {
+        if tracker.cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        if failures.is_empty() {
             return r;
         }
-        let codes: Vec<HRESULT> = failures.iter().map(|(h, _)| *h).collect();
-        if final_after_quiet(matches!(&r, Ok(false)), &codes) {
-            return r;
+        if failures.iter().any(|(h, _)| declined(*h)) {
+            return Ok(false);
         }
-        let left: Vec<PathBuf> = items
-            .iter()
-            .filter(|p| std::fs::symlink_metadata(p).is_ok())
-            .cloned()
-            .collect();
-        if left.is_empty() {
-            return r;
-        }
-        if failures.iter().any(|(h, _)| in_use(*h))
-            && let Some(ask) = &tracker.in_use
+
+        // Remove items that already succeeded in this or an earlier pass.
         {
-            if ask(&left, held) {
-                items = left;
+            let succeeded = tracker.succeeded.lock().unwrap();
+            items.retain(|it| !succeeded.contains(&plain_key(key(it))));
+        }
+        if items.is_empty() {
+            return Ok(true);
+        }
+
+        // 1. File Too Large for Recycle Bin -> prompt to permanently delete.
+        if op == Op::RecycleDelete && failures.iter().any(|(h, _)| too_large_for_recycle(*h)) {
+            let failed_keys: HashSet<String> = failures
+                .iter()
+                .filter(|(h, _)| too_large_for_recycle(*h))
+                .filter_map(|(_, p)| p.as_ref().map(|p| plain_key(p)))
+                .collect();
+            let too_large_paths: Vec<PathBuf> = if failed_keys.is_empty() {
+                items.iter().map(|it| key(it).to_path_buf()).collect()
+            } else {
+                let matched: Vec<PathBuf> = items
+                    .iter()
+                    .filter(|it| failed_keys.contains(&plain_key(key(it))))
+                    .map(|it| key(it).to_path_buf())
+                    .collect();
+                if matched.is_empty() {
+                    items.iter().map(|it| key(it).to_path_buf()).collect()
+                } else {
+                    matched
+                }
+            };
+            let drop_keys: HashSet<String> =
+                too_large_paths.iter().map(|p| plain_key(p)).collect();
+
+            if let Some(ask) = &tracker.too_large_for_recycle {
+                if ask(&too_large_paths) {
+                    let perm_flags = FOF_NOCONFIRMATION.0 as u32 | FOF_SILENT.0 as u32;
+                    let perm_ok = delete_through_engine(
+                        &too_large_paths,
+                        true,
+                        perm_flags,
+                        tracker.clone(),
+                    )?;
+                    if !perm_ok || tracker.cancel.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                }
+                items.retain(|it| !drop_keys.contains(&plain_key(key(it))));
+                if items.is_empty() {
+                    return Ok(true);
+                }
+                continue;
+            }
+            anyhow::bail!(
+                "One or more items are too large for the Recycle Bin and could not be recycled."
+            );
+        }
+
+        // 2. File in use -> prompt Try Again / Skip.
+        if failures.iter().any(|(h, _)| in_use(*h))
+            && let (Some(held_kind), Some(ask)) = (held, &tracker.in_use)
+        {
+            let locked: Vec<PathBuf> = items.iter().map(|it| key(it).to_path_buf()).collect();
+            if ask(&locked, held_kind) {
                 continue;
             }
             if tracker.cancel.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            return Err(HeldSkipped { held, left }.into());
+            return Err(HeldSkipped {
+                held: held_kind,
+                left: locked,
+            }
+            .into());
         }
-        return run(&left, retry_extra, tracker);
+
+        // 3. Disk full -> prompt Try Again / Continue Anyway / Cancel.
+        if failures.iter().any(|(h, _)| disk_full(*h))
+            && let (Some(dest), Some(ask)) = (dest_hint, &tracker.no_room)
+        {
+            let rem_paths: Vec<PathBuf> = items.iter().map(|it| key(it).to_path_buf()).collect();
+            let needed = estimate_size_bytes(&rem_paths);
+            let free = free_space_for(dest);
+            match ask(dest, needed, free) {
+                NoRoom::Retry | NoRoom::Anyway => continue,
+                NoRoom::Cancel => {
+                    tracker.cancel.store(true, Ordering::Relaxed);
+                    return Ok(false);
+                }
+            }
+        }
+
+        // 4. Access Denied / Elevation Required -> try native OS UAC elevation once without
+        //    FOF_NOERRORUI (which suppresses Windows' elevation prompt for Program Files / Windows).
+        if !tried_elevation && failures.iter().any(|(h, _)| needs_rights(*h)) {
+            tried_elevation = true;
+            elev_pass = true;
+            continue;
+        }
+
+        // 5. Mid-batch File Operation Error -> route to in-app dialog (`Try Again` / `Skip` / `Skip All` / `Cancel`).
+        let (first_hr, first_path) = failures[0].clone();
+        let display_path = first_path
+            .clone()
+            .or_else(|| items.first().map(|it| key(it).to_path_buf()));
+        let (kind, detail) = classify_error(first_hr, display_path.as_deref());
+
+        if skip_all {
+            let failed_keys: HashSet<String> = failures
+                .iter()
+                .filter_map(|(_, p)| p.as_ref().map(|p| plain_key(p)))
+                .collect();
+            let before = items.len();
+            if !failed_keys.is_empty() {
+                items.retain(|it| !failed_keys.contains(&plain_key(key(it))));
+            }
+            if items.len() == before && !items.is_empty() {
+                items.remove(0);
+            }
+            continue;
+        }
+
+        if let Some(ask) = &tracker.on_error {
+            let err = FileOpError {
+                op,
+                kind,
+                path: display_path.clone(),
+                detail: detail.clone(),
+                hresult: first_hr.0,
+                remaining: items.len(),
+            };
+            match ask(&err) {
+                FileOpErrorAction::TryAgain => continue,
+                FileOpErrorAction::Skip => {
+                    let drop_key = display_path.as_deref().map(plain_key);
+                    let before = items.len();
+                    if let Some(dk) = drop_key {
+                        items.retain(|it| plain_key(key(it)) != dk);
+                    }
+                    if items.len() == before && !items.is_empty() {
+                        items.remove(0);
+                    }
+                    continue;
+                }
+                FileOpErrorAction::SkipAll => {
+                    skip_all = true;
+                    let failed_keys: HashSet<String> = failures
+                        .iter()
+                        .filter_map(|(_, p)| p.as_ref().map(|p| plain_key(p)))
+                        .collect();
+                    let before = items.len();
+                    if !failed_keys.is_empty() {
+                        items.retain(|it| !failed_keys.contains(&plain_key(key(it))));
+                    }
+                    if items.len() == before && !items.is_empty() {
+                        items.remove(0);
+                    }
+                    continue;
+                }
+                FileOpErrorAction::Cancel => {
+                    tracker.cancel.store(true, Ordering::Relaxed);
+                    return Ok(false);
+                }
+            }
+        }
+
+        if let Some(p) = display_path {
+            anyhow::bail!("{}: {}", p.display(), detail);
+        }
+        anyhow::bail!("{detail}");
     }
 }
 
@@ -708,8 +1225,35 @@ pub fn transfer_tracked_plan(
     dest_dir: &Path,
     tracker: Arc<Tracker>,
 ) -> anyhow::Result<bool> {
-    let sources: Vec<PathBuf> = plan.iter().map(|(s, _)| s.clone()).collect();
-    refuse_into_own_folder(&sources, dest_dir)?;
+    let items: Vec<TransferItem> = plan
+        .iter()
+        .map(|(source, new_name)| TransferItem {
+            source: source.clone(),
+            dest_dir: dest_dir.to_path_buf(),
+            new_name: new_name.clone(),
+        })
+        .collect();
+    transfer_tracked_items(kind, &items, &[], tracker)
+}
+
+/// Tracked copy or move for a resolved list of per-item `(source, dest_dir, optional_new_name)`
+/// operations (supporting nested folder merge plans). Runs with `FOF_NOERRORUI` and routes
+/// mid-batch errors, in-use locks, and low disk space to `tracker` callbacks.
+///
+/// For `Transfer::Move`, any directories listed in `cleanup_empty_dirs` are removed deepest-first
+/// once empty after the transfer finishes.
+pub fn transfer_tracked_items(
+    kind: Transfer,
+    items: &[TransferItem],
+    cleanup_empty_dirs: &[PathBuf],
+    tracker: Arc<Tracker>,
+) -> anyhow::Result<bool> {
+    if items.is_empty() && cleanup_empty_dirs.is_empty() {
+        return Ok(true);
+    }
+    for it in items {
+        refuse_into_own_folder(std::slice::from_ref(&it.source), &it.dest_dir)?;
+    }
     let op_kind = if kind == Transfer::Copy {
         Op::Copy
     } else {
@@ -723,29 +1267,65 @@ pub fn transfer_tracked_plan(
         | FOF_SILENT.0 as u32
         | FOF_NOCONFIRMATION.0 as u32;
 
-    let plan = plan.to_vec();
-    let dest_dir = dest_dir.to_path_buf();
-    let life = Life::new();
-    let seen = life.clone();
-    supervise(op_kind, life, move || {
-        let op = new_op(flags)?;
-        let dest = item(&dest_dir)?;
-        for (src, new_name) in &plan {
-            let it = item(src)?;
-            seen.beat();
-            let new_name_wide = new_name.as_deref().map(|n| wide(OsStr::new(n)));
-            let psz_new = new_name_wide
-                .as_ref()
-                .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
-            unsafe {
-                match kind {
-                    Transfer::Copy => op.CopyItem(&it, &dest, psz_new, None)?,
-                    Transfer::Move => op.MoveItem(&it, &dest, psz_new, None)?,
+    let run = move |batch: &[TransferItem], extra: u32, tracker: Arc<Tracker>| {
+        let batch = batch.to_vec();
+        let life = Life::new();
+        let seen = life.clone();
+        let cancel = tracker.cancel.clone();
+        supervise_cancellable(op_kind, life, Some(cancel), move || {
+            let op = new_op(flags | extra)?;
+            let mut dest_cache: HashMap<PathBuf, IShellItem> = HashMap::new();
+            for entry in &batch {
+                let it = item(&entry.source)?;
+                let dest = match dest_cache.get(&entry.dest_dir) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let created = item(&entry.dest_dir)?;
+                        dest_cache.insert(entry.dest_dir.clone(), created.clone());
+                        created
+                    }
+                };
+                seen.beat();
+                let new_name_wide = entry.new_name.as_deref().map(|n| wide(OsStr::new(n)));
+                let psz_new = new_name_wide
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
+                unsafe {
+                    match kind {
+                        Transfer::Copy => op.CopyItem(&it, &dest, psz_new, None)?,
+                        Transfer::Move => op.MoveItem(&it, &dest, psz_new, None)?,
+                    }
                 }
             }
+            perform_tracked(&op, tracker, seen)
+        })
+    };
+
+    let dest_hint = items.first().map(|it| it.dest_dir.as_path());
+    let held = (kind == Transfer::Move).then_some(Held::Move);
+    let ok = if items.is_empty() {
+        true
+    } else {
+        run_batch_quietly(
+            items.to_vec(),
+            op_kind,
+            held,
+            dest_hint,
+            tracker.clone(),
+            |it| it.source.as_path(),
+            run,
+        )?
+    };
+
+    if ok && kind == Transfer::Move && !tracker.cancel.load(Ordering::Relaxed) {
+        let mut dirs = cleanup_empty_dirs.to_vec();
+        dirs.sort_by(|a, b| b.components().count().cmp(&a.components().count()));
+        for dir in dirs {
+            let _ = std::fs::remove_dir(&dir);
         }
-        perform_tracked(&op, tracker, seen)
-    })
+    }
+
+    Ok(ok)
 }
 
 fn transfer_through_engine(
@@ -761,6 +1341,7 @@ fn transfer_through_engine(
         Op::Move
     };
     needs_shell(op_kind)?;
+    let dest_hint = dest_dir.to_path_buf();
     let run = move |sources: &[PathBuf], extra: u32, tracker: Arc<Tracker>| {
         let (sources, dest_dir) = (sources.to_vec(), dest_dir.to_path_buf());
         let life = Life::new();
@@ -781,12 +1362,16 @@ fn transfer_through_engine(
             perform_tracked(&op, tracker, seen)
         })
     };
-    match kind {
-        Transfer::Move if tracker.in_use.is_some() => {
-            quietly(sources.to_vec(), Held::Move, 0, tracker, run)
-        }
-        _ => run(sources, 0, tracker),
-    }
+    let held = (kind == Transfer::Move).then_some(Held::Move);
+    run_batch_quietly(
+        sources.to_vec(),
+        op_kind,
+        held,
+        Some(&dest_hint),
+        tracker,
+        |p| p.as_path(),
+        run,
+    )
 }
 
 /// Delete to Recycle Bin (`permanent = false`) or permanently (`permanent = true`).
@@ -856,11 +1441,54 @@ fn delete_through_engine(
         return Err(NoShellEngine { op: op_kind }.into());
     }
 
+    // Pre-flight Recycle Bin capacity check: `FOF_NOCONFIRMATION` causes Windows' `IFileOperation`
+    // to silently permanently delete items that exceed the Recycle Bin's MaxCapacity instead of
+    // returning `COPYENGINE_E_RECYCLE_SIZE_EXCEEDED`. Check volume capacity upfront and route
+    // oversized items to our in-app confirmation dialog.
+    let recycle_normal: Vec<PathBuf>;
+    let paths = if !permanent {
+        let mut oversized = Vec::new();
+        let mut normal = Vec::new();
+        for p in paths {
+            if exceeds_recycle_bin_capacity(p) {
+                oversized.push(p.clone());
+            } else {
+                normal.push(p.clone());
+            }
+        }
+        if !oversized.is_empty() {
+            if let Some(ask) = &tracker.too_large_for_recycle {
+                if ask(&oversized) {
+                    let perm_flags = FOF_NOCONFIRMATION.0 as u32 | FOF_SILENT.0 as u32;
+                    let perm_ok =
+                        delete_through_engine(&oversized, true, perm_flags, tracker.clone())?;
+                    if !perm_ok || tracker.cancel.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                }
+                if normal.is_empty() {
+                    return Ok(true);
+                }
+                recycle_normal = normal;
+                &recycle_normal[..]
+            } else {
+                anyhow::bail!(
+                    "One or more items are too large for the Recycle Bin and were not permanently deleted."
+                );
+            }
+        } else {
+            paths
+        }
+    } else {
+        paths
+    };
+
     let run = move |paths: &[PathBuf], extra: u32, tracker: Arc<Tracker>| {
         let paths = paths.to_vec();
         let life = Life::new();
         let seen = life.clone();
-        supervise(op_kind, life, move || {
+        let cancel = tracker.cancel.clone();
+        supervise_cancellable(op_kind, life, Some(cancel), move || {
             let op = new_op(flags | extra)?;
             for p in &paths {
                 unsafe { op.DeleteItem(&item(p)?, None)? };
@@ -870,17 +1498,15 @@ fn delete_through_engine(
         })
     };
 
-    let confirm = if permanent {
-        FOF_NOCONFIRMATION.0 as u32
-    } else {
-        0
-    };
-    let retry = confirm | FOFX_SHOWELEVATIONPROMPT.0;
-    if tracker.in_use.is_some() {
-        quietly(paths.to_vec(), Held::Delete, retry, tracker, run)
-    } else {
-        run(paths, 0, tracker)
-    }
+    run_batch_quietly(
+        paths.to_vec(),
+        op_kind,
+        Some(Held::Delete),
+        None,
+        tracker,
+        |p| p.as_path(),
+        run,
+    )
 }
 
 /// Rename a file or folder via `IFileOperation` (with `FOF_SILENT` so focus is never stolen),
@@ -916,13 +1542,41 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
         }
         _ if failures.iter().any(|(h, _)| in_use(*h)) => Err(InUse.into()),
         Ok(false) if failures.is_empty() => Ok(false),
-        _ => {
-            let (path, new_name) = (path.to_path_buf(), new_name.to_string());
+        _ if failures.iter().any(|(h, _)| declined(*h)) => Ok(false),
+        _ if failures.iter().any(|(h, _)| needs_rights(*h)) => {
+            let elev_tracker = quiet_tracker();
+            let (path_c, new_name_c, tracker_c) = (
+                path.to_path_buf(),
+                new_name.to_string(),
+                elev_tracker.clone(),
+            );
             let life = Life::new();
             let seen = life.clone();
-            supervise(Op::Rename, life, move || {
-                rename_op(&path, &new_name, 0, quiet_tracker(), seen)
-            })
+            let res = supervise(Op::Rename, life, move || {
+                rename_op(
+                    &path_c,
+                    &new_name_c,
+                    FOFX_SHOWELEVATIONPROMPT.0,
+                    tracker_c,
+                    seen,
+                )
+            });
+            let elev_failures = elev_tracker.failures.lock().unwrap().clone();
+            if elev_failures.iter().any(|(h, _)| declined(*h)) {
+                return Ok(false);
+            }
+            if let Some((hr, p)) = elev_failures.first() {
+                let (_, detail) = classify_error(*hr, p.as_deref().or(Some(path)));
+                anyhow::bail!("{detail}");
+            }
+            res
+        }
+        _ => {
+            if let Some((hr, p)) = failures.first() {
+                let (_, detail) = classify_error(*hr, p.as_deref().or(Some(path)));
+                anyhow::bail!("{detail}");
+            }
+            quiet
         }
     }
 }
@@ -950,9 +1604,38 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
 }
 
+/// Reject path traversal (`..`, rooted/drive-prefixed paths), path separators, NUL bytes,
+/// trailing dots/spaces, and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+fn validate_single_name(name: &str) -> anyhow::Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['\\', '/', '\0'])
+        || name.ends_with(['.', ' '])
+    {
+        anyhow::bail!("Invalid item name: {name}");
+    }
+    let mut comps = Path::new(name).components();
+    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
+        anyhow::bail!("Invalid item name: {name}");
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    if is_reserved {
+        anyhow::bail!("Reserved Windows device name is not allowed: {name}");
+    }
+    Ok(())
+}
+
 /// Create a unique folder (`name`, `name (2)`, …), falling back to `IFileOperation::NewItem`
 /// on `PermissionDenied` so UAC elevation works in protected directories like `Program Files`.
 pub fn new_folder(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    validate_single_name(name)?;
     let p = unique_name(dir, name, "");
     match std::fs::create_dir(&p) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -982,12 +1665,22 @@ pub fn new_folders(
         let mut first_in_dir: Option<PathBuf> = None;
 
         for comp in rel.components() {
-            cur.push(comp);
+            let std::path::Component::Normal(seg) = comp else {
+                anyhow::bail!("Invalid folder path segment in {}", rel.display());
+            };
+            validate_single_name(&seg.to_string_lossy())?;
+            cur.push(seg);
             if first_in_dir.is_none() {
                 first_in_dir = Some(cur.clone());
             }
-            if cur.exists() {
-                if !cur.is_dir() {
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+                    anyhow::bail!(
+                        "Refusing to traverse symlink or junction at {}",
+                        cur.display()
+                    );
+                }
+                if !meta.is_dir() {
                     anyhow::bail!("A file already exists at {}", cur.display());
                 }
                 continue;
@@ -1090,9 +1783,28 @@ pub fn snapshot_folder_structure(sources: &[PathBuf]) -> anyhow::Result<Vec<Path
     Ok(out)
 }
 
+/// Create an empty file with an explicit filename (e.g. `notes.md`), falling back to
+/// `IFileOperation::NewItem` on `PermissionDenied` so UAC elevation works in protected folders.
+pub fn new_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    validate_single_name(name)?;
+    let p = dir.join(name);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&p)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            new_item_by_shell(&p, false)?
+        }
+        r => drop(r?),
+    }
+    Ok(p)
+}
+
 /// Create a unique empty file (`name.txt`, `name (2).txt`, …), falling back to `IFileOperation::NewItem`
 /// on `PermissionDenied`.
 pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    validate_single_name(name)?;
     let p = unique_name(dir, name, ".txt");
     match std::fs::OpenOptions::new()
         .write(true)
@@ -1107,6 +1819,29 @@ pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
     Ok(p)
 }
 
+fn run_new_item_pass(
+    dir: &Path,
+    name: &[u16],
+    attrs: u32,
+    extra: u32,
+) -> anyhow::Result<(bool, Vec<(HRESULT, Option<PathBuf>)>)> {
+    let dir = dir.to_path_buf();
+    let name = name.to_vec();
+    let life = Life::new();
+    let seen = life.clone();
+    let tracker = quiet_tracker();
+    let tracker_run = tracker.clone();
+    let ok = supervise(Op::Copy, life, move || {
+        let op = new_op(FOF_NOCONFIRMMKDIR.0 as u32 | FOF_SILENT.0 as u32 | extra)?;
+        unsafe {
+            op.NewItem(&item(&dir)?, attrs, PCWSTR(name.as_ptr()), PCWSTR::null(), None)?;
+        }
+        perform_tracked(&op, tracker_run, seen)
+    })?;
+    let failures = tracker.failures.lock().unwrap().clone();
+    Ok((ok, failures))
+}
+
 fn new_item_by_shell(p: &Path, folder: bool) -> anyhow::Result<()> {
     needs_shell(Op::Copy)?;
     let dir = p
@@ -1115,25 +1850,31 @@ fn new_item_by_shell(p: &Path, folder: bool) -> anyhow::Result<()> {
         .to_path_buf();
     let name = wide(p.file_name().unwrap_or_default());
     let target = p.to_path_buf();
-    let life = Life::new();
-    let seen = life.clone();
-    supervise(Op::Copy, life, move || {
-        let op = new_op(FOF_NOCONFIRMMKDIR.0 as u32)?;
-        let attrs = if folder {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        };
-        unsafe {
-            op.NewItem(&item(&dir)?, attrs.0, PCWSTR(name.as_ptr()), PCWSTR::null(), None)?;
-        }
-        anyhow::ensure!(
-            perform_tracked(&op, quiet_tracker(), seen)?,
-            "creating the new item was cancelled"
-        );
-        anyhow::ensure!(target.exists(), "the new item was not created");
-        Ok(())
-    })
+    let attrs = if folder {
+        FILE_ATTRIBUTE_DIRECTORY.0
+    } else {
+        FILE_ATTRIBUTE_NORMAL.0
+    };
+    let (mut ok, mut failures) = run_new_item_pass(&dir, &name, attrs, FOF_NOERRORUI.0 as u32)?;
+    if !failures.iter().any(|(h, _)| declined(*h))
+        && failures.iter().any(|(h, _)| needs_rights(*h))
+    {
+        let (elev_ok, elev_failures) =
+            run_new_item_pass(&dir, &name, attrs, FOFX_SHOWELEVATIONPROMPT.0)?;
+        ok = elev_ok;
+        failures = elev_failures;
+    }
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir() == folder) {
+        return Ok(());
+    }
+    if failures.iter().any(|(h, _)| declined(*h)) || (!ok && failures.is_empty()) {
+        return Err(UserCancelled.into());
+    }
+    if let Some((hr, fail_path)) = failures.first() {
+        let (_, detail) = classify_error(*hr, fail_path.as_deref().or(Some(&target)));
+        anyhow::bail!("{detail}");
+    }
+    anyhow::bail!("The new item could not be created.");
 }
 
 /// Create a folder inside a virtual shell namespace (e.g., MTP devices).
@@ -1141,21 +1882,32 @@ pub fn new_folder_in_shell(parsing: &str, name: &str) -> anyhow::Result<bool> {
     needs_shell(Op::Copy)?;
     let dir = PathBuf::from(parsing);
     let name = wide(OsStr::new(name));
-    let life = Life::new();
-    let seen = life.clone();
-    supervise(Op::Copy, life, move || {
-        let op = new_op(FOF_NOCONFIRMMKDIR.0 as u32)?;
-        unsafe {
-            op.NewItem(
-                &item(&dir)?,
-                FILE_ATTRIBUTE_DIRECTORY.0,
-                PCWSTR(name.as_ptr()),
-                PCWSTR::null(),
-                None,
-            )?;
-        }
-        perform_tracked(&op, quiet_tracker(), seen)
-    })
+    let (mut ok, mut failures) = run_new_item_pass(
+        &dir,
+        &name,
+        FILE_ATTRIBUTE_DIRECTORY.0,
+        FOF_NOERRORUI.0 as u32,
+    )?;
+    if !failures.iter().any(|(h, _)| declined(*h))
+        && failures.iter().any(|(h, _)| needs_rights(*h))
+    {
+        let (elev_ok, elev_failures) = run_new_item_pass(
+            &dir,
+            &name,
+            FILE_ATTRIBUTE_DIRECTORY.0,
+            FOFX_SHOWELEVATIONPROMPT.0,
+        )?;
+        ok = elev_ok;
+        failures = elev_failures;
+    }
+    if failures.iter().any(|(h, _)| declined(*h)) {
+        return Ok(false);
+    }
+    if let Some((hr, fail_path)) = failures.first() {
+        let (_, detail) = classify_error(*hr, fail_path.as_deref());
+        anyhow::bail!("{detail}");
+    }
+    Ok(ok)
 }
 
 pub fn unique_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -1190,7 +1942,15 @@ fn remove_device_named(p: &Path) -> std::io::Result<()> {
     let mut w = long_path(p);
     w.pop(); // trailing NUL
     let p = PathBuf::from(std::ffi::OsString::from_wide(&w));
-    if std::fs::symlink_metadata(&p)?.is_dir() {
+    let meta = std::fs::symlink_metadata(&p)?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        // Never recurse into a directory junction or symlink target.
+        if meta.is_dir() {
+            std::fs::remove_dir(&p)
+        } else {
+            std::fs::remove_file(&p)
+        }
+    } else if meta.is_dir() {
         std::fs::remove_dir_all(&p)
     } else {
         std::fs::remove_file(&p)
@@ -1350,5 +2110,31 @@ mod tests {
         assert_eq!(p2, base.join("New folder (2)"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn classify_error_maps_known_hresults() {
+        let (kind, _) = classify_error(HRESULT(0x8027000D_u32 as i32), None);
+        assert_eq!(kind, FileOpErrorKind::PathTooLong);
+
+        let (kind, _) = classify_error(HRESULT(0x800700CE_u32 as i32), None);
+        assert_eq!(kind, FileOpErrorKind::PathTooLong);
+
+        let (kind, _) = classify_error(HRESULT(0x80070013_u32 as i32), None);
+        assert_eq!(kind, FileOpErrorKind::ReadOnlyOrSystem);
+
+        let (kind, _) = classify_error(COPYENGINE_E_ACCESS_DENIED_DEST, None);
+        assert_eq!(kind, FileOpErrorKind::AccessDenied);
+
+        let (kind, _) = classify_error(HRESULT(0x80270033_u32 as i32), None);
+        assert_eq!(kind, FileOpErrorKind::DestinationUnavailable);
+
+        assert!(too_large_for_recycle(HRESULT(0x80270036_u32 as i32)));
+        assert!(too_large_for_recycle(HRESULT(0x80270038_u32 as i32)));
+        assert!(!too_large_for_recycle(COPYENGINE_E_ACCESS_DENIED_SRC));
+
+        assert!(disk_full(HRESULT(0x80270012_u32 as i32)));
+        assert!(disk_full(HRESULT(0x80070070_u32 as i32)));
+        assert!(!disk_full(COPYENGINE_E_ACCESS_DENIED_SRC));
     }
 }
