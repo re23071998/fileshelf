@@ -2,9 +2,10 @@
 //! Button order follows Microsoft WinUI 3 ContentDialog guidance:
 //! Primary (affirmative) on the left, Secondary in the middle, Cancel/Close on the right.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fe_core::{
@@ -24,14 +25,167 @@ use gpui_kit::component::{
 };
 
 use crate::folder_spec_input::{FolderSpecInput, FolderSpecInputEvent};
+use crate::shell::bgra_to_render_image;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-
 
 fn item_display_name(path: &PathBuf) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Asynchronously load Windows shell icons at `size` px for dialog item lists.
+/// Loads the first 5 items immediately so the initial preview populates fast,
+/// then batches the remainder in chunks of 32 and stops early if the dialog closes.
+fn load_dialog_item_icons(
+    paths: Vec<PathBuf>,
+    size: u32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<HashMap<PathBuf, Arc<RenderImage>>> {
+    let icons = cx.new(|_| HashMap::<PathBuf, Arc<RenderImage>>::new());
+    if paths.is_empty() {
+        return icons;
+    }
+    let weak_icons = icons.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let mut idx = 0;
+            let mut first = true;
+            let mut ext_cache: HashMap<String, Arc<RenderImage>> = HashMap::new();
+            while idx < paths.len() {
+                let chunk_size = if first { 5 } else { 32 };
+                first = false;
+                let end = (idx + chunk_size).min(paths.len());
+                let chunk: Vec<PathBuf> = paths[idx..end].to_vec();
+                idx = end;
+
+                let cache_in = ext_cache;
+                let (loaded, cache_out) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut cache = cache_in;
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for path in chunk {
+                            let is_dir = path.is_dir();
+                            let cache_key = if !is_dir {
+                                path.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.to_ascii_lowercase())
+                                    .filter(|e| !fe_win::has_unique_icon(Some(e.as_str())))
+                            } else {
+                                None
+                            };
+                            if let Some(ref key) = cache_key
+                                && let Some(img) = cache.get(key)
+                            {
+                                out.push((path, img.clone()));
+                                continue;
+                            }
+                            if let Some(bgra) = fe_win::icons::fetch_shell_image(
+                                &path,
+                                size,
+                                fe_win::ImageKind::Icon,
+                            )
+                                && let Some(img) = bgra_to_render_image(bgra)
+                            {
+                                if let Some(key) = cache_key {
+                                    cache.insert(key, img.clone());
+                                }
+                                out.push((path, img));
+                            }
+                        }
+                        (out, cache)
+                    })
+                    .await;
+                ext_cache = cache_out;
+
+                let alive = cx
+                    .update(|window, cx| {
+                        let ok = weak_icons
+                            .update(cx, |map, cx| {
+                                for (path, img) in loaded {
+                                    map.insert(path, img);
+                                }
+                                cx.notify();
+                            })
+                            .is_ok();
+                        if ok {
+                            window.refresh();
+                        }
+                        ok
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    icons
+}
+
+fn dialog_item_icon(
+    path: &Path,
+    is_dir: bool,
+    icons: &HashMap<PathBuf, Arc<RenderImage>>,
+    muted_fg: Hsla,
+) -> AnyElement {
+    if let Some(icon_img) = icons.get(path) {
+        img(icon_img.clone())
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        let fallback = if is_dir {
+            IconName::Folder
+        } else {
+            IconName::File
+        };
+        div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .child(Icon::new(fallback).size(px(14.0)).text_color(muted_fg))
+            .into_any_element()
+    }
+}
+
+fn dialog_large_item_icon(
+    path: &Path,
+    is_dir: bool,
+    icons: &HashMap<PathBuf, Arc<RenderImage>>,
+    muted_fg: Hsla,
+) -> AnyElement {
+    if let Some(icon_img) = icons.get(path) {
+        img(icon_img.clone())
+            .w(px(48.0))
+            .h(px(48.0))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .into_any_element()
+    } else {
+        let fallback = if is_dir {
+            IconName::Folder
+        } else {
+            IconName::File
+        };
+        div()
+            .w(px(48.0))
+            .h(px(48.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .child(Icon::new(fallback).size(px(32.0)).text_color(muted_fg))
+            .into_any_element()
+    }
 }
 
 /// Show a generic confirmation dialog with WinUI 3 button ordering (`[Confirm] [Cancel]`).
@@ -131,16 +285,33 @@ pub fn open_delete_confirm_dialog(
     };
 
     let body = if permanent {
-        "These items will be permanently removed and cannot be recovered from the Recycle Bin."
-            .to_string()
+        if count == 1 {
+            "This item will be permanently removed and cannot be recovered from the Recycle Bin."
+                .to_string()
+        } else {
+            "These items will be permanently removed and cannot be recovered from the Recycle Bin."
+                .to_string()
+        }
     } else if count == 1 {
         "You can restore this item later from the Recycle Bin or press Ctrl+Z to undo.".to_string()
     } else {
         "You can restore these items later from the Recycle Bin or press Ctrl+Z to undo.".to_string()
     };
 
-    let preview_names: Vec<String> = paths.iter().take(5).map(item_display_name).collect();
-    let remaining = count.saturating_sub(preview_names.len());
+    let all_items: Rc<Vec<(PathBuf, String, bool)>> = Rc::new(
+        paths
+            .iter()
+            .map(|p| (p.clone(), item_display_name(p), p.is_dir()))
+            .collect(),
+    );
+    let icons_state = load_dialog_item_icons(
+        paths.to_vec(),
+        if count == 1 { 96 } else { 32 },
+        window,
+        cx,
+    );
+    let remaining = count.saturating_sub(5);
+    let expanded_state = cx.new(|_| false);
     let confirm_label = if permanent {
         "Delete Permanently"
     } else {
@@ -151,7 +322,10 @@ pub fn open_delete_confirm_dialog(
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_confirm_btn = on_confirm.clone();
         let on_confirm_ok = on_confirm.clone();
-        let preview_names = preview_names.clone();
+        let all_items = all_items.clone();
+        let icons_entity = icons_state.clone();
+        let expanded_entity = expanded_state.clone();
+        let is_expanded = *expanded_entity.read(cx);
         let title = title.clone();
         let body = body.clone();
 
@@ -189,35 +363,103 @@ pub fn open_delete_confirm_dialog(
                 v_flex()
                     .gap_2()
                     .w_full()
-                    .child(
+                    .child(if count == 1 {
+                        let (path, _, is_dir) = &all_items[0];
+                        let icons = icons_entity.read(cx);
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .w_full()
+                            .child(dialog_large_item_icon(
+                                path,
+                                *is_dir,
+                                icons,
+                                cx.theme().muted_foreground,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(body),
+                            )
+                            .into_any_element()
+                    } else {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(body),
-                    )
+                            .child(body)
+                            .into_any_element()
+                    })
                     .when(count > 1, |el| {
+                        let visible_count = if is_expanded { all_items.len() } else { 5.min(all_items.len()) };
+                        let expanded_toggle = expanded_entity.clone();
+                        let icons = icons_entity.read(cx);
                         el.child(
                             v_flex()
                                 .gap_1()
                                 .p_2()
                                 .rounded(px(6.0))
-                                .bg(cx.theme().secondary)
+                                .bg(cx.theme().tab_bar)
                                 .border_1()
                                 .border_color(cx.theme().border)
-                                .children(preview_names.into_iter().enumerate().map(|(i, name)| {
-                                    div()
-                                        .id(("del-preview", i))
-                                        .text_xs()
-                                        .text_color(cx.theme().foreground)
-                                        .truncate()
-                                        .child(name)
-                                }))
+                                .child({
+                                    let fg = cx.theme().foreground;
+                                    let muted_fg = cx.theme().muted_foreground;
+                                    let rows = v_flex().w_full().gap_1().children(
+                                        all_items.iter().take(visible_count).enumerate().map(|(i, (path, name, is_dir))| {
+                                            h_flex()
+                                                .id(("del-preview", i))
+                                                .flex_shrink_0()
+                                                .w_full()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(dialog_item_icon(path, *is_dir, icons, muted_fg))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_xs()
+                                                        .text_color(fg)
+                                                        .truncate()
+                                                        .child(name.clone()),
+                                                )
+                                        }),
+                                    );
+                                    if is_expanded {
+                                        let h = ((visible_count as f32) * 20.0).min(220.0);
+                                        div()
+                                            .id("del-preview-scroll")
+                                            .w_full()
+                                            .h(px(h))
+                                            .overflow_y_scroll()
+                                            .child(rows)
+                                            .into_any_element()
+                                    } else {
+                                        rows.into_any_element()
+                                    }
+                                })
                                 .when(remaining > 0, |list| {
                                     list.child(
                                         div()
+                                            .id("del-preview-toggle")
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("…and {remaining} more")),
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(cx.theme().foreground).underline())
+                                            .on_click(move |_, window, cx| {
+                                                expanded_toggle.update(cx, |v, cx| {
+                                                    *v = !*v;
+                                                    cx.notify();
+                                                });
+                                                window.refresh();
+                                            })
+                                            .child(if is_expanded {
+                                                "Show less".to_string()
+                                            } else {
+                                                format!("…and {remaining} more")
+                                            }),
                                     )
                                 }),
                         )
@@ -485,7 +727,7 @@ pub fn open_conflict_dialog(
                             div()
                                 .p_2()
                                 .rounded(px(6.0))
-                                .bg(cx.theme().secondary)
+                                .bg(cx.theme().tab_bar)
                                 .border_1()
                                 .border_color(cx.theme().border)
                                 .text_xs()
@@ -1256,7 +1498,7 @@ pub fn open_new_folder_dialog(
                         .gap_1p5()
                         .p_2()
                         .rounded_md()
-                        .bg(theme.secondary)
+                        .bg(theme.tab_bar)
                         .border_1()
                         .border_color(theme.border)
                         .child(header)
@@ -1404,8 +1646,20 @@ pub fn open_in_use_dialog(
         "move"
     };
     let title = format!("File in use — cannot {verb}");
-    let names: Vec<String> = items.iter().take(5).map(item_display_name).collect();
-    let remaining = items.len().saturating_sub(names.len());
+    let all_items: Rc<Vec<(PathBuf, String, bool)>> = Rc::new(
+        items
+            .iter()
+            .map(|p| (p.clone(), item_display_name(p), p.is_dir()))
+            .collect(),
+    );
+    let icons_state = load_dialog_item_icons(
+        items.to_vec(),
+        if items.len() == 1 { 96 } else { 32 },
+        window,
+        cx,
+    );
+    let remaining = items.len().saturating_sub(5);
+    let expanded_state = cx.new(|_| false);
     let on_decision = Rc::new(on_decision);
     let replied = Rc::new(std::cell::Cell::new(false));
 
@@ -1418,7 +1672,10 @@ pub fn open_in_use_dialog(
         let replied_skip = replied.clone();
         let on_close = on_decision.clone();
         let replied_close = replied.clone();
-        let names = names.clone();
+        let all_items = all_items.clone();
+        let icons_entity = icons_state.clone();
+        let expanded_entity = expanded_state.clone();
+        let is_expanded = *expanded_entity.read(cx);
         let title = title.clone();
 
         dialog
@@ -1447,33 +1704,128 @@ pub fn open_in_use_dialog(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Close the program using these items, then try again or skip them."),
+                            .child(if all_items.len() == 1 {
+                                "Close the program using this item, then try again or skip it."
+                            } else {
+                                "Close the program using these items, then try again or skip them."
+                            }),
                     )
-                    .child(
+                    .child(if all_items.len() == 1 {
+                        let (path, name, is_dir) = &all_items[0];
+                        let parent = path
+                            .parent()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_default();
+                        let icons = icons_entity.read(cx);
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .p_2()
+                            .rounded(px(6.0))
+                            .bg(cx.theme().tab_bar)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child(dialog_large_item_icon(
+                                path,
+                                *is_dir,
+                                icons,
+                                cx.theme().muted_foreground,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(cx.theme().foreground)
+                                            .truncate()
+                                            .child(name.clone()),
+                                    )
+                                    .when(!parent.is_empty(), |col| {
+                                        col.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(parent),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        let visible_count = if is_expanded { all_items.len() } else { 5.min(all_items.len()) };
+                        let expanded_toggle = expanded_entity.clone();
+                        let icons = icons_entity.read(cx);
                         v_flex()
                             .gap_1()
                             .p_2()
                             .rounded(px(6.0))
-                            .bg(cx.theme().secondary)
+                            .bg(cx.theme().tab_bar)
                             .border_1()
                             .border_color(cx.theme().border)
-                            .children(names.into_iter().enumerate().map(|(i, n)| {
-                                div()
-                                    .id(("inuse-item", i))
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(n)
-                            }))
+                            .child({
+                                let fg = cx.theme().foreground;
+                                let muted_fg = cx.theme().muted_foreground;
+                                let rows = v_flex().w_full().gap_1().children(
+                                    all_items.iter().take(visible_count).enumerate().map(|(i, (path, n, is_dir))| {
+                                        h_flex()
+                                            .id(("inuse-item", i))
+                                            .flex_shrink_0()
+                                            .w_full()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(dialog_item_icon(path, *is_dir, icons, muted_fg))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_xs()
+                                                    .text_color(fg)
+                                                    .truncate()
+                                                    .child(n.clone()),
+                                            )
+                                    }),
+                                );
+                                if is_expanded {
+                                    let h = ((visible_count as f32) * 20.0).min(220.0);
+                                    div()
+                                        .id("inuse-items-scroll")
+                                        .w_full()
+                                        .h(px(h))
+                                        .overflow_y_scroll()
+                                        .child(rows)
+                                        .into_any_element()
+                                } else {
+                                    rows.into_any_element()
+                                }
+                            })
                             .when(remaining > 0, |list| {
                                 list.child(
                                     div()
+                                        .id("inuse-items-toggle")
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!("…and {remaining} more")),
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(cx.theme().foreground).underline())
+                                        .on_click(move |_, window, cx| {
+                                            expanded_toggle.update(cx, |v, cx| {
+                                                *v = !*v;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })
+                                        .child(if is_expanded {
+                                            "Show less".to_string()
+                                        } else {
+                                            format!("…and {remaining} more")
+                                        }),
                                 )
-                            }),
-                    ),
+                            })
+                            .into_any_element()
+                    }),
             )
             .footer(
                 DialogFooter::new()
@@ -1577,7 +1929,7 @@ pub fn open_low_disk_dialog(
                             .gap_1()
                             .p_2()
                             .rounded(px(6.0))
-                            .bg(cx.theme().secondary)
+                            .bg(cx.theme().tab_bar)
                             .border_1()
                             .border_color(cx.theme().border)
                             .text_xs()
@@ -1656,14 +2008,20 @@ pub fn open_file_op_error_dialog(
         error.op.what().to_lowercase(),
         error.hresult as u32
     );
-    let item_info: Option<(String, String)> = error.path.as_ref().map(|p| {
+    let item_info: Option<(PathBuf, String, String, bool)> = error.path.as_ref().map(|p| {
         let name = item_display_name(p);
         let parent = p
             .parent()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| p.display().to_string());
-        (name, parent)
+        (p.clone(), name, parent, p.is_dir())
     });
+    let icons_state = load_dialog_item_icons(
+        error.path.into_iter().collect(),
+        96,
+        window,
+        cx,
+    );
     let show_skip_all = error.remaining > 1;
     let detail = error.detail;
     let on_decision = Rc::new(on_decision);
@@ -1674,6 +2032,7 @@ pub fn open_file_op_error_dialog(
         let detail = detail.clone();
         let subtitle = subtitle.clone();
         let item_info = item_info.clone();
+        let icons_entity = icons_state.clone();
 
         let on_retry = on_decision.clone();
         let replied_retry = replied.clone();
@@ -1812,29 +2171,43 @@ pub fn open_file_op_error_dialog(
                                     ),
                             ),
                     )
-                    .when_some(item_info, |el, (name, parent)| {
+                    .when_some(item_info, |el, (path, name, parent, is_dir)| {
+                        let icons = icons_entity.read(cx);
                         el.child(
-                            v_flex()
-                                .gap_0p5()
+                            h_flex()
+                                .gap_3()
+                                .items_center()
                                 .p_2()
                                 .rounded(px(6.0))
-                                .bg(cx.theme().secondary)
+                                .bg(cx.theme().tab_bar)
                                 .border_1()
                                 .border_color(cx.theme().border)
+                                .child(dialog_large_item_icon(
+                                    &path,
+                                    is_dir,
+                                    icons,
+                                    cx.theme().muted_foreground,
+                                ))
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(cx.theme().foreground)
-                                        .truncate()
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(parent),
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(cx.theme().foreground)
+                                                .truncate()
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(parent),
+                                        ),
                                 ),
                         )
                     }),
@@ -1865,26 +2238,38 @@ pub fn open_too_large_for_recycle_dialog(
         "These items are too large for the Recycle Bin. Do you want to permanently delete them? They cannot be recovered."
             .to_string()
     };
-    let previews: Vec<(String, Option<String>)> = paths
-        .iter()
-        .take(5)
-        .map(|p| {
-            let name = item_display_name(p);
-            let size = std::fs::metadata(p)
-                .ok()
-                .filter(|m| m.is_file())
-                .map(|m| format_bytes(m.len()));
-            (name, size)
-        })
-        .collect();
-    let remaining = count.saturating_sub(previews.len());
+    let all_previews: Rc<Vec<(PathBuf, String, Option<String>, bool)>> = Rc::new(
+        paths
+            .iter()
+            .map(|p| {
+                let name = item_display_name(p);
+                let meta = std::fs::metadata(p).ok();
+                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                let size = meta
+                    .filter(|m| m.is_file())
+                    .map(|m| format_bytes(m.len()));
+                (p.clone(), name, size, is_dir)
+            })
+            .collect(),
+    );
+    let icons_state = load_dialog_item_icons(
+        paths.to_vec(),
+        if count == 1 { 96 } else { 32 },
+        window,
+        cx,
+    );
+    let remaining = count.saturating_sub(5);
+    let expanded_state = cx.new(|_| false);
     let on_decision = Rc::new(on_decision);
     let replied = Rc::new(std::cell::Cell::new(false));
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = title.clone();
         let body = body.clone();
-        let previews = previews.clone();
+        let all_previews = all_previews.clone();
+        let icons_entity = icons_state.clone();
+        let expanded_entity = expanded_state.clone();
+        let is_expanded = *expanded_entity.read(cx);
         let on_delete = on_decision.clone();
         let replied_delete = replied.clone();
         let on_delete_ok = on_decision.clone();
@@ -1935,49 +2320,134 @@ pub fn open_too_large_for_recycle_dialog(
                                     .child(body),
                             ),
                     )
-                    .child(
-                        v_flex()
-                            .gap_1()
+                    .child(if all_previews.len() == 1 {
+                        let (path, name, size, is_dir) = &all_previews[0];
+                        let icons = icons_entity.read(cx);
+                        h_flex()
+                            .gap_3()
+                            .items_center()
                             .p_2()
                             .rounded(px(6.0))
-                            .bg(cx.theme().secondary)
+                            .bg(cx.theme().tab_bar)
                             .border_1()
                             .border_color(cx.theme().border)
-                            .children(previews.into_iter().enumerate().map(|(i, (name, size))| {
-                                h_flex()
-                                    .id(("recycle-large-item", i))
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
+                            .child(dialog_large_item_icon(
+                                path,
+                                *is_dir,
+                                icons,
+                                cx.theme().muted_foreground,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
                                             .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(cx.theme().foreground)
                                             .truncate()
-                                            .child(name),
+                                            .child(name.clone()),
                                     )
-                                    .when_some(size, |row, sz| {
-                                        row.child(
+                                    .when_some(size.clone(), |col, sz| {
+                                        col.child(
                                             div()
-                                                .flex_shrink_0()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(sz),
                                         )
-                                    })
-                            }))
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        let visible_count = if is_expanded { all_previews.len() } else { 5.min(all_previews.len()) };
+                        let expanded_toggle = expanded_entity.clone();
+                        let icons = icons_entity.read(cx);
+                        v_flex()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(6.0))
+                            .bg(cx.theme().tab_bar)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child({
+                                let fg = cx.theme().foreground;
+                                let muted_fg = cx.theme().muted_foreground;
+                                let rows = v_flex().w_full().gap_1().children(
+                                    all_previews.iter().take(visible_count).enumerate().map(|(i, (path, name, size, is_dir))| {
+                                        h_flex()
+                                            .id(("recycle-large-item", i))
+                                            .flex_shrink_0()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(dialog_item_icon(path, *is_dir, icons, muted_fg))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_xs()
+                                                            .text_color(fg)
+                                                            .truncate()
+                                                            .child(name.clone()),
+                                                    ),
+                                            )
+                                            .when_some(size.clone(), |row, sz| {
+                                                row.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .child(sz),
+                                                )
+                                            })
+                                    }),
+                                );
+                                if is_expanded {
+                                    let h = ((visible_count as f32) * 20.0).min(220.0);
+                                    div()
+                                        .id("recycle-large-items-scroll")
+                                        .w_full()
+                                        .h(px(h))
+                                        .overflow_y_scroll()
+                                        .child(rows)
+                                        .into_any_element()
+                                } else {
+                                    rows.into_any_element()
+                                }
+                            })
                             .when(remaining > 0, |list| {
                                 list.child(
                                     div()
+                                        .id("recycle-large-items-toggle")
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!("…and {remaining} more")),
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(cx.theme().foreground).underline())
+                                        .on_click(move |_, window, cx| {
+                                            expanded_toggle.update(cx, |v, cx| {
+                                                *v = !*v;
+                                                cx.notify();
+                                            });
+                                            window.refresh();
+                                        })
+                                        .child(if is_expanded {
+                                            "Show less".to_string()
+                                        } else {
+                                            format!("…and {remaining} more")
+                                        }),
                                 )
-                            }),
-                    ),
+                            })
+                            .into_any_element()
+                    }),
             )
             .footer(
                 DialogFooter::new()
