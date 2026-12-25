@@ -178,8 +178,8 @@ Fileshelf's source code is licensed under the [MIT License](LICENSE) — Copyrig
 
 ### Third-Party Non-MIT Licenses
 The following included assets and dependencies are distributed under non-MIT licenses:
-- **GPL-3.0**: [MacTahoe Icon Theme](https://github.com/vinceliuice/MacTahoe-icon-theme) (app icon asset)
 - **Apache-2.0**: [Zed / GPUI](https://github.com/zed-industries/zed), [rf-gpui](https://github.com/gelenmedya/rf-gpui), [gpui-kit](https://github.com/longbridge/gpui-kit), [`sevenz-rust2`](https://crates.io/crates/sevenz-rust2), [`lzma-rust2`](https://crates.io/crates/lzma-rust2)
-- **BSD-3-Clause**: [`zstd`](https://crates.io/crates/zstd)
 - **ISC**: [Lucide](https://lucide.dev/) icons (bundled via `gpui-kit`)
+- **GPL-3.0**: [MacTahoe Icon Theme](https://github.com/vinceliuice/MacTahoe-icon-theme) (app icon asset)
+- **BSD-3-Clause**: [`zstd`](https://crates.io/crates/zstd)
 - **CC0-1.0**: [`notify`](https://crates.io/crates/notify)
