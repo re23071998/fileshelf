@@ -11,12 +11,12 @@ pub const DEFAULT_MAX_FOLDER_ENTRIES: usize = 4096;
 pub const ICONS_SIZE_MIN: u32 = 32;
 pub const ICONS_SIZE_MAX: u32 = 80;
 pub const ICONS_SIZE_STEP: u32 = 4;
-pub const ICONS_SIZE_DEFAULT: u32 = 48;
+pub const ICONS_SIZE_DEFAULT: u32 = 64;
 
 pub const ICONS_SPACING_MIN: u32 = 0;
 pub const ICONS_SPACING_MAX: u32 = 40;
 pub const ICONS_SPACING_STEP: u32 = 2;
-pub const ICONS_SPACING_DEFAULT: u32 = 8;
+pub const ICONS_SPACING_DEFAULT: u32 = 0;
 
 pub const LARGE_ICONS_SIZE_MIN: u32 = 96;
 pub const LARGE_ICONS_SIZE_MAX: u32 = 256;
@@ -26,7 +26,9 @@ pub const LARGE_ICONS_SIZE_DEFAULT: u32 = 96;
 pub const LARGE_ICONS_SPACING_MIN: u32 = 0;
 pub const LARGE_ICONS_SPACING_MAX: u32 = 48;
 pub const LARGE_ICONS_SPACING_STEP: u32 = 2;
-pub const LARGE_ICONS_SPACING_DEFAULT: u32 = 8;
+pub const LARGE_ICONS_SPACING_DEFAULT: u32 = 0;
+
+const COMPACT_SPACING_THRESHOLD: u32 = 8;
 
 pub const SMALL_ICONS_SPACING_MIN: u32 = 120;
 pub const SMALL_ICONS_SPACING_MAX: u32 = 360;
@@ -66,7 +68,7 @@ pub struct FolderViewSettings {
 impl Default for FolderViewSettings {
     fn default() -> Self {
         Self {
-            view_mode: ViewMode::Details,
+            view_mode: ViewMode::TreeDetails,
             sort_field: SortField::Name,
             sort_order: SortOrder::Asc,
             group_by: GroupBy::None,
@@ -124,8 +126,8 @@ impl FolderViewSettings {
             let gap = self
                 .large_icons_spacing
                 .clamp(LARGE_ICONS_SPACING_MIN, LARGE_ICONS_SPACING_MAX);
-            let extra_w = if gap < LARGE_ICONS_SPACING_DEFAULT {
-                12.0 + (gap as f32 / LARGE_ICONS_SPACING_DEFAULT as f32) * 28.0
+            let extra_w = if gap < COMPACT_SPACING_THRESHOLD {
+                12.0 + (gap as f32 / COMPACT_SPACING_THRESHOLD as f32) * 28.0
             } else {
                 40.0
             };
@@ -135,8 +137,8 @@ impl FolderViewSettings {
             let gap = self
                 .icons_spacing
                 .clamp(ICONS_SPACING_MIN, ICONS_SPACING_MAX);
-            let (extra_w, min_tile_w) = if gap < ICONS_SPACING_DEFAULT {
-                let t = gap as f32 / ICONS_SPACING_DEFAULT as f32;
+            let (extra_w, min_tile_w) = if gap < COMPACT_SPACING_THRESHOLD {
+                let t = gap as f32 / COMPACT_SPACING_THRESHOLD as f32;
                 (16.0 + t * 32.0, 60.0 + t * 20.0)
             } else {
                 (48.0, 80.0)
@@ -495,14 +497,14 @@ mod tests {
         assert!(!store.effective_for(pics).show_extensions);
         assert!(store.effective_for(pics).show_hidden);
         // Global / Documents unaffected.
-        assert_eq!(store.effective_for(docs).view_mode, ViewMode::Details);
+        assert_eq!(store.effective_for(docs).view_mode, ViewMode::TreeDetails);
         assert!(store.effective_for(docs).show_extensions);
 
         // Re-check "Use Global View Settings" on Pictures -> bypasses (does NOT delete!) custom config.
         let reverted = store.set_use_global(pics, true, 300);
         assert!(store.is_using_global(pics));
         assert_eq!(reverted, store.global);
-        assert_eq!(store.effective_for(pics).view_mode, ViewMode::Details);
+        assert_eq!(store.effective_for(pics).view_mode, ViewMode::TreeDetails);
 
         // Uncheck "Use Global View Settings" again -> restores saved Pictures config!
         let restored = store.set_use_global(pics, false, 400);
@@ -574,15 +576,15 @@ mod tests {
         assert_eq!(small_icons.tile_row_units, 6);
 
         let small = defaults.icon_grid_metrics(ViewMode::Icons);
-        assert_eq!(small.icon_px, 48);
-        assert_eq!(small.tile_w, 96.0);
-        assert_eq!(small.min_gap, 8.0);
-        assert_eq!(small.thumb_request_px, 48);
+        assert_eq!(small.icon_px, 64);
+        assert_eq!(small.tile_w, 80.0);
+        assert_eq!(small.min_gap, 0.0);
+        assert_eq!(small.thumb_request_px, 64);
 
         let large = defaults.icon_grid_metrics(ViewMode::LargeIcons);
         assert_eq!(large.icon_px, 96);
-        assert_eq!(large.tile_w, 136.0);
-        assert_eq!(large.min_gap, 8.0);
+        assert_eq!(large.tile_w, 108.0);
+        assert_eq!(large.min_gap, 0.0);
         assert_eq!(large.thumb_request_px, 96);
 
         let tight = FolderViewSettings {

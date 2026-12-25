@@ -298,7 +298,7 @@ pub(crate) fn populate_view_menu(
                     .disabled(true),
             )
             .item(
-                PopupMenuItem::new("Icons")
+                PopupMenuItem::new("Medium icons")
                     .icon(Icon::new(AssetIcon::LayoutGrid).size(px(14.0)))
                     .disabled(true),
             )
@@ -337,7 +337,7 @@ pub(crate) fn populate_view_menu(
             .menu_element_with_check(
                 state.view_mode == ViewMode::Icons,
                 Box::new(ViewAsIcons),
-                view_item(Icon::new(AssetIcon::LayoutGrid), "Icons"),
+                view_item(Icon::new(AssetIcon::LayoutGrid), "Medium icons"),
             )
             .menu_element_with_check(
                 state.view_mode == ViewMode::SmallIcons,

@@ -387,8 +387,8 @@ pub enum ViewMode {
     LargeIcons,
     Icons,
     SmallIcons,
-    #[default]
     Details,
+    #[default]
     TreeDetails,
     Columns,
 }

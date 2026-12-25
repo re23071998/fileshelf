@@ -270,7 +270,7 @@ impl PaneTab {
             sort_order: SortOrder::Asc,
             group_by: GroupBy::None,
             group_order: SortOrder::Asc,
-            view_mode: ViewMode::Details,
+            view_mode: ViewMode::TreeDetails,
             show_hidden: false,
             show_dotfiles: false,
             show_extensions: true,

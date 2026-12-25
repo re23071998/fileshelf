@@ -780,7 +780,7 @@ impl ExplorerShell {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Icons")
+                    PopupMenuItem::new("Medium icons")
                         .checked(view_mode == HomeViewMode::Icons)
                         .on_click(move |_, _, cx| {
                             let _ = s_icons.update(cx, |s, cx| {

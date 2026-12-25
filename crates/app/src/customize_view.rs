@@ -298,7 +298,7 @@ impl Render for CustomizeViewBody {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
                             .child(format!(
-                                "Icons: {}×{}",
+                                "Medium icons: {}×{}",
                                 self.icons_size, self.icons_size
                             )),
                     )
