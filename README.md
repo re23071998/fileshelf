@@ -6,6 +6,17 @@ It should cover all the everyday Windows file management basics with multi-pane,
 
 ## Advanced Features
 
+- **Split panes & session restore**: arbitrary horizontal and vertical splits inspired by VS Code, independent tabs and history per pane, and automatic window, layout, and tab restore.
+- **View modes & customization**: justified-row Pictures wall (no cropping), inline Tree Details, Finder-style Columns, and global or per-folder icon size and spacing controls.
+- **Multi-folder creation**: create entire folder trees in one go using `/`, `|`, and nested `{a,b,c}` brace syntax, with a live preview and brace autocomplete.
+- **Batch rename**: live-preview Find & Replace (with regex), pattern templates (`{n:03}`, `{name}`, `{ext}`, `{date}`), case conversion, prefix/suffix, and swap-safe conflict handling.
+- **Quick-open fuzzy search**: instant `Ctrl+F` popup across the current folder and subfolders with character highlights, `ext:` / `-ext:` filters, `*`/`?` wildcards, and `re:` regex.
+- **Built-in archives**: browse `.zip`, `.7z`, `.rar`, `.tar.*`, `.iso`, and `.001` splits like folders; create encrypted archives; add, rename, or delete inside ZIP, 7z, and TAR in place.
+- **Optional Windows integration**: Windows File Explorer replacement (`Win+E`, Recycle Bin, This PC), Show in Folder, Explorer catcher, and partial Open/Save dialog replacement.
+
+<details>
+<summary>Expand feature details</summary>
+
 ### 1. Split Panes & Session Restore
 Split any pane side-by-side (`Ctrl+\`) or top-to-bottom (`Ctrl+Shift+\`) as many times as you like—inspired by VS Code. Each pane has its own tabs, history, view mode, and selection. Open windows, window positions, split layouts, and tabs are automatically saved and restored when you reopen Fileshelf.
 
@@ -54,6 +65,8 @@ All Windows integrations are per-user only and can be turned off cleanly at any 
 - **Show in Folder**: Clicking "Show in folder" in browsers and other apps jumps straight to the file in Fileshelf without flashing Windows File Explorer.
 - **Explorer Catcher**: Optionally catches apps that launch `explorer.exe` directly and redirects them into Fileshelf.
 - **Open / Save Dialog Replacement (Partial)**: Use Fileshelf as your Open, Save, and Folder picker across apps—complete with search, your open Fileshelf tabs (up to 8), per-app remembered or pinned start folders, and a per-app fallback list for apps where you prefer the native Windows dialog.
+
+</details>
 
 ## How It Works
 
