@@ -459,12 +459,6 @@ impl ExplorerShell {
                 self.close_search_popup(false, window, cx);
                 self.request_delete_paths(vec![selected.path], false, window, cx);
             }
-            "f2" if !mods.control && !mods.alt => {
-                window.prevent_default();
-                cx.stop_propagation();
-                self.close_search_popup(false, window, cx);
-                self.prompt_rename_search_item(selected.path, window, cx);
-            }
             _ => {}
         }
     }
@@ -498,73 +492,6 @@ impl ExplorerShell {
         self.search_popup.selected_index = next;
         self.scroll_search_selection_into_view();
         cx.notify();
-    }
-
-    pub(crate) fn prompt_rename_search_item(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(orig_name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            return;
-        };
-        let dry_run = self.dry_run;
-        let shell_entity = cx.entity().clone();
-        crate::dialogs::open_name_input_dialog(
-            window,
-            cx,
-            "Rename",
-            "New name",
-            orig_name.clone(),
-            "Rename",
-            move |new_name, window, cx| {
-                let new_name = new_name.trim().to_string();
-                if new_name.is_empty() || new_name == orig_name {
-                    return;
-                }
-                if let Err(err) = fe_core::validate_filename(&new_name) {
-                    crate::dialogs::open_error_dialog(window, cx, "Invalid name", err.to_string());
-                    return;
-                }
-                if dry_run {
-                    let _ = shell_entity.update(cx, |shell, cx| {
-                        shell.note_dry_run(format!("Would rename \"{orig_name}\" to \"{new_name}\""), cx);
-                    });
-                    return;
-                }
-                let src = path.clone();
-                let dst = src.with_file_name(&new_name);
-                let shell = shell_entity.clone();
-                window
-                    .spawn(cx, async move |cx| {
-                        let src_bg = src.clone();
-                        let new_bg = new_name.clone();
-                        let res = cx
-                            .background_executor()
-                            .spawn(async move { fe_win::fileops::rename(&src_bg, &new_bg) })
-                            .await;
-                        let _ = shell.update_in(cx, |s, window, cx| match res {
-                            Ok(_) => {
-                                s.undo_stack.push(fe_core::UndoOp::Rename {
-                                    from: src,
-                                    to: dst,
-                                });
-                                s.reload_all_panes(cx);
-                            }
-                            Err(err) => {
-                                crate::dialogs::open_error_dialog(
-                                    window,
-                                    cx,
-                                    "Rename failed",
-                                    err.to_string(),
-                                );
-                            }
-                        });
-                    })
-                    .detach();
-            },
-        );
     }
 
     fn scroll_search_selection_into_view(&self) {
@@ -744,6 +671,62 @@ impl ExplorerShell {
             );
         }
 
+        let left_hints: &[(&str, &str)] = &[
+            ("Enter", "Open"),
+            ("Ctrl+Enter", "Location"),
+            ("Ctrl+C", "Copy"),
+            ("Ctrl+X", "Cut"),
+        ];
+
+        let border_color = cx.theme().border;
+        let secondary_bg = cx.theme().secondary;
+        let render_hint = move |key: &'static str, label: &'static str| {
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(secondary_bg)
+                        .border_1()
+                        .border_color(border_color)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted_fg)
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(muted_fg)
+                        .child(label),
+                )
+        };
+
+        let shortcut_footer = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap_x(px(10.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .border_t_1()
+            .border_color(border_color)
+            .rounded_b(px(6.0))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(10.0))
+                    .gap_y(px(4.0))
+                    .children(left_hints.iter().map(|&(k, l)| render_hint(k, l))),
+            )
+            .child(render_hint("Esc", "Close"));
+
         Some(
             deferred(
                 v_flex()
@@ -752,13 +735,13 @@ impl ExplorerShell {
                     .top(px(30.0))
                     .left_0()
                     .right_0()
-                    .max_h(px(420.0))
-                    .py(px(6.0))
+                    .max_h(px(450.0))
+                    .pt(px(6.0))
                     .rounded(px(6.0))
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().popover_foreground)
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(border_color)
                     .shadow_lg()
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -770,13 +753,15 @@ impl ExplorerShell {
                         v_flex()
                             .id("search-results-scroll")
                             .w_full()
-                            .max_h(px(408.0))
+                            .max_h(px(384.0))
                             .px(px(8.0))
+                            .pb(px(6.0))
                             .gap(px(2.0))
                             .overflow_y_scroll()
                             .track_scroll(&scroll_handle)
                             .children(rows),
-                    ),
+                    )
+                    .child(shortcut_footer),
             )
             .with_priority(30)
             .into_any_element(),

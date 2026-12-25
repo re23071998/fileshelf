@@ -3718,9 +3718,9 @@ impl ExplorerShell {
                                 .justify_start()
                                 .icon(IconName::PanelRight)
                                 .label(if view_state.right_panel_open {
-                                    "View: Hide preview & details (Ctrl+Alt+B)"
+                                    "View: Hide preview & details (Alt+Shift+P)"
                                 } else {
-                                    "View: Show preview & details (Ctrl+Alt+B)"
+                                    "View: Show preview & details (Alt+Shift+P)"
                                 })
                                 .on_click(move |_, _, cx| {
                                     shell_right.update(cx, |this, cx| {
@@ -4658,10 +4658,6 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &RenameSelection, window, cx| {
                 if this.search_editing {
-                    if let Some(item) = this.selected_search_item() {
-                        this.close_search_popup(false, window, cx);
-                        this.prompt_rename_search_item(item.path, window, cx);
-                    }
                     return;
                 }
                 // Defer past any closing dropdown/popup menu so menu focus

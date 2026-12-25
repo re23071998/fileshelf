@@ -116,7 +116,8 @@ gpui_kit::actions!(
 pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
-        KeyBinding::new("ctrl-alt-b", ToggleRightPanel, None),
+        KeyBinding::new("alt-shift-p", ToggleRightPanel, None),
+        KeyBinding::new("alt-p", ToggleRightPanel, None),
         KeyBinding::new("ctrl-j", ToggleBottomPanel, None),
         KeyBinding::new("ctrl-\\", ToggleSplitHorizontal, None),
         KeyBinding::new("ctrl-shift-\\", ToggleSplitVertical, None),
@@ -135,7 +136,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         KeyBinding::new("f1", OpenCommandPalette, None),
         KeyBinding::new("ctrl-h", ToggleHiddenFiles, None),
-        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("alt-f4", Quit, None),
         KeyBinding::new("down", SelectNext, Some("ExplorerList")),
         KeyBinding::new("up", SelectPrev, Some("ExplorerList")),
         KeyBinding::new("left", SelectLeft, Some("ExplorerList")),

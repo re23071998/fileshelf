@@ -21,6 +21,7 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::Scrollbar,
     v_flex,
 };
 
@@ -2759,5 +2760,185 @@ pub fn open_credits_dialog(window: &mut Window, cx: &mut App) {
             )
             .child(div().py_2().child(card))
             .footer(DialogFooter::new().child(back_btn).child(close_btn))
+    });
+}
+
+/// Show the Keyboard shortcuts dialog listing all active shortcuts grouped by category.
+pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
+    const SECTIONS: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Window, tabs, and panes",
+            &[
+                ("New window", "Ctrl+N"),
+                ("New tab", "Ctrl+T"),
+                ("Close tab", "Ctrl+W"),
+                ("Next tab", "Ctrl+Tab"),
+                ("Previous tab", "Ctrl+Shift+Tab"),
+                ("Split pane right", "Ctrl+\\"),
+                ("Split pane down", "Ctrl+Shift+\\"),
+                ("Show/hide navigation pane", "Ctrl+B"),
+                ("Show/hide preview & details", "Alt+Shift+P / Alt+P"),
+                ("Toggle bottom panel", "Ctrl+J"),
+                ("Command palette", "Ctrl+Shift+P / F1"),
+                ("Quit", "Alt+F4"),
+            ],
+        ),
+        (
+            "Navigation and view",
+            &[
+                ("Back", "Alt+Left"),
+                ("Forward", "Alt+Right"),
+                ("Up one level", "Alt+Up / Backspace"),
+                ("Refresh", "F5"),
+                ("Focus address bar", "Ctrl+L / Alt+D"),
+                ("Focus search", "Ctrl+F"),
+                ("Show/hide hidden files", "Ctrl+H"),
+            ],
+        ),
+        (
+            "File list selection",
+            &[
+                ("Move selection", "Arrow keys"),
+                ("First / last item", "Home / End"),
+                ("Page up / down", "PageUp / PageDown"),
+                ("Extend selection", "Shift + Navigation"),
+                ("Move focus only", "Ctrl + Navigation"),
+                ("Toggle focused item", "Ctrl+Space"),
+                ("Select all", "Ctrl+A"),
+                ("Clear selection", "Esc"),
+                ("Open selected item", "Enter"),
+            ],
+        ),
+        (
+            "File operations",
+            &[
+                ("Cut", "Ctrl+X"),
+                ("Copy", "Ctrl+C"),
+                ("Paste", "Ctrl+V"),
+                ("Copy as path", "Ctrl+Shift+C"),
+                ("Move to Recycle Bin", "Delete"),
+                ("Delete permanently", "Shift+Delete"),
+                ("Undo", "Ctrl+Z"),
+                ("Redo", "Ctrl+Y"),
+                ("Rename", "F2"),
+                ("Rename next / previous", "Tab / Shift+Tab"),
+                ("New folder", "Ctrl+Shift+N"),
+                ("Properties", "Alt+Enter"),
+            ],
+        ),
+        (
+            "Search, address bar, and rename",
+            &[
+                ("Navigate results / suggestions", "Up / Down"),
+                ("Open file location (search)", "Ctrl+Enter"),
+                ("Properties (search)", "Alt+Enter"),
+                ("Apply suggestion (address bar)", "Tab"),
+                ("Commit / cancel rename", "Enter / Esc"),
+            ],
+        ),
+    ];
+
+    let scroll_handle = ScrollHandle::new();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme();
+        let mut content = v_flex().w_full().gap_3().pr_3();
+
+        for &(heading, items) in SECTIONS {
+            let mut card = v_flex()
+                .w_full()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.tab_bar)
+                .p_3()
+                .gap_2();
+
+            for &(label, keys) in items {
+                card = card.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .text_xs()
+                        .child(div().text_color(theme.foreground).child(label))
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.border)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted_foreground)
+                                .child(keys),
+                        ),
+                );
+            }
+
+            content = content.child(
+                v_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(heading),
+                    )
+                    .child(card),
+            );
+        }
+
+        let close_btn = Button::new("shortcuts-close-btn")
+            .primary()
+            .label("Close")
+            .on_click(|_, window, cx| {
+                window.close_dialog(cx);
+                window.refresh();
+            });
+
+        dialog
+            .w(px(500.0))
+            .title(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::Keyboard)
+                            .size(px(20.0))
+                            .text_color(theme.primary),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("Keyboard shortcuts"),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(460.0))
+                    .child(
+                        div()
+                            .id("shortcuts-dialog-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll_handle)
+                            .py_2()
+                            .child(content),
+                    )
+                    .child(
+                        Scrollbar::vertical(&scroll_handle)
+                            .id("shortcuts-dialog-scrollbar"),
+                    ),
+            )
+            .footer(DialogFooter::new().child(close_btn))
     });
 }

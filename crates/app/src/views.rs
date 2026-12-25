@@ -710,9 +710,9 @@ impl ExplorerShell {
                             right_panel_open,
                             false,
                             if right_panel_open {
-                                "Hide preview & details (Ctrl+Alt+B)"
+                                "Hide preview & details (Alt+Shift+P)"
                             } else {
-                                "Show preview & details (Ctrl+Alt+B)"
+                                "Show preview & details (Alt+Shift+P)"
                             },
                             |this, _, _, cx| {
                                 this.workspace.toggle_right_panel();

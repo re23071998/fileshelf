@@ -888,7 +888,13 @@ pub(crate) fn populate_window_menu(
 pub(crate) fn populate_help_menu(menu: PopupMenu, focus: FocusHandle) -> PopupMenu {
     menu.action_context(focus)
         .min_w(px(180.0))
-        .item(item_with_icon("Shortcuts", AssetIcon::Keyboard, None, true))
+        .item(
+            PopupMenuItem::new("Shortcuts")
+                .icon(Icon::new(AssetIcon::Keyboard).size(px(14.0)))
+                .on_click(|_, window, cx| {
+                    crate::dialogs::open_shortcuts_dialog(window, cx);
+                }),
+        )
         .item(
             PopupMenuItem::new("About")
                 .icon(Icon::new(AssetIcon::Info).size(px(14.0)))
