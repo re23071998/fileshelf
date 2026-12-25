@@ -2475,7 +2475,7 @@ impl ExplorerShell {
                                 let is_selected = ix == active_tab_index;
                                 let tab_id = tab.id();
                                 let tab_path = tab.path().to_path_buf();
-                                let tab_title = tab.title();
+                                let tab_title = Self::tab_display_title(&self.drives, tab);
                                 let tab_bounds_for_ix = tab_bounds_list.clone();
                                 let show_arrow_before = drop_slot == Some(ix);
                                 let tab_drag_payload = DraggedTab {
@@ -2695,7 +2695,7 @@ impl ExplorerShell {
                                             .min_w_0()
                                             .text_size(px(TAB_FONT_SIZE))
                                             .truncate()
-                                            .child(tab.title()),
+                                            .child(tab_title),
                                     )
                                     .when(can_close_tab, |this| {
                                         this.child(

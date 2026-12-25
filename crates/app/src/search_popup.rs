@@ -1056,10 +1056,13 @@ fn scan_subfolders_bfs(
         if (file_attrs & attrs::DIRECTORY) == 0 || (file_attrs & attrs::REPARSE_POINT) != 0 {
             return true;
         }
+        if (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) == (attrs::HIDDEN | attrs::SYSTEM) {
+            return true;
+        }
         if !show_dotfiles && name.starts_with('.') {
             return true;
         }
-        if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+        if !show_hidden && (file_attrs & attrs::HIDDEN) != 0 {
             return true;
         }
         queue.push_back((root.join(name), name.to_string()));
@@ -1085,6 +1088,9 @@ fn scan_subfolders_bfs(
             }
             visited += 1;
 
+            if (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) == (attrs::HIDDEN | attrs::SYSTEM) {
+                return true;
+            }
             if !show_dotfiles && name.starts_with('.') {
                 return true;
             }
@@ -1094,7 +1100,7 @@ fn scan_subfolders_bfs(
             if is_dir && is_reparse {
                 return true;
             }
-            if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+            if !show_hidden && (file_attrs & attrs::HIDDEN) != 0 {
                 return true;
             }
 
@@ -1204,10 +1210,13 @@ pub(crate) fn stream_temp_search_entries<F>(
         if (file_attrs & attrs::DIRECTORY) == 0 || (file_attrs & attrs::REPARSE_POINT) != 0 {
             return true;
         }
+        if (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) == (attrs::HIDDEN | attrs::SYSTEM) {
+            return true;
+        }
         if !show_dotfiles && name.starts_with('.') {
             return true;
         }
-        if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+        if !show_hidden && (file_attrs & attrs::HIDDEN) != 0 {
             return true;
         }
         queue.push_back((view.root_dir.join(name), name.to_string()));
@@ -1224,6 +1233,9 @@ pub(crate) fn stream_temp_search_entries<F>(
                 return false;
             }
             visited += 1;
+            if (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) == (attrs::HIDDEN | attrs::SYSTEM) {
+                return true;
+            }
             if !show_dotfiles && name.starts_with('.') {
                 return true;
             }
@@ -1232,7 +1244,7 @@ pub(crate) fn stream_temp_search_entries<F>(
             if is_dir && is_reparse {
                 return true;
             }
-            if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+            if !show_hidden && (file_attrs & attrs::HIDDEN) != 0 {
                 return true;
             }
 

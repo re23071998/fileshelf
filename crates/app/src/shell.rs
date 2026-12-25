@@ -3698,6 +3698,21 @@ impl ExplorerShell {
             .find(|drive| path.starts_with(drive.root()))
     }
 
+    pub(crate) fn tab_display_title(drives: &[DriveInfo], tab: &fe_core::PaneTab) -> String {
+        let tab_path = tab.path().to_string_lossy();
+        let tab_norm = tab_path.trim_end_matches(['\\', '/']);
+        if let Some(drive) = drives.iter().find(|drive| {
+            drive
+                .root()
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .eq_ignore_ascii_case(tab_norm)
+        }) {
+            return drive.display_name();
+        }
+        tab.title()
+    }
+
     #[allow(dead_code)]
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = cx.entity().clone();

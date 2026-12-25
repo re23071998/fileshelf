@@ -270,10 +270,12 @@ where
         }
 
         if let Some(entry) = to_entry(display_dir, &data) {
-            let skip = if entry.is_dotfile() {
+            let skip = if entry.is_protected_system() {
+                true
+            } else if entry.is_dotfile() {
                 !show_dotfiles
             } else {
-                !show_hidden && (entry.is_hidden() || entry.is_system())
+                !show_hidden && entry.is_hidden()
             };
             if !skip {
                 batch.push(entry);

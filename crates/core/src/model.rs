@@ -195,6 +195,13 @@ impl FileEntry {
         (self.attrs & attrs::SYSTEM) != 0
     }
 
+    /// Protected operating system ("super-hidden") files have both `HIDDEN` and `SYSTEM`
+    /// attributes set (e.g. `desktop.ini`, `Thumbs.db`, `$RECYCLE.BIN`, `pagefile.sys`,
+    /// `System Volume Information`, `NTUSER.DAT`, legacy profile junctions).
+    pub fn is_protected_system(&self) -> bool {
+        self.is_hidden() && self.is_system()
+    }
+
     pub fn is_dotfile(&self) -> bool {
         self.name.starts_with('.')
     }
