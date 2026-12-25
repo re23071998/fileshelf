@@ -22,7 +22,7 @@ A multi-pane, multi-tab file manager for Windows.
 
 ## Features
 
-All the Windows file management basics with multi-pane, multi-tab workflows and some power-user features:
+All Windows file management basics with multi-pane, multi-tab workflows and some power-user features:
 - **Split panes, tabs & session restore**: arbitrary horizontal and vertical splits inspired by VS Code, independent tabs and history per pane, and automatic window, layout, and tab restore.
 - **View modes & customization**: justified-row Pictures wall (no cropping), inline Tree Details, Finder-style Columns, and global or per-folder icon size and spacing controls.
 - **Multi-folder creation**: create entire folder trees in one go using `/`, `|`, and nested `{a,b,c}` brace syntax, with a live preview and brace autocomplete.
