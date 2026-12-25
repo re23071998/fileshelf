@@ -2,7 +2,7 @@
 
 A multi-pane, multi-tab file manager for Windows.
 
-It should cover all the everyday Windows file management basics out of the box—navigation, Quick Access, Favorites, Recent, Recycle Bin, This PC, sorting and grouping, fast search, a preview and details panel, drag and drop, undo/redo, familiar keyboard shortcuts, and taskbar Jump List integration—with multi-pane, multi-tab workflows and power-user features on top.
+It should cover all the everyday Windows file management basics with multi-pane, multi-tab workflows and some power-user features.
 
 ---
 
@@ -162,7 +162,7 @@ cargo run --profile fast --bin fileshelf
 Fileshelf builds on and draws inspiration from the following open-source projects and libraries:
 
 - **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** & **[rf-gpui](https://github.com/gelenmedya/rf-gpui)** — Windows-tuned GPUI fork (`Apache-2.0`) and reference architecture for the Windows shell layer, archive engine, file operations, and dialog interception (`MIT`).
-- **[WinRust](https://github.com/HuhDept/WinRust)** — Inspiration and reference for lightweight native Rust Windows shell tooling (`MIT / Apache-2.0`).
+- **[WinRust](https://github.com/HuhDept/WinRust)** — Reference for lightweight native Rust Windows shell tooling (`MIT / Apache-2.0`).
 - **[Zed / GPUI](https://github.com/zed-industries/zed)** — GPU-accelerated Rust UI framework (`Apache-2.0`).
 - **[gpui-kit](https://github.com/longbridge/gpui-kit)** — UI component library (`Apache-2.0`) with bundled **Lucide** icons (`ISC`).
 - **[MacTahoe Icon Theme](https://github.com/vinceliuice/MacTahoe-icon-theme)** — App icon artwork (`GPL-3.0`).
