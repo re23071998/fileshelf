@@ -698,7 +698,7 @@ pub(crate) fn populate_go_menu(
         ))
         .item(item_with_icon(
             "Refresh",
-            AssetIcon::RefreshCw,
+            AssetIcon::RotateCw,
             Some(Box::new(Refresh)),
             false,
         ))

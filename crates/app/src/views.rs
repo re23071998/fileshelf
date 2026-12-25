@@ -245,6 +245,7 @@ impl ExplorerShell {
             disabled,
             tooltip_text,
             on_click,
+            TOOLBAR_ICON_SIZE,
             false,
             cx,
         )
@@ -267,6 +268,7 @@ impl ExplorerShell {
             disabled,
             tooltip_text,
             on_click,
+            TOOLBAR_ICON_SIZE,
             true,
             cx,
         )
@@ -280,6 +282,7 @@ impl ExplorerShell {
         disabled: bool,
         tooltip_text: &'static str,
         on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        icon_size: f32,
         xvw_ghost: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -327,9 +330,9 @@ impl ExplorerShell {
             })
             .tooltip(tooltip_text)
             .child(if xvw_ghost {
-                icon.size(px(TOOLBAR_ICON_SIZE)).into_any_element()
+                icon.size(px(icon_size)).into_any_element()
             } else {
-                icon.size(px(TOOLBAR_ICON_SIZE))
+                icon.size(px(icon_size))
                     .text_color(fg)
                     .into_any_element()
             })
@@ -656,36 +659,42 @@ impl ExplorerShell {
                                 .gap(px(TOOLBAR_BUTTON_GAP))
                                 .mr(px(NAV_TO_SEARCH_GAP))
                                 .flex_shrink_0()
-                                .child(Self::render_titlebar_icon_button(
+                                .child(Self::render_icon_button(
                                     "nav-back",
                                     IconName::ArrowLeft,
                                     false,
                                     !can_back,
                                     "Back (Alt+Left)",
                                     |this, _, window, cx| this.go_back(window, cx),
+                                    TOOLBAR_ICON_SIZE + 2.0,
+                                    true,
                                     cx,
                                 ))
-                                .child(Self::render_titlebar_icon_button(
+                                .child(Self::render_icon_button(
                                     "nav-forward",
                                     IconName::ArrowRight,
                                     false,
                                     !can_forward,
                                     "Forward (Alt+Right)",
                                     |this, _, window, cx| this.go_forward(window, cx),
+                                    TOOLBAR_ICON_SIZE + 2.0,
+                                    true,
                                     cx,
                                 ))
-                                .child(Self::render_titlebar_icon_button(
+                                .child(Self::render_icon_button(
                                     "nav-up",
                                     IconName::ArrowUp,
                                     false,
                                     !can_up,
                                     "Up one level (Alt+Up)",
                                     |this, _, window, cx| this.go_up(window, cx),
+                                    TOOLBAR_ICON_SIZE + 2.0,
+                                    true,
                                     cx,
                                 ))
                                 .child(Self::render_titlebar_icon_button(
                                     "nav-refresh",
-                                    IconName::RefreshCw,
+                                    AssetIcon::RotateCw,
                                     false,
                                     false,
                                     "Refresh (F5)",
