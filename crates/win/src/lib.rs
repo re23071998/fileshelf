@@ -40,9 +40,9 @@ pub use icons::{
     is_image_ext, is_picture_media, is_video_ext, supports_thumbnail,
 };
 pub use known::{
-    add_to_favorites, fallback_quick_access_items, list_virtual_location, pin_to_quick_access,
-    quick_access_items, remove_from_favorites, remove_from_frequent, remove_from_recent,
-    unpin_from_quick_access,
+    add_to_favorites, fallback_quick_access_items, file_entry_from_path, list_virtual_location,
+    pin_to_quick_access, quick_access_items, remove_from_favorites, remove_from_frequent,
+    remove_from_recent, unpin_from_quick_access,
 };
 pub use listing::{
     default_start_dir, for_each_dir_entry, list_directory, list_directory_streamed,

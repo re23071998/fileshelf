@@ -332,7 +332,7 @@ fn invoke_home_item_verb(
     Ok(())
 }
 
-fn file_entry_from_path(path: PathBuf, shell_accessed_ms: Option<i64>) -> Option<FileEntry> {
+pub fn file_entry_from_path(path: PathBuf, shell_accessed_ms: Option<i64>) -> Option<FileEntry> {
     let meta = std::fs::metadata(&path).ok()?;
     let attr_bits = meta.file_attributes();
     let is_dir = meta.is_dir() || (attr_bits & attrs::DIRECTORY) != 0;
@@ -415,7 +415,7 @@ pub fn list_virtual_location(location: VirtualLocation) -> anyhow::Result<Vec<Fi
                 VirtualLocation::Favorites => grouping == 3 && is_pinned,
                 VirtualLocation::Recent => grouping == 3 && !is_pinned,
                 VirtualLocation::Frequent => grouping == 1 && !is_pinned,
-                VirtualLocation::RecycleBin => false,
+                VirtualLocation::RecycleBin | VirtualLocation::SearchResults => false,
             };
             if !matches {
                 continue;

@@ -427,11 +427,16 @@ pub enum VirtualLocation {
     Recent,
     Frequent,
     RecycleBin,
+    SearchResults,
 }
 
 impl VirtualLocation {
     pub fn from_path(path: &Path) -> Option<Self> {
-        match path.to_str()? {
+        let s = path.to_str()?;
+        if s == "shell:SearchResults" || s.starts_with("shell:SearchResults?") {
+            return Some(Self::SearchResults);
+        }
+        match s {
             "shell:Home" => Some(Self::Home),
             "shell:QuickAccess" => Some(Self::QuickAccess),
             "shell:Favorites" => Some(Self::Favorites),
@@ -450,7 +455,30 @@ impl VirtualLocation {
             Self::Recent => PathBuf::from("shell:Recent"),
             Self::Frequent => PathBuf::from("shell:Frequent"),
             Self::RecycleBin => PathBuf::from("shell:RecycleBinFolder"),
+            Self::SearchResults => PathBuf::from("shell:SearchResults"),
         }
+    }
+
+    pub fn search_results_path(id: u64, query: &str) -> PathBuf {
+        let clean_query: String = query
+            .chars()
+            .map(|c| match c {
+                '\r' | '\n' | '\0' => ' ',
+                other => other,
+            })
+            .collect();
+        PathBuf::from(format!(
+            "shell:SearchResults?id={id}&q={}",
+            clean_query.trim()
+        ))
+    }
+
+    pub fn search_query(path: &Path) -> Option<&str> {
+        let s = path.to_str()?;
+        let rest = s.strip_prefix("shell:SearchResults?")?;
+        let (_, q) = rest.split_once("&q=")?;
+        let q = q.trim();
+        if q.is_empty() { None } else { Some(q) }
     }
 
     pub fn label(self) -> &'static str {
@@ -461,6 +489,7 @@ impl VirtualLocation {
             Self::Recent => "Recent",
             Self::Frequent => "Frequent",
             Self::RecycleBin => "Recycle Bin",
+            Self::SearchResults => "Search Results",
         }
     }
 

@@ -400,7 +400,7 @@ impl ExplorerShell {
                 .relative()
                 .occlude()
                 .flex_1()
-                .min_w(px(240.0))
+                .min_w(px(140.0))
                 .max_w(px(460.0))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     this.handle_search_key_down(ev, window, cx);
@@ -412,33 +412,70 @@ impl ExplorerShell {
                         .prefix(Icon::new(IconName::Search).size(px(14.0)))
                         .when(has_query, |input| {
                             input.suffix(
-                                div()
-                                    .id("title-search-clear")
-                                    .size(px(16.0))
-                                    .flex()
+                                h_flex()
                                     .items_center()
-                                    .justify_center()
-                                    .rounded(px(3.0))
-                                    .cursor_pointer()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .hover(|s| {
-                                        s.bg(cx.theme().secondary_hover)
-                                            .text_color(cx.theme().foreground)
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                            this.search_popup.clear();
-                                            this.search_input.update(cx, |input, cx| {
-                                                input.set_value(String::new(), window, cx);
-                                                input.focus(window, cx);
-                                            });
-                                            cx.notify();
-                                        }),
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .id("title-search-clear")
+                                            .size(px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.0))
+                                            .cursor_pointer()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .hover(|s| {
+                                                s.bg(cx.theme().secondary_hover)
+                                                    .text_color(cx.theme().foreground)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                    this.search_popup.clear();
+                                                    this.search_input.update(cx, |input, cx| {
+                                                        input.set_value(String::new(), window, cx);
+                                                        input.focus(window, cx);
+                                                    });
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(Icon::new(IconName::Close).size(px(12.0))),
                                     )
-                                    .child(Icon::new(IconName::Close).size(px(12.0))),
+                                    .child(
+                                        div()
+                                            .id("title-search-open-results")
+                                            .size(px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.0))
+                                            .cursor_pointer()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .hover(|s| {
+                                                s.bg(cx.theme().secondary_hover)
+                                                    .text_color(cx.theme().foreground)
+                                            })
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "Show all results (Shift+Enter)",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                    this.open_search_results_in_virtual_view(
+                                                        window, cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child(Icon::new(IconName::ArrowRight).size(px(12.0))),
+                                    ),
                             )
                         }),
                 )
@@ -458,7 +495,7 @@ impl ExplorerShell {
                     cx.stop_propagation();
                 })
                 .flex_1()
-                .min_w(px(240.0))
+                .min_w(px(140.0))
                 .max_w(px(460.0))
                 .h(px(COMMAND_CENTER_HEIGHT))
                 .px(px(8.0))
@@ -612,7 +649,7 @@ impl ExplorerShell {
                         .min_w_0()
                         .items_center()
                         .justify_center()
-                        .px(px(16.0))
+                        .px(px((NAV_TO_SEARCH_GAP - 8.0).max(0.0)))
                         .child(
                             h_flex()
                                 .items_center()

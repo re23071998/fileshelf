@@ -297,6 +297,11 @@ impl PaneTab {
 
     pub fn title(&self) -> String {
         if let Some(virt) = VirtualLocation::from_path(&self.path) {
+            if virt == VirtualLocation::SearchResults {
+                if let Some(q) = VirtualLocation::search_query(&self.path) {
+                    return format!("Search: {q}");
+                }
+            }
             return virt.label().to_string();
         }
         self.path

@@ -5,14 +5,14 @@
 //! - **In subfolders**: debounced, cancellable async BFS scan of subdirectories below the
 //!   current directory, streaming top-scored results with relative paths and character highlights.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel as channel;
-use fe_core::{SearchMatch, SearchQuery, VirtualLocation, attrs, highlight_runs};
+use fe_core::{FileEntry, SearchMatch, SearchQuery, VirtualLocation, attrs, highlight_runs};
 use fe_win::ImageKind;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
@@ -23,6 +23,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::dnd::{
+    DragPreview, DraggedItems, can_drop_into_dir, can_drop_paths_into_dir, drop_target_style,
+};
 use crate::shell::ExplorerShell;
 
 const MAX_IN_FOLDER_RESULTS: usize = 100;
@@ -30,6 +33,14 @@ const MAX_SUBFOLDER_RESULTS: usize = 150;
 const MAX_SCAN_ENTRIES: usize = 150_000;
 const DEBOUNCE_MS: u64 = 60;
 const STREAM_INTERVAL_MS: u64 = 65;
+
+#[derive(Clone, Debug)]
+pub(crate) struct TempSearchView {
+    pub(crate) query: String,
+    pub(crate) root_dir: PathBuf,
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) complete: bool,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct SearchResultItem {
@@ -403,6 +414,14 @@ impl ExplorerShell {
                 }
                 return;
             }
+            "enter" if mods.shift && !mods.control && !mods.alt => {
+                if !self.search_input.read(cx).value().trim().is_empty() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.open_search_results_in_virtual_view(window, cx);
+                }
+                return;
+            }
             "enter" => {
                 if self.search_popup.open && self.search_popup.total_count() > 0 {
                     if let Some(item) = self.selected_search_item() {
@@ -536,6 +555,48 @@ impl ExplorerShell {
             self.schedule_preview_upgrade(cx);
             cx.notify();
         }
+    }
+
+    pub(crate) fn open_search_results_in_virtual_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.search_input.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let mut paths = Vec::with_capacity(
+            self.search_popup.in_folder.len() + self.search_popup.in_subfolders.len(),
+        );
+        let mut seen = HashSet::new();
+        for item in self
+            .search_popup
+            .in_folder
+            .iter()
+            .chain(self.search_popup.in_subfolders.iter())
+        {
+            if seen.insert(item.path.to_string_lossy().to_ascii_lowercase()) {
+                paths.push(item.path.clone());
+            }
+        }
+        let complete = !self.search_popup.scanning;
+        let root_dir = self.active_dir();
+        self.next_temp_search_id = self.next_temp_search_id.saturating_add(1);
+        let virtual_path =
+            VirtualLocation::search_results_path(self.next_temp_search_id, &query);
+        self.temp_search_views.insert(
+            virtual_path.clone(),
+            TempSearchView {
+                query,
+                root_dir,
+                paths,
+                complete,
+            },
+        );
+        let pane_id = self.workspace.active_pane_id();
+        self.close_search_popup(true, window, cx);
+        self.navigate_pane(pane_id, virtual_path, window, cx);
     }
 
     /// Render the Quick-Open style search results popover anchored beneath the title-bar search box.
@@ -794,6 +855,7 @@ impl ExplorerShell {
                 None
             }
         };
+        let drag_icon = shell_icon.clone();
 
         let icon_el: AnyElement = div()
             .size(px(16.0))
@@ -818,12 +880,20 @@ impl ExplorerShell {
         let click_path = item.path.clone();
         let click_is_dir = item.is_dir;
         let reveal_path = item.path.clone();
+        let drop_path = item.path.clone();
+        let can_accept_drop = item.is_dir
+            || (!crate::archive_view::is_inside_archive_by_name(&item.path)
+                && crate::archive_view::is_editable_by_name(&item.path));
+        let drag_payload = DraggedItems {
+            paths: vec![item.path.clone()],
+            primary_name: item.name.clone(),
+            is_dir: item.is_dir,
+            icon: drag_icon,
+        };
         let has_rel = !item.rel_dir.is_empty();
-        let group_name: SharedString = format!("search-row-{flat_ix}").into();
 
         h_flex()
             .id(("search-res", flat_ix))
-            .group(group_name.clone())
             .w_full()
             .h(px(30.0))
             .flex_shrink_0()
@@ -847,18 +917,53 @@ impl ExplorerShell {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if ev.modifiers.control {
-                        this.reveal_search_result(click_path.clone(), window, cx);
+            .on_drag(drag_payload, |d, offset, _, cx| {
+                cx.new(|_| DragPreview::from_dragged(d, offset))
+            })
+            .external_drag_payload::<DraggedItems>(|d, _, _| d.to_external_payload())
+            .when(can_accept_drop, |row| {
+                let dest_over = drop_path.clone();
+                let dest_ext_over = drop_path.clone();
+                let dest_drop = drop_path.clone();
+                let dest_ext = drop_path.clone();
+                row.drag_over::<DraggedItems>(move |style, dragged, window, cx| {
+                    if can_drop_into_dir(dragged, &dest_over, window.modifiers()) {
+                        drop_target_style(style, cx)
                     } else {
-                        this.activate_search_result(click_path.clone(), click_is_dir, window, cx);
+                        style
                     }
-                }),
-            )
+                })
+                .drag_over::<ExternalPaths>(move |style, external, window, cx| {
+                    if can_drop_paths_into_dir(external.paths(), &dest_ext_over, window.modifiers())
+                    {
+                        drop_target_style(style, cx)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop::<DraggedItems>(cx.listener(move |this, dragged: &DraggedItems, window, cx| {
+                    cx.stop_propagation();
+                    this.handle_item_drop(dragged.paths.clone(), dest_drop.clone(), window, cx);
+                }))
+                .on_drop::<ExternalPaths>(cx.listener(
+                    move |this, external: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        this.handle_item_drop(
+                            external.paths().to_vec(),
+                            dest_ext.clone(),
+                            window,
+                            cx,
+                        );
+                    },
+                ))
+            })
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.modifiers().control {
+                    this.reveal_search_result(click_path.clone(), window, cx);
+                } else {
+                    this.activate_search_result(click_path.clone(), click_is_dir, window, cx);
+                }
+            }))
             .child(icon_el)
             .child(
                 h_flex()
@@ -898,34 +1003,35 @@ impl ExplorerShell {
                         )
                     }),
             )
-            .child(
-                Button::new(("search-reveal", flat_ix))
-                    .ghost()
-                    .p_0()
-                    .tab_stop(false)
-                    .size(px(20.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .opacity(if is_selected { 0.85 } else { 0.0 })
-                    .group_hover(group_name, |s| s.opacity(0.85))
-                    .tooltip("Open file location (Ctrl+Enter)")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.reveal_search_result(reveal_path.clone(), window, cx);
-                        }),
-                    )
-                    .child(
-                        Icon::new(AssetIcon::FolderSearch)
-                            .size(px(13.0))
-                            .text_color(muted_fg),
-                    ),
-            )
+            .when(is_selected, |el| {
+                el.child(
+                    Button::new(("search-reveal", flat_ix))
+                        .ghost()
+                        .p_0()
+                        .tab_stop(false)
+                        .size(px(20.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .opacity(0.85)
+                        .tooltip("Open file location (Ctrl+Enter)")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.reveal_search_result(reveal_path.clone(), window, cx);
+                            }),
+                        )
+                        .child(
+                            Icon::new(AssetIcon::FolderSearch)
+                                .size(px(13.0))
+                                .text_color(muted_fg),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1042,4 +1148,114 @@ fn sort_and_trim(items: &mut Vec<SearchResultItem>, limit: usize) {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     items.truncate(limit);
+}
+
+/// Hydrate a temporary search results view into `FileEntry` batches. If the popup scan was still
+/// running when opened, continues scanning subdirectories below `view.root_dir`.
+pub(crate) fn stream_temp_search_entries<F>(
+    view: &TempSearchView,
+    show_hidden: bool,
+    show_dotfiles: bool,
+    cancel: &AtomicBool,
+    mut on_batch: F,
+) where
+    F: FnMut(Vec<FileEntry>),
+{
+    let mut seen: HashSet<String> = HashSet::with_capacity(view.paths.len());
+    let mut batch: Vec<FileEntry> = Vec::with_capacity(64);
+
+    for path in &view.paths {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(entry) = fe_win::file_entry_from_path(path.clone(), None) {
+            batch.push(entry);
+            if batch.len() >= 100 {
+                on_batch(std::mem::take(&mut batch));
+            }
+        }
+    }
+    if !batch.is_empty() {
+        on_batch(std::mem::take(&mut batch));
+    }
+
+    if view.complete
+        || VirtualLocation::from_path(&view.root_dir).is_some()
+        || crate::archive_view::split(&view.root_dir).is_some()
+        || !view.root_dir.is_dir()
+    {
+        return;
+    }
+
+    let query = SearchQuery::parse(&view.query);
+    if query.is_empty() {
+        return;
+    }
+
+    let mut queue: VecDeque<(PathBuf, String)> = VecDeque::new();
+    fe_win::for_each_dir_entry(&view.root_dir, |name, file_attrs| {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        if (file_attrs & attrs::DIRECTORY) == 0 || (file_attrs & attrs::REPARSE_POINT) != 0 {
+            return true;
+        }
+        if !show_dotfiles && name.starts_with('.') {
+            return true;
+        }
+        if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+            return true;
+        }
+        queue.push_back((view.root_dir.join(name), name.to_string()));
+        true
+    });
+
+    let mut visited = 0usize;
+    while let Some((dir, rel_dir)) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) || visited >= MAX_SCAN_ENTRIES {
+            break;
+        }
+        fe_win::for_each_dir_entry(&dir, |name, file_attrs| {
+            if cancel.load(Ordering::Relaxed) || visited >= MAX_SCAN_ENTRIES {
+                return false;
+            }
+            visited += 1;
+            if !show_dotfiles && name.starts_with('.') {
+                return true;
+            }
+            let is_dir = (file_attrs & attrs::DIRECTORY) != 0;
+            let is_reparse = (file_attrs & attrs::REPARSE_POINT) != 0;
+            if is_dir && is_reparse {
+                return true;
+            }
+            if !show_hidden && (file_attrs & (attrs::HIDDEN | attrs::SYSTEM)) != 0 {
+                return true;
+            }
+
+            let path = dir.join(name);
+            if query.match_item(name, &rel_dir, is_dir).is_some() {
+                let key = path.to_string_lossy().to_ascii_lowercase();
+                if seen.insert(key) {
+                    if let Some(entry) = fe_win::file_entry_from_path(path.clone(), None) {
+                        batch.push(entry);
+                        if batch.len() >= 50 {
+                            on_batch(std::mem::take(&mut batch));
+                        }
+                    }
+                }
+            }
+            if is_dir && !is_reparse {
+                let child_rel = format!("{rel_dir}\\{name}");
+                queue.push_back((path, child_rel));
+            }
+            true
+        });
+    }
+    if !batch.is_empty() && !cancel.load(Ordering::Relaxed) {
+        on_batch(batch);
+    }
 }

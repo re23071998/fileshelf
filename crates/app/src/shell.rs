@@ -176,6 +176,8 @@ pub struct ExplorerShell {
     pub(crate) preview_width: Rc<Cell<f32>>,
     pub(crate) filter_query: String,
     pub(crate) search_editing: bool,
+    pub(crate) temp_search_views: HashMap<PathBuf, crate::search_popup::TempSearchView>,
+    pub(crate) next_temp_search_id: u64,
     pub(crate) undo_stack: UndoStack,
     pub(crate) cut_paths: HashSet<PathBuf>,
     pub(crate) cut_clipboard_seq: Option<u32>,
@@ -595,6 +597,8 @@ impl ExplorerShell {
             preview_width: Rc::new(Cell::new((app_settings.right_panel_width - 26.0).max(120.0))),
             filter_query: String::new(),
             search_editing: false,
+            temp_search_views: HashMap::new(),
+            next_temp_search_id: 0,
             undo_stack: UndoStack::default(),
             cut_paths: HashSet::new(),
             cut_clipboard_seq: None,
@@ -813,10 +817,31 @@ impl ExplorerShell {
         entry.error = None;
         cx.notify();
 
+        let temp_search_view = if VirtualLocation::from_path(&dir) == Some(VirtualLocation::SearchResults) {
+            self.temp_search_views.get(&dir).cloned()
+        } else {
+            None
+        };
+
         let (tx, rx) = channel::unbounded::<ListStreamMsg>();
         let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
             if let Some(virt) = VirtualLocation::from_path(&dir) {
+                if virt == VirtualLocation::SearchResults {
+                    if let Some(view) = temp_search_view {
+                        crate::search_popup::stream_temp_search_entries(
+                            &view,
+                            show_hidden,
+                            show_dotfiles,
+                            &cancel_bg,
+                            |batch| {
+                                let _ = tx.send(ListStreamMsg::Batch(batch));
+                            },
+                        );
+                    }
+                    let _ = tx.send(ListStreamMsg::Done(Ok(true)));
+                    return;
+                }
                 if virt == VirtualLocation::RecycleBin {
                     match fe_win::recycle::list_entries() {
                         Ok((entries, meta)) => {
