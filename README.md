@@ -4,8 +4,6 @@ A multi-pane, multi-tab file manager for Windows.
 
 It should cover all the everyday Windows file management basics with multi-pane, multi-tab workflows and some power-user features.
 
----
-
 ## Advanced Features
 
 ### 1. Split Panes & Session Restore
@@ -56,8 +54,6 @@ All Windows integrations are per-user only and can be turned off cleanly at any 
 - **Show in Folder**: Clicking "Show in folder" in browsers and other apps jumps straight to the file in Fileshelf without flashing Windows File Explorer.
 - **Explorer Catcher**: Optionally catches apps that launch `explorer.exe` directly and redirects them into Fileshelf.
 - **Open / Save Dialog Replacement (Partial)**: Use Fileshelf as your Open, Save, and Folder picker across apps—complete with search, your open Fileshelf tabs (up to 8), per-app remembered or pinned start folders, and a per-app fallback list for apps where you prefer the native Windows dialog.
-
----
 
 ## How It Works
 
@@ -112,8 +108,6 @@ Replacing Windows' file dialogs reliably across both modern 64-bit apps and lega
 
 </details>
 
----
-
 ## Codebase Structure
 
 Fileshelf is organized as a 5-crate Rust workspace:
@@ -130,8 +124,6 @@ fileshelf/
     ├── dialog/        # `fe-dialog` — `fileshelf_dialog.dll` COM server and IPC protocol for Open/Save dialogs
     └── app/           # `fe-app` — `fileshelf.exe` GPUI interface, views, menus, popups, and picker window
 ```
-
----
 
 ## Building from Source
 
@@ -155,8 +147,6 @@ cargo run --profile fast --bin fileshelf
 
 > **Note:** Building the whole workspace outputs both `fileshelf.exe` and `fileshelf_dialog.dll` (needed if you turn on Open/Save dialog replacement). Debug builds keep their settings separate from release installs so testing won't overwrite your main config.
 
----
-
 ## Credits
 
 Fileshelf builds on and draws inspiration from the following open-source projects and libraries:
@@ -168,8 +158,6 @@ Fileshelf builds on and draws inspiration from the following open-source project
 - **[MacTahoe Icon Theme](https://github.com/vinceliuice/MacTahoe-icon-theme)** — App icon artwork (`GPL-3.0`).
 - **[windows-rs](https://github.com/microsoft/windows-rs)** — Official Microsoft Rust bindings for Windows APIs (`MIT / Apache-2.0`).
 - **Archive & Filesystem Crates**: [`rarchive`](https://crates.io/crates/rarchive) (`MIT`), [`hadris-iso`](https://crates.io/crates/hadris-iso) & [`hadris-udf`](https://crates.io/crates/hadris-udf) (`MIT`), [`zip`](https://crates.io/crates/zip) (`MIT`), [`sevenz-rust2`](https://crates.io/crates/sevenz-rust2) (`Apache-2.0`), [`lzma-rust2`](https://crates.io/crates/lzma-rust2) (`Apache-2.0`), [`tar`](https://crates.io/crates/tar) (`MIT / Apache-2.0`), [`flate2`](https://crates.io/crates/flate2) (`MIT / Apache-2.0`), [`zstd`](https://crates.io/crates/zstd) (`BSD-3-Clause`), [`bzip2`](https://crates.io/crates/bzip2) (`MIT / Apache-2.0`), and [`notify`](https://crates.io/crates/notify) (`CC0-1.0`).
-
----
 
 ## License
 
