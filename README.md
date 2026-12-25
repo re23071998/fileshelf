@@ -1,11 +1,28 @@
+<div align="center">
+<img src="crates/app/assets/fileshelf.svg" alt="Fileshelf" width="200"/>
+
 # Fileshelf
 
 A multi-pane, multi-tab file manager for Windows.
 
-It should cover all the everyday Windows file management basics with multi-pane, multi-tab workflows and some power-user features.
+<br />
+
+<p align="center">
+  <img src="docs/images/panes-tree.png" alt="Multi-Pane" width="900" style="border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,0.3);" />
+</p>
+
+</div>
+
+---
+
+> [!NOTE]
+> **Under Active Development**  
+
+---
 
 ## Features
 
+All the Windows file management basics with multi-pane, multi-tab workflows and some power-user features:
 - **Split panes, tabs & session restore**: arbitrary horizontal and vertical splits inspired by VS Code, independent tabs and history per pane, and automatic window, layout, and tab restore.
 - **View modes & customization**: justified-row Pictures wall (no cropping), inline Tree Details, Finder-style Columns, and global or per-folder icon size and spacing controls.
 - **Multi-folder creation**: create entire folder trees in one go using `/`, `|`, and nested `{a,b,c}` brace syntax, with a live preview and brace autocomplete.
