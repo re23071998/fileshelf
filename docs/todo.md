@@ -98,7 +98,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
 - [x] **In-Archive Editing, Disc Images & Archive Performance**
   - Wired `fe-archive::edit` into `fe-app`: paste or drag-and-drop disk files into open editable archives (`.zip`, `.7z`, `.tar*`) with same-directory atomic `.part` staging, plus delete, inline rename, and create folders inside editable archives.
   - Dragging items *out* of an open archive extracts directly into disk folders (always copy) for in-app drops and launches `fe_win::dnd::drag_out_deferred` for outbound drags to Explorer/Desktop.
-  - Disc images (`.iso`/`.img`): native Windows mount/eject (`fe_win::mount_disc_image` / `eject_drive`) plus `fe_archive::iso` (`hadris-iso` / `hadris-udf`) with 256 KB buffered reads and `Only::may_descend` subtree pruning for selective extraction.
+  - Disc images (`.iso`/`.img`) & drive ejection: native Windows mount/detach (`fe_win::mount_disc_image` / `eject_drive` using `Win32::Storage::Vhd` `GetStorageDependencyInformation` + `DetachVirtualDisk` so virtual DVD drives are removed completely from File Explorer, plus Windows Shell `"eject"` verb via `IContextMenu::InvokeCommand` on `fe-shell-sta` for USB/optical drives so Windows shows its native "Safe to Remove Hardware" notification, with `IOCTL_STORAGE_EJECT_MEDIA` fallback) plus `fe_archive::iso` (`hadris-iso` / `hadris-udf`) with 256 KB buffered reads and `Only::may_descend` subtree pruning for selective extraction.
   - Archive browsing & temp I/O hardening (`archive_view.rs`): LRU + entry-budgeted listing cache (`8` archives / `250k` entries) with pre-normalized `/` paths (zero per-entry allocation when browsing subfolders), deterministic `(archive_path, mtime)` temp-extraction reuse to avoid redundant SSD writes on repeat opens, and background `clean_temp_async()` pruning.
 	
 ### Priority 3 — Native Dialog Parity & Custom Properties Window (Next Up)
@@ -124,7 +124,7 @@ This document tracks what is currently implemented across `fe-core`, `fe-win`, `
   - **This PC overview page**: clicking "This PC" opens a drive-card grid (used/free bars, drive types, quick folders) instead of only individual drive roots.
   - **Expandable folder tree** in the sidebar under Quick Access / Drives (`rf-core::navtree` + `rf-win::tree_watch`).
   - **Network / SMB discovery** (`rf-win::network` / `neighbours`) and mapped network drives.
-  - **Safely Eject / Remove** action on removable USB drives (`rf-win::device_eject`) + capacity bar on drive rows.
+  - Capacity bar on drive rows (**Eject** on removable USB/optical drives & disc images done via `fe_win::eject_drive`).
 - [ ] **Wire Remaining UI Placeholders**
   - **`Copy to…` / `Move to…`** in `Edit` menu (currently disabled placeholders in `title_menus.rs`) using a native folder picker or in-app folder chooser.
   - `Customize View…` (**Icons, Large Icons & Small Icons done** — live icon size, grid spacing, and Small Icons horizontal spacing sliders with non-clashing limits, Reset Defaults, and global/per-folder scope): remaining TODO is Details/Tree Details column visibility, widths, and ordering, plus extra metadata columns (`Dimensions`, `Duration`, `Date Taken`, `Attributes`, `Tags`).
