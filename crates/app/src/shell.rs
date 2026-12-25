@@ -40,7 +40,7 @@ use crate::actions::{
     GroupByModified, GroupByName, GroupByNone, GroupBySize, GroupByType, GroupDescending,
     InvertSelection, MergeAllWindows,
     MoveTabToNewWindow, NewEmptyFile, NewFolder, NewFolderFromSelection, NewTab, NewWindow,
-    NextTab, OpenCommandPalette, OpenInTerminal, OpenSelected, PasteItems,
+    NextTab, OpenInTerminal, OpenSelected, PasteItems,
     PermanentDeleteSelection, PrevTab, RedoAction, Refresh, RenameNext, RenamePrev,
     RenameSelection, SelectAll, SelectFirst, SelectLast, SelectLeft, SelectNext, SelectPageDown,
     SelectPageUp, SelectPrev, SelectRight, SetAsGlobalViewDefault, ShowProperties, SortAscending,
@@ -305,8 +305,7 @@ impl ExplorerShell {
     ) -> Self {
         let app_settings = crate::settings::app_settings(cx);
         let default_home = match app_settings.home_mode {
-            HomeMode::Dashboard => VirtualLocation::Home.path(),
-            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::Dashboard | HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
             HomeMode::UserLocation => app_settings
                 .custom_home_dir
                 .clone()
@@ -345,8 +344,7 @@ impl ExplorerShell {
     ) -> Self {
         let app_settings = crate::settings::app_settings(cx);
         let fallback_dir = match app_settings.home_mode {
-            HomeMode::Dashboard => VirtualLocation::Home.path(),
-            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::Dashboard | HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
             HomeMode::UserLocation => app_settings
                 .custom_home_dir
                 .clone()
@@ -359,12 +357,14 @@ impl ExplorerShell {
 
     fn new_with_workspace(
         mut workspace: WorkspaceState,
-        app_settings: AppSettings,
+        mut app_settings: AppSettings,
         picker: Option<Rc<crate::picker::PickSession>>,
         dry_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Keep the status bar enabled while "Show status bar" is removed from the View menu.
+        app_settings.status_bar_visible = true;
         workspace.apply_panel_settings(&app_settings);
         let pane_ids = workspace.pane_ids();
         let drives = fe_win::list_drives();
@@ -576,7 +576,10 @@ impl ExplorerShell {
             home_layout: app_settings.home_layout,
             home_editing: false,
             custom_home_dir: app_settings.custom_home_dir,
-            home_mode: app_settings.home_mode,
+            home_mode: match app_settings.home_mode {
+                HomeMode::Dashboard => HomeMode::QuickAccess,
+                other => other,
+            },
             home_widget_entries: HashMap::new(),
             home_widget_loading: HashSet::new(),
             home_widget_scroll: HashMap::new(),
@@ -978,12 +981,11 @@ impl ExplorerShell {
 
     pub(crate) fn effective_home_path(&self) -> PathBuf {
         match self.home_mode {
-            HomeMode::Dashboard => VirtualLocation::Home.path(),
-            HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
+            HomeMode::Dashboard | HomeMode::QuickAccess => VirtualLocation::QuickAccess.path(),
             HomeMode::UserLocation => self
                 .custom_home_dir
                 .clone()
-                .unwrap_or_else(|| VirtualLocation::Home.path()),
+                .unwrap_or_else(|| VirtualLocation::QuickAccess.path()),
         }
     }
 
@@ -1003,6 +1005,10 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mode = match mode {
+            HomeMode::Dashboard => HomeMode::QuickAccess,
+            other => other,
+        };
         if mode == HomeMode::UserLocation && self.custom_home_dir.is_none() {
             return;
         }
@@ -3692,6 +3698,7 @@ impl ExplorerShell {
             .find(|drive| path.starts_with(drive.root()))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = cx.entity().clone();
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -4329,9 +4336,6 @@ impl Render for ExplorerShell {
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.activate_search(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
-                this.open_command_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleHiddenFiles, _, cx| {
                 let current = this.workspace.active_pane().active_tab().show_hidden();

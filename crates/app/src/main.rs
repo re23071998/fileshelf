@@ -536,10 +536,7 @@ fn main() {
                             .filter(|b| b.is_valid());
                         if let Some(bounds) = last_bounds {
                             let home_path = match app_settings.home_mode {
-                                fe_core::HomeMode::Dashboard => {
-                                    fe_core::VirtualLocation::Home.path()
-                                }
-                                fe_core::HomeMode::QuickAccess => {
+                                fe_core::HomeMode::Dashboard | fe_core::HomeMode::QuickAccess => {
                                     fe_core::VirtualLocation::QuickAccess.path()
                                 }
                                 fe_core::HomeMode::UserLocation => app_settings

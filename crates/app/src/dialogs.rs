@@ -15,7 +15,7 @@ use fe_core::{
 use fe_win::{FileOpError, FileOpErrorAction, FileOpErrorKind, Held, NoRoom};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, WindowExt,
+    ActiveTheme, Icon, IconName, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::DialogFooter,
@@ -2779,7 +2779,6 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
                 ("Show/hide navigation pane", "Ctrl+B"),
                 ("Show/hide preview & details", "Alt+Shift+P / Alt+P"),
                 ("Toggle bottom panel", "Ctrl+J"),
-                ("Command palette", "Ctrl+Shift+P / F1"),
                 ("Quit", "Alt+F4"),
             ],
         ),
@@ -2839,12 +2838,59 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
     ];
 
     let scroll_handle = ScrollHandle::new();
+    let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts…"));
+    let initial_focused = Rc::new(std::cell::Cell::new(false));
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let win_handle = window.window_handle();
+    let sub = cx.subscribe(&search_input, move |_, ev: &InputEvent, cx| {
+        if matches!(ev, InputEvent::Change) {
+            cx.defer(move |cx| {
+                let _ = win_handle.update(cx, |_, window, _| {
+                    window.refresh();
+                });
+            });
+        }
+    });
+    let sub_holder = Rc::new(std::cell::RefCell::new(Some(sub)));
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if !initial_focused.replace(true) {
+            search_input.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+        }
+        let sub_holder = sub_holder.clone();
+        let query = search_input.read(cx).value().trim().to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+
         let theme = cx.theme();
         let mut content = v_flex().w_full().gap_3().pr_3();
+        let mut matched_any = false;
 
         for &(heading, items) in SECTIONS {
+            let heading_lc = heading.to_lowercase();
+            let matching_items: Vec<(&str, &str)> = items
+                .iter()
+                .copied()
+                .filter(|&(label, keys)| {
+                    if terms.is_empty() {
+                        return true;
+                    }
+                    let label_lc = label.to_lowercase();
+                    let keys_lc = keys.to_lowercase();
+                    terms.iter().all(|term| {
+                        label_lc.contains(term)
+                            || keys_lc.contains(term)
+                            || heading_lc.contains(term)
+                    })
+                })
+                .collect();
+
+            if matching_items.is_empty() {
+                continue;
+            }
+            matched_any = true;
+
             let mut card = v_flex()
                 .w_full()
                 .rounded_md()
@@ -2854,7 +2900,7 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
                 .p_3()
                 .gap_2();
 
-            for &(label, keys) in items {
+            for (label, keys) in matching_items {
                 card = card.child(
                     h_flex()
                         .w_full()
@@ -2893,6 +2939,19 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
             );
         }
 
+        if !matched_any {
+            content = content.child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .py(px(36.0))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No matching shortcuts"),
+            );
+        }
+
         let close_btn = Button::new("shortcuts-close-btn")
             .primary()
             .label("Close")
@@ -2903,6 +2962,9 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
 
         dialog
             .w(px(500.0))
+            .on_close(move |_, _, _| {
+                let _ = sub_holder.borrow_mut().take();
+            })
             .title(
                 h_flex()
                     .items_center()
@@ -2921,22 +2983,34 @@ pub fn open_shortcuts_dialog(window: &mut Window, cx: &mut App) {
                     ),
             )
             .child(
-                div()
-                    .relative()
+                v_flex()
                     .w_full()
-                    .h(px(460.0))
+                    .gap_2()
+                    .pt_2()
                     .child(
-                        div()
-                            .id("shortcuts-dialog-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll_handle)
-                            .py_2()
-                            .child(content),
+                        Input::new(&search_input)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).size(px(14.0))),
                     )
                     .child(
-                        Scrollbar::vertical(&scroll_handle)
-                            .id("shortcuts-dialog-scrollbar"),
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(420.0))
+                            .child(
+                                div()
+                                    .id("shortcuts-dialog-scroll")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll_handle)
+                                    .py_1()
+                                    .child(content),
+                            )
+                            .child(
+                                Scrollbar::vertical(&scroll_handle)
+                                    .id("shortcuts-dialog-scrollbar"),
+                            ),
                     ),
             )
             .footer(DialogFooter::new().child(close_btn))

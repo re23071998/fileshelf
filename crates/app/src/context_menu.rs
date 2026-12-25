@@ -25,7 +25,7 @@ use crate::actions::{
     OpenInTerminal, OpenSelected, SetAsGlobalViewDefault, ShowProperties, SortAscending,
     SortByCreated, SortByModified,
     SortByName, SortBySize, SortByType, SortDescending, ToggleDotfiles, ToggleFileExtensions,
-    ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar, ToggleStatusBar,
+    ToggleHiddenFiles, TogglePathBar, ToggleRightPanel, ToggleSidebar,
     ToggleTabBar, ToggleUseGlobalViewSettings, UndoAction, ViewAsColumns, ViewAsDetails,
     ViewAsIcons, ViewAsLargeIcons, ViewAsPictures, ViewAsSmallIcons, ViewAsTreeDetails,
 };
@@ -393,11 +393,6 @@ pub(crate) fn populate_view_menu(
                 view_item(Icon::new(AssetIcon::SquareSlash), "Show path bar"),
             );
         }
-        menu = menu.menu_element_with_check(
-            state.status_bar_open,
-            Box::new(ToggleStatusBar),
-            view_item(Icon::new(IconName::PanelBottom), "Show status bar"),
-        );
     }
 
     if state.is_home {
@@ -1541,7 +1536,6 @@ impl ExplorerShell {
             let s_tab = shell.clone();
             let s_right = shell.clone();
             let s_below = shell.clone();
-            let s_dash = shell.clone();
             let s_qa = shell.clone();
             let s_custom = shell.clone();
             let p_tab = path.clone();
@@ -1614,17 +1608,8 @@ impl ExplorerShell {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Dashboard home")
-                        .checked(home_mode == HomeMode::Dashboard)
-                        .on_click(move |_, window, cx| {
-                            let _ = s_dash.update(cx, |s, cx| {
-                                s.set_home_mode(HomeMode::Dashboard, window, cx);
-                            });
-                        }),
-                )
-                .item(
                     PopupMenuItem::new("Quick Access")
-                        .checked(home_mode == HomeMode::QuickAccess)
+                        .checked(home_mode != HomeMode::UserLocation)
                         .on_click(move |_, window, cx| {
                             let _ = s_qa.update(cx, |s, cx| {
                                 s.set_home_mode(HomeMode::QuickAccess, window, cx);

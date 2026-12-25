@@ -530,18 +530,6 @@ pub(crate) fn populate_edit_menu(
             !can_paste,
         ))
         .item(item_with_icon(
-            "Copy to…",
-            AssetIcon::FolderInput,
-            None,
-            true,
-        ))
-        .item(item_with_icon(
-            "Move to…",
-            AssetIcon::FolderOutput,
-            None,
-            true,
-        ))
-        .item(item_with_icon(
             "Rename",
             AssetIcon::TextCursorInput,
             Some(Box::new(RenameSelection)),
