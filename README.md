@@ -85,8 +85,6 @@ All Windows integrations are per-user only and can be turned off cleanly at any 
 
 </details>
 
-## How It Works
-
 <details>
 <summary>Expand technical details</summary>
 
