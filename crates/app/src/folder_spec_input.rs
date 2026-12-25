@@ -657,7 +657,7 @@ impl FolderSpecInput {
             )
             .separator()
             .item(
-                PopupMenuItem::new("Select All")
+                PopupMenuItem::new("Select all")
                     .disabled(!has_content)
                     .on_click(move |_, window, cx| {
                         let _ = input_sel.update(cx, |this, cx| {

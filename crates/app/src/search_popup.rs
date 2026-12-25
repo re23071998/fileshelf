@@ -524,7 +524,7 @@ impl ExplorerShell {
                     return;
                 }
                 if let Err(err) = fe_core::validate_filename(&new_name) {
-                    crate::dialogs::open_error_dialog(window, cx, "Invalid Name", err.to_string());
+                    crate::dialogs::open_error_dialog(window, cx, "Invalid name", err.to_string());
                     return;
                 }
                 if dry_run {
@@ -556,7 +556,7 @@ impl ExplorerShell {
                                 crate::dialogs::open_error_dialog(
                                     window,
                                     cx,
-                                    "Rename Failed",
+                                    "Rename failed",
                                     err.to_string(),
                                 );
                             }
@@ -649,7 +649,7 @@ impl ExplorerShell {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted_fg)
-                            .child("In This Folder"),
+                            .child("In this folder"),
                     )
                     .child(
                         div()
@@ -695,7 +695,7 @@ impl ExplorerShell {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted_fg)
-                            .child("In Subfolders"),
+                            .child("In subfolders"),
                     )
                     .child(
                         div()

@@ -74,7 +74,7 @@ impl PickSession {
                     f.name.clone()
                 }
             })
-            .unwrap_or_else(|| "All Files (*.*)".to_string())
+            .unwrap_or_else(|| "All files (*.*)".to_string())
     }
 
     pub fn folders_only(&self) -> bool {
@@ -200,8 +200,8 @@ fn takes_folders(req: &Request) -> bool {
 fn mode_title(mode: Mode) -> &'static str {
     match mode {
         Mode::Open => "Open",
-        Mode::Save => "Save As",
-        Mode::Folder => "Select Folder",
+        Mode::Save => "Save as",
+        Mode::Folder => "Select folder",
     }
 }
 
@@ -215,7 +215,7 @@ fn ok_label(req: &Request, folder_selected: bool) -> SharedString {
     match req.mode {
         Mode::Open => "Open",
         Mode::Save => "Save",
-        Mode::Folder => "Select Folder",
+        Mode::Folder => "Select folder",
     }
     .into()
 }
@@ -736,7 +736,7 @@ pub fn accept(
                     let sw = shell_weak.clone();
                     let path = target_confirm.clone();
                     dialog
-                        .title("Confirm Save As")
+                        .title("Confirm save as")
                         .w(px(420.0))
                         .child(
                             div()

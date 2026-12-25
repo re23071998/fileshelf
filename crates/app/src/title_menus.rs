@@ -79,20 +79,20 @@ pub(crate) fn populate_file_menu(
 
     menu = menu
         .item(item_with_icon(
-            "New Window",
+            "New window",
             AssetIcon::AppWindow,
             Some(Box::new(NewWindow)),
             false,
         ))
         .item(item_with_icon(
-            "New Tab",
+            "New tab",
             AssetIcon::Plus,
             Some(Box::new(NewTab)),
             false,
         ))
         .separator()
         .item(item_with_icon(
-            "New Folder",
+            "New folder",
             AssetIcon::FolderPlus,
             Some(Box::new(NewFolder)),
             is_home,
@@ -100,7 +100,7 @@ pub(crate) fn populate_file_menu(
 
     if items.len() > 1 {
         menu = menu.item(item_with_icon(
-            "New Folder with Selection",
+            "New folder from selection",
             AssetIcon::FolderInput,
             Some(Box::new(NewFolderFromSelection)),
             is_home,
@@ -108,7 +108,7 @@ pub(crate) fn populate_file_menu(
     }
 
     menu = menu.item(item_with_icon(
-        "New Empty File",
+        "New empty file",
         AssetIcon::FilePlus,
         Some(Box::new(NewEmptyFile)),
         is_home,
@@ -135,7 +135,7 @@ pub(crate) fn populate_file_menu(
                     false,
                 ))
                 .item(
-                    PopupMenuItem::new("Open in New Tab")
+                    PopupMenuItem::new("Open in new tab")
                         .icon(Icon::new(AssetIcon::Plus).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let d = dir_tab.clone();
@@ -145,14 +145,14 @@ pub(crate) fn populate_file_menu(
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Open in New Window")
+                    PopupMenuItem::new("Open in new window")
                         .icon(Icon::new(AssetIcon::ExternalLink).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             open_explorer_window(Some(dir_win.clone()), dry_run, cx);
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Open to the Right")
+                    PopupMenuItem::new("Open to the right")
                         .icon(Icon::new(AssetIcon::Columns2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let d = dir_right.clone();
@@ -168,7 +168,7 @@ pub(crate) fn populate_file_menu(
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Open Below")
+                    PopupMenuItem::new("Open below")
                         .icon(Icon::new(AssetIcon::Rows2).size(px(14.0)))
                         .on_click(move |_, _, cx| {
                             let d = dir_below.clone();
@@ -292,14 +292,14 @@ pub(crate) fn populate_file_menu(
             is_home,
         ))
         .separator()
-        .submenu("Windows Integration", window, cx, move |sub, _, cx| {
+        .submenu("Windows integration", window, cx, move |sub, _, cx| {
             let fm_on = fe_win::default_fm::is_enabled(fe_win::default_fm::CLASSES);
             let catch_on = crate::settings::app_settings(cx).explorer_catch_enabled;
             let dlg_on = fe_win::dialog_reg::is_enabled(fe_win::dialog_reg::CLASSES);
             let open_dir = current_dir.clone();
 
             sub.item(
-                PopupMenuItem::new("Windows Default Apps…").on_click(move |_, _, _| {
+                PopupMenuItem::new("Windows default apps…").on_click(move |_, _, _| {
                     if let Ok(exe) = std::env::current_exe() {
                         let exe_str = exe.to_string_lossy().into_owned();
                         let _ = fe_win::default_fm::register_app(
@@ -311,7 +311,7 @@ pub(crate) fn populate_file_menu(
                 }),
             )
             .item(
-                PopupMenuItem::new("Set as Default File Explorer")
+                PopupMenuItem::new("Set as default file explorer")
                     .checked(fm_on)
                     .on_click(move |_, window, cx| {
                         use gpui_kit::component::{
@@ -345,7 +345,7 @@ pub(crate) fn populate_file_menu(
                             window.open_dialog(cx, move |dialog, _, _| {
                                 let exe_c = exe_take.clone();
                                 dialog
-                                    .title("Another Folder Handler Detected")
+                                    .title("Another folder handler detected")
                                     .w(px(460.0))
                                     .child(div().text_sm().child(format!(
                                         "Another file manager is registered under Directory\\shell:\n{cmd}\n\nTake over folder opens? Its registration will be backed up and restored when you disable Default File Explorer."
@@ -354,11 +354,11 @@ pub(crate) fn populate_file_menu(
                                         DialogFooter::new()
                                             .child(
                                                 DialogClose::new()
-                                                    .child(Button::new("fe-fm-keep").label("Keep Existing")),
+                                                    .child(Button::new("fe-fm-keep").label("Keep existing")),
                                             )
                                             .child(
                                                 Button::new("fe-fm-take")
-                                                    .label("Take Over Folders")
+                                                    .label("Take over folders")
                                                     .primary()
                                                     .on_click(move |_, window, cx| {
                                                         let _ = fe_win::default_fm::take_over_folders(
@@ -374,7 +374,7 @@ pub(crate) fn populate_file_menu(
                     }),
             )
             .item(
-                PopupMenuItem::new("Catch Hardcoded Explorer Windows")
+                PopupMenuItem::new("Catch hardcoded Explorer windows")
                     .checked(catch_on)
                     .on_click(move |_, _, cx| {
                         crate::set_explorer_catch_enabled(!catch_on, cx);
@@ -382,7 +382,7 @@ pub(crate) fn populate_file_menu(
             )
             .separator()
             .item(
-                PopupMenuItem::new("Use as Open / Save File Dialog")
+                PopupMenuItem::new("Use as Open/Save file dialog")
                     .checked(dlg_on)
                     .on_click(move |_, window, cx| {
                         use gpui_kit::component::{
@@ -412,7 +412,7 @@ pub(crate) fn populate_file_menu(
                             let expected = dll.display().to_string();
                             window.open_dialog(cx, move |dialog, _, _| {
                                 dialog
-                                    .title("Dialog DLL Not Found")
+                                    .title("Dialog DLL not found")
                                     .w(px(460.0))
                                     .child(div().text_sm().child(format!(
                                         "Could not find {} next to fileshelf.exe.\nExpected path:\n{expected}\n\nBuild the workspace with `cargo build` so the DLL is placed beside the executable.",
@@ -549,19 +549,19 @@ pub(crate) fn populate_edit_menu(
         ))
         .separator()
         .item(item_with_icon(
-            "Select All",
+            "Select all",
             AssetIcon::SquareCheck,
             Some(Box::new(SelectAll)),
             is_home,
         ))
         .item(item_with_icon(
-            "Select None",
+            "Select none",
             AssetIcon::Square,
             Some(Box::new(ClearSelection)),
             !has_sel,
         ))
         .item(item_with_icon(
-            "Invert Selection",
+            "Invert selection",
             AssetIcon::ArrowLeftRight,
             Some(Box::new(InvertSelection)),
             is_home,
@@ -573,12 +573,15 @@ pub(crate) fn populate_edit_menu(
             Some(Box::new(DeleteSelection)),
             !has_sel,
         ))
-        .item(item_with_icon(
-            "Permanently Delete",
-            AssetIcon::Trash,
-            Some(Box::new(PermanentDeleteSelection)),
-            !has_sel,
-        ))
+        .item(
+            item_with_icon(
+                "Delete permanently",
+                AssetIcon::Trash,
+                Some(Box::new(PermanentDeleteSelection)),
+                !has_sel,
+            )
+            .danger(),
+        )
 }
 
 pub(crate) fn populate_go_menu(
@@ -688,7 +691,7 @@ pub(crate) fn populate_go_menu(
             !can_forward,
         ))
         .item(item_with_icon(
-            "Up One Level",
+            "Up one level",
             AssetIcon::ArrowUp,
             Some(Box::new(GoUp)),
             !can_up,
@@ -801,38 +804,38 @@ pub(crate) fn populate_window_menu(
         .action_context(focus)
         .min_w(px(230.0))
         .item(item_with_icon(
-            "Show Previous Tab",
+            "Show previous tab",
             AssetIcon::ChevronLeft,
             Some(Box::new(PrevTab)),
             tab_count < 2,
         ))
         .item(item_with_icon(
-            "Show Next Tab",
+            "Show next tab",
             AssetIcon::ChevronRight,
             Some(Box::new(NextTab)),
             tab_count < 2,
         ))
         .item(item_with_icon(
-            "Move Tab to New Window",
+            "Move tab to new window",
             AssetIcon::ExternalLink,
             Some(Box::new(MoveTabToNewWindow)),
             false,
         ))
         .item(item_with_icon(
-            "Merge All Windows",
+            "Merge all windows",
             AssetIcon::Layers,
             Some(Box::new(MergeAllWindows)),
             !multi_win,
         ))
         .separator()
         .item(item_with_icon(
-            "Bring All to Front",
+            "Bring all to front",
             AssetIcon::AppWindow,
             Some(Box::new(BringAllToFront)),
             !multi_win,
         ))
         .item(item_with_icon(
-            "Cycle Through Windows",
+            "Cycle through windows",
             AssetIcon::RefreshCw,
             Some(Box::new(CycleWindows)),
             !multi_win,

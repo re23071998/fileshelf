@@ -2041,7 +2041,7 @@ impl ExplorerShell {
         let scope = FolderViewUpdateScope::Global(saved);
         self.apply_view_settings_update(&path, scope, cx);
         crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
-        window.push_notification("Saved current view as Global Default.", cx);
+        window.push_notification("Saved current view as global default.", cx);
     }
 
     fn is_pane_sort_locked(&self, pane_id: PaneId) -> bool {
@@ -3678,9 +3678,10 @@ impl ExplorerShell {
             let shell_hidden = shell.clone();
             let shell_dry_run = shell.clone();
             let dry_run_active = shell.read(cx).dry_run;
+            let view_state = shell.read(cx).menu_view_state(cx);
 
             dialog
-                .title("Command Palette")
+                .title("Command palette")
                 .child(
                     v_flex()
                         .gap_1()
@@ -3698,7 +3699,11 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(IconName::PanelLeft)
-                                .label("View: Toggle Left Sidebar (Ctrl+B)")
+                                .label(if view_state.sidebar_open {
+                                    "View: Hide navigation pane (Ctrl+B)"
+                                } else {
+                                    "View: Show navigation pane (Ctrl+B)"
+                                })
                                 .on_click(move |_, _, cx| {
                                     shell_sidebar.update(cx, |this, cx| {
                                         this.workspace.toggle_sidebar();
@@ -3712,7 +3717,11 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(IconName::PanelRight)
-                                .label("View: Toggle Right Preview Panel (Ctrl+Alt+B)")
+                                .label(if view_state.right_panel_open {
+                                    "View: Hide preview & details (Ctrl+Alt+B)"
+                                } else {
+                                    "View: Show preview & details (Ctrl+Alt+B)"
+                                })
                                 .on_click(move |_, _, cx| {
                                     shell_right.update(cx, |this, cx| {
                                         this.workspace.toggle_right_panel();
@@ -3727,7 +3736,11 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(IconName::PanelBottom)
-                                .label("View: Toggle Status Bar")
+                                .label(if view_state.status_bar_open {
+                                    "View: Hide status bar"
+                                } else {
+                                    "View: Show status bar"
+                                })
                                 .on_click(move |_, _, cx| {
                                     shell_status.update(cx, |this, cx| {
                                         this.workspace.toggle_status_bar();
@@ -3742,9 +3755,9 @@ impl ExplorerShell {
                                 .justify_start()
                                 .icon(IconName::TriangleAlert)
                                 .label(if dry_run_active {
-                                    "File Ops: Disable Dry-Run Mode (Real Disk Ops)"
+                                    "File operations: Disable dry-run mode (real disk operations)"
                                 } else {
-                                    "File Ops: Enable Dry-Run Mode (Simulate Without Disk Writes)"
+                                    "File operations: Enable dry-run mode (simulate without disk writes)"
                                 })
                                 .on_click(move |_, window, cx| {
                                     shell_dry_run.update(cx, |this, cx| {
@@ -3758,7 +3771,7 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(gpui_kit::assets::IconName::Columns2)
-                                .label("View: Split Active Pane Horizontally (Ctrl+\\)")
+                                .label("View: Split active pane horizontally (Ctrl+\\)")
                                 .on_click(move |_, _, cx| {
                                     shell_split_h.update(cx, |this, cx| {
                                         let active = this.workspace.active_pane_id();
@@ -3772,7 +3785,7 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(gpui_kit::assets::IconName::Rows2)
-                                .label("View: Split Active Pane Vertically (Ctrl+Shift+\\)")
+                                .label("View: Split active pane vertically (Ctrl+Shift+\\)")
                                 .on_click(move |_, _, cx| {
                                     shell_split_v.update(cx, |this, cx| {
                                         let active = this.workspace.active_pane_id();
@@ -3786,7 +3799,11 @@ impl ExplorerShell {
                                 .w_full()
                                 .justify_start()
                                 .icon(IconName::Eye)
-                                .label("Files: Toggle Hidden Files (Ctrl+H)")
+                                .label(if view_state.show_hidden {
+                                    "Files: Hide hidden files (Ctrl+H)"
+                                } else {
+                                    "Files: Show hidden files (Ctrl+H)"
+                                })
                                 .on_click(move |_, _, cx| {
                                     shell_hidden.update(cx, |this, cx| {
                                         let current = this.workspace.active_pane().active_tab().show_hidden();

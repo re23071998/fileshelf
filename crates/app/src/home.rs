@@ -263,7 +263,7 @@ impl ExplorerShell {
             let input_add = input.clone();
             let shell_add = shell.clone();
             dialog
-                .title("Add Folder Widget")
+                .title("Add folder widget")
                 .child(
                     v_flex()
                         .gap_2()
@@ -503,7 +503,7 @@ impl ExplorerShell {
                             ))
                             .outline()
                             .xsmall()
-                            .label("Add Widget")
+                            .label("Add widget")
                             .icon(Icon::new(AssetIcon::Plus).size(px(13.0)))
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                 let s_qa = s_menu.clone();
@@ -583,7 +583,7 @@ impl ExplorerShell {
                                     )
                                     .separator()
                                     .item(
-                                        PopupMenuItem::new("Reset Default Layout")
+                                        PopupMenuItem::new("Reset default layout")
                                             .icon(Icon::new(AssetIcon::RefreshCw).size(px(14.0)))
                                             .on_click(move |_, _, cx| {
                                                 let _ = s_reset.update(cx, |s, cx| {
@@ -675,7 +675,7 @@ impl ExplorerShell {
                                 div()
                                     .text_size(px(13.0))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("No widgets yet. Click Customize → Add Widget to build your Home."),
+                                    .child("No widgets yet. Select Customize → Add widget to build your Home."),
                             )
                         }),
                 ),
@@ -767,7 +767,7 @@ impl ExplorerShell {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Small Icons")
+                    PopupMenuItem::new("Small icons")
                         .checked(view_mode == HomeViewMode::SmallIcons)
                         .on_click(move |_, _, cx| {
                             let _ = s_small.update(cx, |s, cx| {
@@ -793,7 +793,7 @@ impl ExplorerShell {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Large Icons")
+                    PopupMenuItem::new("Large icons")
                         .checked(view_mode == HomeViewMode::LargeIcons)
                         .on_click(move |_, _, cx| {
                             let _ = s_large.update(cx, |s, cx| {
@@ -808,10 +808,10 @@ impl ExplorerShell {
 
             if supports_sort {
                 let fields = [
-                    ("Sort by Name", SortField::Name),
-                    ("Sort by Modified", SortField::Modified),
-                    ("Sort by Size", SortField::Size),
-                    ("Sort by Type", SortField::Type),
+                    ("Sort by name", SortField::Name),
+                    ("Sort by modified", SortField::Modified),
+                    ("Sort by size", SortField::Size),
+                    ("Sort by type", SortField::Type),
                 ];
                 menu = menu.separator();
                 for (label, field) in fields {

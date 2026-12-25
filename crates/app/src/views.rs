@@ -642,7 +642,7 @@ impl ExplorerShell {
                                     IconName::ArrowUp,
                                     false,
                                     !can_up,
-                                    "Up One Level (Alt+Up)",
+                                    "Up one level (Alt+Up)",
                                     |this, _, window, cx| this.go_up(window, cx),
                                     cx,
                                 ))
@@ -660,7 +660,7 @@ impl ExplorerShell {
                         )
                         .child(search_center),
                 )
-                // Right: Left Sidebar toggle, Status Bar toggle, Right Panel toggle — 22x22 / 16px icons
+                // Right: Navigation pane toggle, Tabs toggle, Details pane toggle — 22x22 / 16px icons
                 .child(
                     h_flex()
                         .items_center()
@@ -671,7 +671,11 @@ impl ExplorerShell {
                             IconName::PanelLeft,
                             sidebar_open,
                             false,
-                            "Toggle Left Sidebar (Ctrl+B, double-click to hide)",
+                            if sidebar_open {
+                                "Hide navigation pane (Ctrl+B)"
+                            } else {
+                                "Show navigation pane (Ctrl+B)"
+                            },
                             |this, ev, _, cx| {
                                 if ev.click_count() >= 2 {
                                     this.workspace.hide_sidebar();
@@ -688,7 +692,11 @@ impl ExplorerShell {
                             AssetIcon::AppWindow,
                             tab_bar_open,
                             false,
-                            "Toggle Tab Bar",
+                            if tab_bar_open {
+                                "Hide tabs"
+                            } else {
+                                "Show tabs"
+                            },
                             |this, _, _, cx| {
                                 this.workspace.toggle_tab_bar();
                                 this.persist_app_settings(false, cx);
@@ -701,7 +709,11 @@ impl ExplorerShell {
                             IconName::PanelRight,
                             right_panel_open,
                             false,
-                            "Toggle Right Panel (Preview & Properties)",
+                            if right_panel_open {
+                                "Hide preview & details (Ctrl+Alt+B)"
+                            } else {
+                                "Show preview & details (Ctrl+Alt+B)"
+                            },
                             |this, _, _, cx| {
                                 this.workspace.toggle_right_panel();
                                 this.schedule_preview_upgrade(cx);
@@ -966,7 +978,7 @@ impl ExplorerShell {
                     .size(px(TOOLBAR_ICON_SIZE))
                     .text_color(cx.theme().muted_foreground),
             )
-            .tooltip("Views and More Actions...")
+            .tooltip("Views and more actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 menu.action_context(focus.clone())
                     .menu_with_check("Home", show_home, Box::new(ToggleExplorerHome))
@@ -1722,7 +1734,7 @@ impl ExplorerShell {
                 .py(px(8.0))
                 .text_size(px(12.0))
                 .text_color(cx.theme().muted_foreground)
-                .child("No sections visible. Use the ... menu to show items.")
+                .child("No sections visible. Use the … menu to show items.")
                 .into_any_element();
         }
 
@@ -2678,7 +2690,7 @@ impl ExplorerShell {
                                         IconName::Plus,
                                         false,
                                         false,
-                                        "New Tab (Ctrl+T)",
+                                        "New tab (Ctrl+T)",
                                         move |this, _, window, cx| {
                                             this.open_new_tab_in(pane_id, window, cx);
                                         },
@@ -2698,7 +2710,7 @@ impl ExplorerShell {
                                 AssetIcon::Columns2,
                                 false,
                                 false,
-                                "Split Right (Ctrl+\\)",
+                                "Split right (Ctrl+\\)",
                                 move |this, _, _, cx| {
                                     this.split_pane(pane_id, SplitDirection::Horizontal, cx);
                                 },
@@ -2709,7 +2721,7 @@ impl ExplorerShell {
                                 AssetIcon::Rows2,
                                 false,
                                 false,
-                                "Split Down (Ctrl+Shift+\\)",
+                                "Split down (Ctrl+Shift+\\)",
                                 move |this, _, _, cx| {
                                     this.split_pane(pane_id, SplitDirection::Vertical, cx);
                                 },
@@ -2733,13 +2745,13 @@ impl ExplorerShell {
                                         .size(px(TOOLBAR_ICON_SIZE))
                                         .text_color(cx.theme().muted_foreground),
                                 )
-                                .tooltip("More Pane Actions")
+                                .tooltip("More pane actions")
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                     let s_close = shell_more.clone();
                                     let s_others = shell_more.clone();
                                     menu.min_w(px(170.0))
                                         .item(
-                                            PopupMenuItem::new("Close panel")
+                                            PopupMenuItem::new("Close pane")
                                                 .disabled(!is_split)
                                                 .on_click(move |_, _, cx| {
                                                     let _ = s_close.update(cx, |s, cx| {
@@ -2748,7 +2760,7 @@ impl ExplorerShell {
                                                 }),
                                         )
                                         .item(
-                                            PopupMenuItem::new("Close other panels")
+                                            PopupMenuItem::new("Close other panes")
                                                 .disabled(!is_split)
                                                 .on_click(move |_, _, cx| {
                                                     let _ = s_others.update(cx, |s, cx| {
@@ -3009,7 +3021,7 @@ impl ExplorerShell {
                     .when(is_accessed_view, |hdr| {
                         hdr.child(self.render_sort_header(
                             pane_id,
-                            "Date Accessed",
+                            "Date accessed",
                             SortField::Modified,
                             sort_field,
                             sort_order,
@@ -3036,9 +3048,9 @@ impl ExplorerShell {
                         hdr.child(self.render_sort_header(
                             pane_id,
                             if is_recycle_bin {
-                                "Date Deleted"
+                                "Date deleted"
                             } else {
-                                "Date Modified"
+                                "Date modified"
                             },
                             SortField::Modified,
                             sort_field,
@@ -3052,7 +3064,7 @@ impl ExplorerShell {
                         .child(self.render_sort_header(
                             pane_id,
                             if is_recycle_bin {
-                                "Original Location"
+                                "Original location"
                             } else {
                                 "Type"
                             },
@@ -3222,7 +3234,7 @@ impl ExplorerShell {
                             .p(px(12.0))
                             .text_size(px(12.0))
                             .text_color(cx.theme().muted_foreground)
-                            .child("Loading folder...")
+                            .child("Loading folder…")
                             .into_any_element()
                     } else if let Some(err) = listing.and_then(|l| l.error.as_ref()) {
                         div()
@@ -5091,7 +5103,7 @@ impl ExplorerShell {
                                         .p(px(12.0))
                                         .text_size(px(12.0))
                                         .text_color(cx.theme().muted_foreground)
-                                        .child("Loading...")
+                                        .child("Loading…")
                                         .into_any_element()
                                 } else if col_rows.is_empty() {
                                     div()

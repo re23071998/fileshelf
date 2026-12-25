@@ -269,7 +269,7 @@ impl Render for CustomizeViewBody {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
                             .child(format!(
-                                "as Large Icons: {}×{}",
+                                "Large icons: {}×{}",
                                 self.large_size, self.large_size
                             )),
                     )
@@ -298,7 +298,7 @@ impl Render for CustomizeViewBody {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
                             .child(format!(
-                                "as Icons: {}×{}",
+                                "Icons: {}×{}",
                                 self.icons_size, self.icons_size
                             )),
                     )
@@ -326,7 +326,7 @@ impl Render for CustomizeViewBody {
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
-                            .child("as Small Icons"),
+                            .child("Small icons"),
                     )
                     .child(render_slider_row(
                         "Horizontal spacing",
@@ -353,10 +353,10 @@ impl ExplorerShell {
         let initial = active_tab.view_settings();
         let using_global = crate::settings::is_using_global_view(&path, cx);
         let scope_label = if using_global {
-            "Editing Global View Settings (inherited by folders using global defaults)".to_string()
+            "Editing global view settings (inherited by folders using global defaults)".to_string()
         } else {
             let folder_name = active_tab.title();
-            format!("Editing Per-Folder Settings for “{folder_name}”")
+            format!("Editing folder settings for “{folder_name}”")
         };
 
         let shell = cx.entity().clone();
@@ -367,7 +367,7 @@ impl ExplorerShell {
             let body_for_render = body.clone();
 
             dialog
-                .title("Customize View")
+                .title("Customize view")
                 .w(px(400.0))
                 .child(body_for_render)
                 .footer(
@@ -376,7 +376,7 @@ impl ExplorerShell {
                         .child(
                             Button::new("customize-view-reset")
                                 .outline()
-                                .label("Reset Defaults")
+                                .label("Reset defaults")
                                 .on_click(move |_, window, cx| {
                                     body_for_reset.update(cx, |body, cx| {
                                         body.reset_defaults(window, cx);

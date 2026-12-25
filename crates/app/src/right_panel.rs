@@ -216,7 +216,7 @@ impl ExplorerShell {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(cx.theme().muted_foreground)
-                            .child("PREVIEW & PROPERTIES"),
+                            .child("PREVIEW & DETAILS"),
                     ),
             )
             .child(

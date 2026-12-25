@@ -285,7 +285,7 @@ impl ExplorerShell {
 
         if let Err(err) = validate_filename(&new_name) {
             window.focus(&self.focus_handle, cx);
-            open_error_dialog(window, cx, "Invalid Name", err.to_string());
+            open_error_dialog(window, cx, "Invalid name", err.to_string());
             cx.notify();
             return;
         }
@@ -312,7 +312,7 @@ impl ExplorerShell {
                 open_error_dialog(
                     window,
                     cx,
-                    "Read-Only Archive",
+                    "Read-only archive",
                     "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
                 );
                 return;
@@ -349,7 +349,7 @@ impl ExplorerShell {
                     }
                     Err(err) => {
                         window.focus(&shell.focus_handle, cx);
-                        open_error_dialog(window, cx, "Archive Rename Failed", err.to_string());
+                        open_error_dialog(window, cx, "Archive rename failed", err.to_string());
                     }
                 });
             })
@@ -383,7 +383,7 @@ impl ExplorerShell {
                 }
                 Err(err) => {
                     window.focus(&shell.focus_handle, cx);
-                    open_error_dialog(window, cx, "Rename Failed", err.to_string());
+                    open_error_dialog(window, cx, "Rename failed", err.to_string());
                 }
             });
         })
@@ -564,7 +564,7 @@ impl ExplorerShell {
             open_error_dialog(
                 window,
                 cx,
-                "Batch Rename",
+                "Batch rename",
                 "All selected items must be in the same folder.",
             );
             return;
@@ -676,7 +676,7 @@ impl ExplorerShell {
                 }
                 Err(err) => {
                     shell.reload_all_panes(cx);
-                    open_error_dialog(window, cx, "Batch Rename Failed", err.to_string());
+                    open_error_dialog(window, cx, "Batch rename failed", err.to_string());
                 }
             });
         })

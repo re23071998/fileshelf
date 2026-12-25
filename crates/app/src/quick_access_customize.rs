@@ -232,7 +232,7 @@ impl ExplorerShell {
                 .default_value(initial_name)
         });
         let picker_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search icons...")
+            InputState::new(window, cx).placeholder("Search icons…")
         });
 
         let name_sub = cx.subscribe_in(

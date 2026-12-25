@@ -179,7 +179,7 @@ impl ExplorerShell {
                 Ok(_) => {}
                 Err(err) => {
                     let _ = cx.update(|window, cx| {
-                        open_error_dialog(window, cx, "Clipboard Error", err.to_string());
+                        open_error_dialog(window, cx, "Clipboard error", err.to_string());
                     });
                 }
             }
@@ -247,14 +247,14 @@ impl ExplorerShell {
                             shell.reload_all_panes(cx);
                         }
                         Err(err) => {
-                            open_error_dialog(window, cx, "Paste Failed", err.to_string());
+                            open_error_dialog(window, cx, "Paste failed", err.to_string());
                         }
                     });
                 }
                 Ok(_) => {}
                 Err(err) => {
                     let _ = cx.update(|window, cx| {
-                        open_error_dialog(window, cx, "Clipboard Error", err.to_string());
+                        open_error_dialog(window, cx, "Clipboard error", err.to_string());
                     });
                 }
             }
@@ -276,7 +276,7 @@ impl ExplorerShell {
                 open_error_dialog(
                     window,
                     cx,
-                    "Read-Only Archive",
+                    "Read-only archive",
                     "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
                 );
                 return;
@@ -323,7 +323,7 @@ impl ExplorerShell {
                     }
                     Err(err) => {
                         shell.reload_all_panes(cx);
-                        open_error_dialog(window, cx, "Archive Edit Failed", err.to_string());
+                        open_error_dialog(window, cx, "Archive edit failed", err.to_string());
                     }
                 });
             })
@@ -371,7 +371,7 @@ impl ExplorerShell {
                         }
                         Err(err) => {
                             shell.reload_all_panes(cx);
-                            open_error_dialog(window, cx, "Extract Failed", err.to_string());
+                            open_error_dialog(window, cx, "Extract failed", err.to_string());
                         }
                     });
                 })
@@ -381,7 +381,7 @@ impl ExplorerShell {
         }
 
         if let Err(err) = fileops::refuse_into_own_folder(&sources, &dest_dir) {
-            open_error_dialog(window, cx, "Cannot Complete Transfer", err.to_string());
+            open_error_dialog(window, cx, "Cannot complete transfer", err.to_string());
             return;
         }
 
@@ -679,7 +679,7 @@ impl ExplorerShell {
                     Err(err) => {
                         shell.reload_all_panes(cx);
                         if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
-                            open_error_dialog(window, cx, format!("{verb} Failed"), err.to_string());
+                            open_error_dialog(window, cx, format!("{verb} failed"), err.to_string());
                         }
                     }
                 }
@@ -731,7 +731,7 @@ impl ExplorerShell {
                     open_error_dialog(
                         window,
                         cx,
-                        "Read-Only Archive",
+                        "Read-only archive",
                         "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
                     );
                     return;
@@ -745,7 +745,7 @@ impl ExplorerShell {
                 open_confirm_dialog(
                     window,
                     cx,
-                    "Delete from Archive",
+                    "Delete from archive",
                     format!("Permanently remove {count} item(s) from this archive?"),
                     "Delete",
                     true,
@@ -777,7 +777,7 @@ impl ExplorerShell {
                                         open_error_dialog(
                                             window,
                                             cx,
-                                            "Archive Delete Failed",
+                                            "Archive delete failed",
                                             err.to_string(),
                                         );
                                     }
@@ -822,7 +822,7 @@ impl ExplorerShell {
                 Ok(()) => shell.reload_all_panes(cx),
                 Err(err) => {
                     shell.reload_all_panes(cx);
-                    open_error_dialog(window, cx, "Restore Failed", err.to_string());
+                    open_error_dialog(window, cx, "Restore failed", err.to_string());
                 }
             });
         })
@@ -843,7 +843,7 @@ impl ExplorerShell {
                 Ok(()) => shell.reload_all_panes(cx),
                 Err(err) => {
                     shell.reload_all_panes(cx);
-                    open_error_dialog(window, cx, "Restore All Failed", err.to_string());
+                    open_error_dialog(window, cx, "Restore all failed", err.to_string());
                 }
             });
         })
@@ -878,7 +878,7 @@ impl ExplorerShell {
                                 open_error_dialog(
                                     window,
                                     cx,
-                                    "Empty Recycle Bin Failed",
+                                    "Empty Recycle Bin failed",
                                     err.to_string(),
                                 );
                             }
@@ -919,7 +919,7 @@ impl ExplorerShell {
         open_confirm_dialog(
             window,
             cx,
-            "Delete Permanently",
+            "Delete permanently",
             message,
             "Delete",
             true,
@@ -936,7 +936,7 @@ impl ExplorerShell {
                             Ok(()) => s.reload_all_panes(cx),
                             Err(err) => {
                                 s.reload_all_panes(cx);
-                                open_error_dialog(window, cx, "Delete Failed", err.to_string());
+                                open_error_dialog(window, cx, "Delete failed", err.to_string());
                             }
                         });
                     })
@@ -1035,7 +1035,7 @@ impl ExplorerShell {
                 Err(err) => {
                     shell.reload_all_panes(cx);
                     if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
-                        open_error_dialog(window, cx, "Delete Failed", err.to_string());
+                        open_error_dialog(window, cx, "Delete failed", err.to_string());
                     }
                 }
             });
@@ -1087,7 +1087,7 @@ impl ExplorerShell {
                 }
                 Err(err) => {
                     shell.undo_stack.push_undo_only(op_for_redo);
-                    open_error_dialog(window, cx, "Undo Failed", err.to_string());
+                    open_error_dialog(window, cx, "Undo failed", err.to_string());
                 }
             });
         })
@@ -1138,7 +1138,7 @@ impl ExplorerShell {
                 }
                 Err(err) => {
                     shell.undo_stack.push_redo(op_for_undo);
-                    open_error_dialog(window, cx, "Redo Failed", err.to_string());
+                    open_error_dialog(window, cx, "Redo failed", err.to_string());
                 }
             });
         })
@@ -1174,7 +1174,7 @@ impl ExplorerShell {
                                 open_error_dialog(
                                     window,
                                     cx,
-                                    "Read-Only Archive",
+                                    "Read-only archive",
                                     "This archive format cannot be modified in place (supported: .zip, .7z, .tar*).",
                                 );
                             });
@@ -1205,7 +1205,7 @@ impl ExplorerShell {
                                 open_error_dialog(
                                     window,
                                     cx,
-                                    "Archive New Folder Failed",
+                                    "Archive new folder failed",
                                     err.to_string(),
                                 );
                             }
@@ -1220,7 +1220,7 @@ impl ExplorerShell {
                                     open_error_dialog(
                                         window,
                                         cx,
-                                        "Invalid Folder Structure",
+                                        "Invalid folder structure",
                                         err.to_string(),
                                     );
                                 });
@@ -1251,7 +1251,7 @@ impl ExplorerShell {
                                     open_error_dialog(
                                         window,
                                         cx,
-                                        "New Folder Failed",
+                                        "New folder failed",
                                         err.to_string(),
                                     );
                                 }
@@ -1274,7 +1274,7 @@ impl ExplorerShell {
                         }
                         Err(err) => {
                             if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
-                                open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                                open_error_dialog(window, cx, "New folder failed", err.to_string());
                             }
                         }
                     });
@@ -1290,7 +1290,7 @@ impl ExplorerShell {
         open_name_input_dialog(
             window,
             cx,
-            "New Empty File",
+            "New empty file",
             "File name",
             "New Text Document",
             "Create",
@@ -1327,7 +1327,7 @@ impl ExplorerShell {
                         }
                         Err(err) => {
                             if err.downcast_ref::<fe_win::UserCancelled>().is_none() {
-                                open_error_dialog(window, cx, "New File Failed", err.to_string());
+                                open_error_dialog(window, cx, "New file failed", err.to_string());
                             }
                         }
                     });
@@ -1351,10 +1351,10 @@ impl ExplorerShell {
         open_name_input_dialog(
             window,
             cx,
-            "New Folder from Selection",
+            "New folder from selection",
             "Folder name",
             "New folder",
-            "Create & Move",
+            "Create and move",
             move |name, window, cx| {
                 let dir = dir.clone();
                 let selected = selected.clone();
@@ -1402,7 +1402,7 @@ impl ExplorerShell {
                             });
                         }
                         Err(err) => {
-                            open_error_dialog(window, cx, "New Folder Failed", err.to_string());
+                            open_error_dialog(window, cx, "New folder failed", err.to_string());
                         }
                     });
                 })
@@ -1445,7 +1445,7 @@ impl ExplorerShell {
                 .await;
             if let Err(err) = res {
                 let _ = cx.update(|window, cx| {
-                    open_error_dialog(window, cx, "Copy Path Failed", err.to_string());
+                    open_error_dialog(window, cx, "Copy path failed", err.to_string());
                 });
             }
         })
@@ -1501,7 +1501,7 @@ impl ExplorerShell {
                     shell.reload_all_panes(cx);
                 }
                 Err(err) => {
-                    open_error_dialog(window, cx, "Create Shortcut Failed", err.to_string());
+                    open_error_dialog(window, cx, "Create shortcut failed", err.to_string());
                 }
             });
         })
@@ -1518,7 +1518,7 @@ impl ExplorerShell {
             }
         };
         if let Err(err) = fe_win::open_in_terminal(&target) {
-            open_error_dialog(window, cx, "Open in Terminal Failed", err.to_string());
+            open_error_dialog(window, cx, "Open in Terminal failed", err.to_string());
         }
     }
 }

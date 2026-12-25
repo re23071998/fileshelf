@@ -313,7 +313,7 @@ pub fn open_delete_confirm_dialog(
     let remaining = count.saturating_sub(5);
     let expanded_state = cx.new(|_| false);
     let confirm_label = if permanent {
-        "Delete Permanently"
+        "Delete permanently"
     } else {
         "Move to Recycle Bin"
     };
@@ -611,7 +611,7 @@ pub fn open_conflict_dialog(
                 .child(
                     Button::new("conflict-keep-both-btn")
                         .outline()
-                        .label("Keep Both")
+                        .label("Keep both")
                         .on_click(move |_, window, cx| {
                             if replied_secondary.replace(true) {
                                 return;
@@ -1522,7 +1522,7 @@ pub fn open_new_folder_dialog(
         };
 
         dialog
-            .title("New Folder")
+            .title("New folder")
             .w(if is_structure { px(480.0) } else { px(420.0) })
             .on_ok(move |_, window, cx| {
                 if renaming_for_dialog_ok.borrow().is_some() {
@@ -1832,7 +1832,7 @@ pub fn open_in_use_dialog(
                     .child(
                         Button::new("inuse-retry-btn")
                             .primary()
-                            .label("Try Again")
+                            .label("Try again")
                             .on_click(move |_, window, cx| {
                                 if replied_retry.replace(true) {
                                     return;
@@ -1944,7 +1944,7 @@ pub fn open_low_disk_dialog(
                     .child(
                         Button::new("lowdisk-retry-btn")
                             .primary()
-                            .label("Try Again")
+                            .label("Try again")
                             .on_click(move |_, window, cx| {
                                 if replied_retry.replace(true) {
                                     return;
@@ -1958,7 +1958,7 @@ pub fn open_low_disk_dialog(
                     .child(
                         Button::new("lowdisk-continue-btn")
                             .outline()
-                            .label("Continue Anyway")
+                            .label("Continue anyway")
                             .on_click(move |_, window, cx| {
                                 if replied_anyway.replace(true) {
                                     return;
@@ -2051,7 +2051,7 @@ pub fn open_file_op_error_dialog(
             .child(
                 Button::new("fileop-err-retry-btn")
                     .primary()
-                    .label("Try Again")
+                    .label("Try again")
                     .on_click(move |_, window, cx| {
                         if replied_retry.replace(true) {
                             return;
@@ -2085,7 +2085,7 @@ pub fn open_file_op_error_dialog(
             footer = footer.child(
                 Button::new("fileop-err-skip-all-btn")
                     .outline()
-                    .label("Skip All")
+                    .label("Skip all")
                     .on_click(move |_, window, cx| {
                         if replied_skip_all.replace(true) {
                             return;
@@ -2454,7 +2454,7 @@ pub fn open_too_large_for_recycle_dialog(
                     .child(
                         Button::new("recycle-large-delete-btn")
                             .danger()
-                            .label("Delete Permanently")
+                            .label("Delete permanently")
                             .on_click(move |_, window, cx| {
                                 if replied_delete.replace(true) {
                                     return;
@@ -2598,7 +2598,7 @@ pub fn open_about_dialog(window: &mut Window, cx: &mut App) {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("A multi-panel file manager for Windows."),
+                            .child("A multi-pane file manager for Windows."),
                     ),
             );
 

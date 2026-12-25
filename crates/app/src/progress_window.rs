@@ -566,7 +566,7 @@ pub fn open_progress_window(
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("File Operations".into()),
+                title: Some("File operations".into()),
                 appears_transparent: false,
                 ..Default::default()
             }),
@@ -576,7 +576,7 @@ pub fn open_progress_window(
         };
 
         gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title("File Operations");
+            window.set_window_title("File operations");
             let hwnd = crate::picker::hwnd_of(window);
             fe_win::window::apply_app_icon(hwnd);
             fe_win::window::set_client_size(hwnd, WINDOW_WIDTH, window_height_for(row_count));

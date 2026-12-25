@@ -187,7 +187,7 @@ impl ExplorerShell {
                         open_error_dialog(
                             window,
                             cx,
-                            "Could Not Mount Disc Image",
+                            "Could not mount disc image",
                             err.to_string(),
                         );
                     }
@@ -243,7 +243,7 @@ impl ExplorerShell {
                         });
                     }
                     Err(err) => {
-                        open_error_dialog(window, cx, "Could Not Eject Drive", err.to_string());
+                        open_error_dialog(window, cx, "Could not eject drive", err.to_string());
                     }
                 });
             })
@@ -348,7 +348,7 @@ impl ExplorerShell {
                             open_error_dialog(
                                 window,
                                 cx,
-                                "Could Not Open Archive Item",
+                                "Could not open archive item",
                                 err.to_string(),
                             );
                         }
@@ -390,7 +390,7 @@ impl ExplorerShell {
             };
 
             dialog
-                .title("Archive Password")
+                .title("Archive password")
                 .w(px(400.0))
                 .child(
                     v_flex()
@@ -466,7 +466,7 @@ impl ExplorerShell {
             let shell_ok = shell_entity.clone();
 
             dialog
-                .title("Extract To…")
+                .title("Extract to")
                 .w(px(460.0))
                 .child(
                     v_flex()
@@ -650,7 +650,7 @@ impl ExplorerShell {
                                 );
                             });
                         } else {
-                            open_error_dialog(window, cx, "Extraction Failed", err.to_string());
+                            open_error_dialog(window, cx, "Extraction failed", err.to_string());
                         }
                     }
                 });
@@ -756,7 +756,7 @@ impl ExplorerShell {
                         if err.downcast_ref::<fe_archive::Cancelled>().is_some() {
                             return;
                         }
-                        open_error_dialog(window, cx, "Compression Failed", err.to_string());
+                        open_error_dialog(window, cx, "Compression failed", err.to_string());
                     }
                 });
             })
@@ -905,7 +905,7 @@ impl ExplorerShell {
             }
 
             dialog
-                .title("Compress Options")
+                .title("Compress options")
                 .w(px(440.0))
                 .child(body)
                 .footer(
