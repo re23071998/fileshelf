@@ -168,7 +168,7 @@ Replacing Windows' file dialogs reliably across both modern 64-bit apps and lega
 - [gpui-kit](https://github.com/longbridge/gpui-kit) (`Apache-2.0`): UI components, with bundled [Lucide](https://lucide.dev/) icons (`ISC`)
 - [MacTahoe Icon Theme](https://github.com/vinceliuice/MacTahoe-icon-theme) (`GPL-3.0`): app icon artwork
 - [windows-rs](https://github.com/microsoft/windows-rs) (`MIT / Apache-2.0`): Windows API bindings
-- [`rarchive`](https://crates.io/crates/rarchive), [`hadris-iso`](https://crates.io/crates/hadris-iso), [`hadris-udf`](https://crates.io/crates/hadris-udf) and [`zip`](https://crates.io/crates/zip) (`MIT`); [`sevenz-rust2`](https://crates.io/crates/sevenz-rust2) and [`lzma-rust2`](https://crates.io/crates/lzma-rust2) (`Apache-2.0`); [`tar`](https://crates.io/crates/tar), [`flate2`](https://crates.io/crates/flate2) and [`bzip2`](https://crates.io/crates/bzip2) (`MIT / Apache-2.0`); [`zstd`](https://crates.io/crates/zstd) (`BSD-3-Clause`); [`notify`](https://crates.io/crates/notify) (`CC0-1.0`): archive and filesystem crates
+- [rarchive](https://crates.io/crates/rarchive), [hadris-iso](https://crates.io/crates/hadris-iso), [hadris-udf](https://crates.io/crates/hadris-udf) and [zip](https://crates.io/crates/zip) (`MIT`); [sevenz-rust2](https://crates.io/crates/sevenz-rust2) and [lzma-rust2](https://crates.io/crates/lzma-rust2) (`Apache-2.0`); [tar](https://crates.io/crates/tar), [flate2](https://crates.io/crates/flate2) and [bzip2](https://crates.io/crates/bzip2) (`MIT / Apache-2.0`); [zstd](https://crates.io/crates/zstd) (`BSD-3-Clause`); [notify](https://crates.io/crates/notify) (`CC0-1.0`): archive and filesystem crates
 
 ## License
 
