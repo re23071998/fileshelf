@@ -21,6 +21,53 @@ pub struct Filter {
     pub spec: String,
 }
 
+/// One selectable item inside a `ComboBox`, `RadioButtonList`, or `Menu` custom control.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct CustomItem {
+    pub id: u32,
+    pub label: String,
+    pub enabled: bool,
+    pub visible: bool,
+}
+
+/// Kind and value of one `IFileDialogCustomize` control.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum CustomControlKind {
+    CheckButton {
+        checked: bool,
+    },
+    ComboBox {
+        items: Vec<CustomItem>,
+        selected: Option<u32>,
+    },
+    RadioButtonList {
+        items: Vec<CustomItem>,
+        selected: Option<u32>,
+    },
+    PushButton,
+    Menu {
+        items: Vec<CustomItem>,
+    },
+    EditBox {
+        text: String,
+    },
+    Text,
+    Separator,
+    VisualGroup {
+        children: Vec<CustomControl>,
+    },
+}
+
+/// One declarative `IFileDialogCustomize` control registered by the calling app.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CustomControl {
+    pub id: u32,
+    pub label: String,
+    pub enabled: bool,
+    pub visible: bool,
+    pub kind: CustomControlKind,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub mode: Mode,
@@ -49,6 +96,9 @@ pub struct Request {
     /// from `SetDefaultFolder` / Windows' remembered folder (`Some(false)`).
     #[serde(default)]
     pub folder_from_app: Option<bool>,
+    /// Declarative `IFileDialogCustomize` controls registered by the calling app.
+    #[serde(default)]
+    pub controls: Vec<CustomControl>,
 }
 
 /// Whether an app that showed an Open dialog also accepts a folder from it, inferred from what
@@ -71,6 +121,38 @@ pub struct Response {
     /// Windows' own dialog configured with the app's state.
     #[serde(default)]
     pub windows: bool,
+}
+
+/// Messages sent from `fileshelf.exe` picker to `fileshelf_dialog.dll` while the dialog is open.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum PickerMsg {
+    /// User changed the active file-type filter (1-based index).
+    TypeChanged { filter_index: u32 },
+    /// User toggled a `CheckButton`.
+    CheckToggled { id: u32, checked: bool },
+    /// User selected an item in a `ComboBox`, `RadioButtonList`, or `Menu`.
+    ItemSelected { id: u32, item: u32 },
+    /// User clicked a `PushButton`.
+    ButtonClicked { id: u32 },
+    /// User edited an `EditBox`.
+    EditChanged { id: u32, text: String },
+    /// Final dialog outcome (Accept, Cancel, or Switch to Windows dialog).
+    Done(Response),
+}
+
+/// Replies sent from `fileshelf_dialog.dll` to `fileshelf.exe` after handling a live `PickerMsg`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum HostMsg {
+    /// Updated snapshot of custom controls (plus any app-initiated filename or filter changes).
+    Update {
+        controls: Vec<CustomControl>,
+        #[serde(default)]
+        file_name: Option<String>,
+        #[serde(default)]
+        filter_index: Option<u32>,
+    },
+    /// The app called `IFileDialog::Close()` during a callback.
+    Close,
 }
 
 pub const WINDOWS_APPS_FILE: &str = "dialog-windows-apps.txt";

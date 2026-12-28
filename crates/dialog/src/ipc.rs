@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::proto::{Request, Response};
+use crate::proto::{HostMsg, PickerMsg, Request, Response};
 
 /// How long `file-explorer-re.exe` may take to connect to our pipe.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -196,9 +196,14 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     plain(a).eq_ignore_ascii_case(&plain(b))
 }
 
-/// Asks `fileshelf.exe` to run the picker dialog. Returns `None` if it cannot be reached
-/// or fails (caller falls back to Windows' own dialog).
-pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
+/// Asks `fileshelf.exe` to run the picker dialog, dispatching any live control/filter events
+/// through `on_event` on the calling STA thread until a final `Response` arrives.
+/// Returns `None` if `fileshelf.exe` cannot be reached or fails.
+pub fn pick(
+    req: &Request,
+    owner: HWND,
+    mut on_event: impl FnMut(PickerMsg) -> HostMsg,
+) -> Option<Response> {
     static N: AtomicU32 = AtomicU32::new(0);
     let name = format!(
         r"\\.\pipe\fileshelf-pick-{}-{}-{}",
@@ -277,17 +282,34 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
         if !io(pipe.0, event.0, &mut out, true) {
             return None;
         }
-        let mut len = [0u8; 4];
-        if !io(pipe.0, event.0, &mut len, false) {
-            crate::log("pick: answer didn't arrive (pipe closed)");
-            return None;
+        loop {
+            let mut len = [0u8; 4];
+            if !io(pipe.0, event.0, &mut len, false) {
+                crate::log("pick: answer didn't arrive (pipe closed)");
+                return None;
+            }
+            let mut body = vec![0u8; u32::from_le_bytes(len).min(16 << 20) as usize];
+            if !io(pipe.0, event.0, &mut body, false) {
+                return None;
+            }
+            let msg: PickerMsg = serde_json::from_slice(&body)
+                .or_else(|_| serde_json::from_slice::<Response>(&body).map(PickerMsg::Done))
+                .ok()?;
+            match msg {
+                PickerMsg::Done(resp) => {
+                    crate::log(&format!("pick: answer of {} bytes", body.len()));
+                    return Some(resp);
+                }
+                ev => {
+                    let reply = on_event(ev);
+                    let mut reply_buf = Vec::new();
+                    crate::proto::write_msg(&mut reply_buf, &reply).ok()?;
+                    if !io(pipe.0, event.0, &mut reply_buf, true) {
+                        return None;
+                    }
+                }
+            }
         }
-        let mut body = vec![0u8; u32::from_le_bytes(len).min(16 << 20) as usize];
-        crate::log(&format!("pick: answer of {} bytes", body.len()));
-        if !io(pipe.0, event.0, &mut body, false) {
-            return None;
-        }
-        serde_json::from_slice(&body).ok()
     }
 }
 

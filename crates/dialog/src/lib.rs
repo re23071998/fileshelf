@@ -2,9 +2,10 @@
 //!
 //! Registered per-user (HKCU, no admin) as the in-process COM server for `CLSID_FileOpenDialog`
 //! and `CLSID_FileSaveDialog`. Each COM object wraps Windows' real `comdlg32.dll` dialog so
-//! every call is mirrored; `Show` delegates to `file-explorer-re.exe --pick <pipe>`, and falls
-//! back seamlessly to the already-configured native dialog whenever the app added custom controls,
-//! is on the blocklist, or the picker cannot answer.
+//! every call is mirrored; `Show` delegates to `fileshelf.exe --pick <pipe>` (including
+//! `IFileDialogCustomize` controls and live control/filter events), and falls back seamlessly to
+//! the already-configured native dialog whenever the app uses an unsupported customization, is on
+//! the blocklist, or the picker cannot answer.
 
 #![allow(non_snake_case)]
 
@@ -79,7 +80,9 @@ mod com {
     use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
     use windows_core::{BOOL as WBOOL, IUnknownImpl as _};
 
-    use crate::proto::{Filter, Mode, Request};
+    use crate::proto::{
+        CustomControl, CustomControlKind, CustomItem, Filter, HostMsg, Mode, PickerMsg, Request,
+    };
 
     /// Delay before re-offering a pick after `OnFileOk` returns `S_FALSE` (e.g. Firefox's
     /// `FileDialogInputProtector` 500ms delay).
@@ -214,6 +217,42 @@ mod com {
             .unwrap_or_default()
     }
 
+    fn state_flags(enabled: bool, visible: bool) -> CDCONTROLSTATEF {
+        CDCONTROLSTATEF((if enabled { 1 } else { 0 }) | (if visible { 2 } else { 0 }))
+    }
+
+    fn from_state_flags(s: CDCONTROLSTATEF) -> (bool, bool) {
+        ((s.0 & 1) != 0, (s.0 & 2) != 0)
+    }
+
+    fn find_control_in(list: &[CustomControl], id: u32) -> Option<&CustomControl> {
+        for c in list {
+            if c.id == id {
+                return Some(c);
+            }
+            if let CustomControlKind::VisualGroup { children } = &c.kind
+                && let Some(found) = find_control_in(children, id)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn find_control_mut_in(list: &mut [CustomControl], id: u32) -> Option<&mut CustomControl> {
+        for c in list {
+            if c.id == id {
+                return Some(c);
+            }
+            if let CustomControlKind::VisualGroup { children } = &mut c.kind
+                && let Some(found) = find_control_mut_in(children, id)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     #[derive(Default)]
     struct State {
         options: FILEOPENDIALOGOPTIONS,
@@ -225,12 +264,42 @@ mod com {
         folder: Option<String>,
         default_folder: Option<String>,
         file_name: String,
-        customized: bool,
+        unsupported_custom: bool,
+        controls: Vec<CustomControl>,
+        open_group_id: Option<u32>,
+        closed_by_host: Option<HRESULT>,
+        file_name_dirty: bool,
+        type_index_dirty: bool,
         sinks: Vec<(u32, IFileDialogEvents)>,
         properties: Option<IPropertyStore>,
         result: Option<Vec<String>>,
         probe: Option<String>,
         showing_owner: Option<isize>,
+    }
+
+    impl State {
+        fn add_control(&mut self, ctrl: CustomControl) {
+            if let Some(gid) = self.open_group_id
+                && let Some(group) = find_control_mut_in(&mut self.controls, gid)
+                && let CustomControlKind::VisualGroup { children } = &mut group.kind
+            {
+                children.push(ctrl);
+                return;
+            }
+            self.controls.push(ctrl);
+        }
+
+        fn find_control(&self, id: u32) -> Option<&CustomControl> {
+            find_control_in(&self.controls, id)
+        }
+
+        fn find_control_mut(&mut self, id: u32) -> Option<&mut CustomControl> {
+            find_control_mut_in(&mut self.controls, id)
+        }
+
+        fn is_live(&self) -> bool {
+            self.showing_owner.is_some() || self.result.is_some()
+        }
     }
 
     #[implement(
@@ -426,6 +495,7 @@ mod com {
                 app: exe_name(),
                 folder_label: String::new(),
                 folder_from_app: Some(folder_from_app),
+                controls: st.controls.clone(),
             }
         }
     }
@@ -493,6 +563,120 @@ mod com {
             }
             crate::proto::folder_label_from(&for_folder, &for_file)
         }
+
+        #[cfg_attr(test, allow(dead_code))]
+        fn handle_picker_event(&self, ev: PickerMsg) -> HostMsg {
+            {
+                let mut st = self.st.borrow_mut();
+                st.file_name_dirty = false;
+                st.type_index_dirty = false;
+            }
+            let sinks: Vec<IFileDialogEvents> =
+                self.st.borrow().sinks.iter().map(|(_, s)| s.clone()).collect();
+            let me = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>().ok();
+            let me_custom = self.to_interface::<IFileDialogCustomize>();
+
+            match ev {
+                PickerMsg::TypeChanged { filter_index } => {
+                    let ix = filter_index.max(1);
+                    self.st.borrow_mut().type_index = ix;
+                    let _ = unsafe { self.real.SetFileTypeIndex(ix) };
+                    if let Some(me) = me.as_ref() {
+                        for s in &sinks {
+                            let _ = unsafe {
+                                (Interface::vtable(s).OnTypeChange)(
+                                    Interface::as_raw(s),
+                                    Interface::as_raw(me),
+                                )
+                            };
+                        }
+                    }
+                }
+                PickerMsg::CheckToggled { id, checked } => {
+                    if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                        && let CustomControlKind::CheckButton { checked: ref mut cur } = c.kind
+                    {
+                        *cur = checked;
+                    }
+                    if let Ok(real_c) = self.real.cast::<IFileDialogCustomize>() {
+                        let _ = unsafe { real_c.SetCheckButtonState(id, checked) };
+                    }
+                    for s in &sinks {
+                        if let Ok(ce) = s.cast::<IFileDialogControlEvents>() {
+                            let _ = unsafe {
+                                (Interface::vtable(&ce).OnCheckButtonToggled)(
+                                    Interface::as_raw(&ce),
+                                    Interface::as_raw(&me_custom),
+                                    id,
+                                    WBOOL::from(checked),
+                                )
+                            };
+                        }
+                    }
+                }
+                PickerMsg::ItemSelected { id, item } => {
+                    if let Some(c) = self.st.borrow_mut().find_control_mut(id) {
+                        match &mut c.kind {
+                            CustomControlKind::ComboBox { selected, .. }
+                            | CustomControlKind::RadioButtonList { selected, .. } => {
+                                *selected = Some(item);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Ok(real_c) = self.real.cast::<IFileDialogCustomize>() {
+                        let _ = unsafe { real_c.SetSelectedControlItem(id, item) };
+                    }
+                    for s in &sinks {
+                        if let Ok(ce) = s.cast::<IFileDialogControlEvents>() {
+                            let _ = unsafe {
+                                (Interface::vtable(&ce).OnItemSelected)(
+                                    Interface::as_raw(&ce),
+                                    Interface::as_raw(&me_custom),
+                                    id,
+                                    item,
+                                )
+                            };
+                        }
+                    }
+                }
+                PickerMsg::ButtonClicked { id } => {
+                    for s in &sinks {
+                        if let Ok(ce) = s.cast::<IFileDialogControlEvents>() {
+                            let _ = unsafe {
+                                (Interface::vtable(&ce).OnButtonClicked)(
+                                    Interface::as_raw(&ce),
+                                    Interface::as_raw(&me_custom),
+                                    id,
+                                )
+                            };
+                        }
+                    }
+                }
+                PickerMsg::EditChanged { id, text } => {
+                    if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                        && let CustomControlKind::EditBox { text: ref mut cur } = c.kind
+                    {
+                        *cur = text.clone();
+                    }
+                    if let Ok(real_c) = self.real.cast::<IFileDialogCustomize>() {
+                        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                        let _ = unsafe { real_c.SetEditBoxText(id, PCWSTR(wide.as_ptr())) };
+                    }
+                }
+                PickerMsg::Done(_) => {}
+            }
+
+            let st = self.st.borrow();
+            if st.closed_by_host.is_some() {
+                return HostMsg::Close;
+            }
+            HostMsg::Update {
+                controls: st.controls.clone(),
+                file_name: st.file_name_dirty.then(|| st.file_name.clone()),
+                filter_index: st.type_index_dirty.then_some(st.type_index),
+            }
+        }
     }
 
     impl IModalWindow_Impl for Dialog_Impl {
@@ -506,10 +690,10 @@ mod com {
             }
             let _shown = Shown(&self.st);
             let off = std::env::var_os("FE_DIALOG_OFF").is_some();
-            if off || self.st.borrow().customized {
+            if off || self.st.borrow().unsupported_custom {
                 crate::log(&format!(
-                    "show: Windows dialog (customized={})",
-                    self.st.borrow().customized
+                    "show: Windows dialog (unsupported_custom={})",
+                    self.st.borrow().unsupported_custom
                 ));
                 return self.show_native(owner);
             }
@@ -542,22 +726,25 @@ mod com {
                     if root.is_invalid() { candidate } else { root }
                 }
             };
-            let mut req = self.request(if has_owner { owner } else { restore_owner });
-            if !folder_label.is_empty() {
-                crate::log(&format!(
-                    "show: app accepts folders too (folder_label={folder_label:?})"
-                ));
-            }
-            req.folder_label = folder_label;
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, false);
                 }
             }
-            // Notify sinks of initial folder before picking (Firefox FileDialogInputProtector).
+            {   let mut st = self.st.borrow_mut();
+                st.showing_owner = Some(owner.0 as isize);
+                st.closed_by_host = None;
+            }
+            // Notify sinks of initial folder and (if custom controls exist) initial file type
+            // before capturing `req`, so apps like Photoshop can initialize control states.
             {
-                let sinks: Vec<IFileDialogEvents> =
-                    self.st.borrow().sinks.iter().map(|(_, s)| s.clone()).collect();
+                let (sinks, has_controls) = {
+                    let st = self.st.borrow();
+                    (
+                        st.sinks.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(),
+                        !st.controls.is_empty(),
+                    )
+                };
                 if !sinks.is_empty()
                     && let Ok(me) = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>()
                 {
@@ -568,14 +755,28 @@ mod com {
                                 Interface::as_raw(&me),
                             )
                         };
+                        if has_controls {
+                            let _ = unsafe {
+                                (Interface::vtable(s).OnTypeChange)(
+                                    Interface::as_raw(s),
+                                    Interface::as_raw(&me),
+                                )
+                            };
+                        }
                     }
                 }
             }
-            self.st.borrow_mut().showing_owner = Some(owner.0 as isize);
+            let mut req = self.request(if has_owner { owner } else { restore_owner });
+            if !folder_label.is_empty() {
+                crate::log(&format!(
+                    "show: app accepts folders too (folder_label={folder_label:?})"
+                ));
+            }
+            req.folder_label = folder_label;
             #[cfg(test)]
             let answer = tests::CANNED.with(|c| c.borrow_mut().take());
             #[cfg(not(test))]
-            let answer = crate::ipc::pick(&req, owner);
+            let answer = crate::ipc::pick(&req, owner, |ev| self.handle_picker_event(ev));
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, true);
@@ -590,6 +791,10 @@ mod com {
                         let _ = SetForegroundWindow(restore_owner);
                     }
                 }
+            }
+            if let Some(hr) = self.st.borrow_mut().closed_by_host.take() {
+                crate::log(&format!("show: closed by host ({hr:?})"));
+                return if hr == S_OK { Ok(()) } else { Err(hr.into()) };
             }
             let Some(resp) = answer else {
                 crate::log(&format!(
@@ -781,12 +986,17 @@ mod com {
         }
         fn SetFileTypeIndex(&self, i: u32) -> Result<()> {
             trace("SetFileTypeIndex");
-            self.st.borrow_mut().type_index = i;
+            {   let mut st = self.st.borrow_mut();
+                st.type_index = i;
+                if st.showing_owner.is_some() {
+                    st.type_index_dirty = true;
+                }
+            }
             unsafe { self.real.SetFileTypeIndex(i) }
         }
         fn GetFileTypeIndex(&self) -> Result<u32> {
             trace("GetFileTypeIndex");
-            if self.st.borrow().result.is_some() {
+            if self.st.borrow().is_live() {
                 return Ok(self.st.borrow().type_index);
             }
             unsafe { self.real.GetFileTypeIndex() }
@@ -854,7 +1064,12 @@ mod com {
         }
         fn SetFileName(&self, name: &PCWSTR) -> Result<()> {
             trace("SetFileName");
-            self.st.borrow_mut().file_name = wstr(name);
+            {   let mut st = self.st.borrow_mut();
+                st.file_name = wstr(name);
+                if st.showing_owner.is_some() {
+                    st.file_name_dirty = true;
+                }
+            }
             unsafe { self.real.SetFileName(*name) }
         }
         fn GetFileName(&self) -> Result<PWSTR> {
@@ -896,6 +1111,10 @@ mod com {
         }
         fn Close(&self, hr: HRESULT) -> Result<()> {
             trace("Close");
+            if self.st.borrow().showing_owner.is_some() {
+                self.st.borrow_mut().closed_by_host = Some(hr);
+                return Ok(());
+            }
             unsafe { self.real.Close(hr) }
         }
         fn SetClientGuid(&self, guid: *const GUID) -> Result<()> {
@@ -1142,9 +1361,9 @@ mod com {
     }
 
     macro_rules! custom {
-        ($self:ident, $mark:expr, $call:expr) => {{
-            if $mark {
-                $self.st.borrow_mut().customized = true;
+        ($self:ident, $unsupported:expr, $call:expr) => {{
+            if $unsupported {
+                $self.st.borrow_mut().unsupported_custom = true;
             }
             let c: IFileDialogCustomize = $self.real.cast()?;
             #[allow(unused_unsafe)]
@@ -1154,75 +1373,262 @@ mod com {
         }};
     }
 
+    fn items_mut(ctrl: &mut CustomControl) -> Option<&mut Vec<CustomItem>> {
+        match &mut ctrl.kind {
+            CustomControlKind::ComboBox { items, .. }
+            | CustomControlKind::RadioButtonList { items, .. }
+            | CustomControlKind::Menu { items } => Some(items),
+            _ => None,
+        }
+    }
+
+    fn items_ref(ctrl: &CustomControl) -> Option<&[CustomItem]> {
+        match &ctrl.kind {
+            CustomControlKind::ComboBox { items, .. }
+            | CustomControlKind::RadioButtonList { items, .. }
+            | CustomControlKind::Menu { items } => Some(items),
+            _ => None,
+        }
+    }
+
     impl IFileDialogCustomize_Impl for Dialog_Impl {
         fn EnableOpenDropDown(&self, id: u32) -> Result<()> {
+            trace(&format!("Customize::EnableOpenDropDown({id})"));
             custom!(self, true, |c: IFileDialogCustomize| c.EnableOpenDropDown(id))
         }
         fn AddMenu(&self, id: u32, label: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddMenu(id, *label))
+            let lbl = wstr(label);
+            trace(&format!("Customize::AddMenu({id}, {lbl:?})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: lbl,
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::Menu { items: Vec::new() },
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddMenu(id, *label))
         }
         fn AddPushButton(&self, id: u32, label: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddPushButton(id, *label))
+            let lbl = wstr(label);
+            trace(&format!("Customize::AddPushButton({id}, {lbl:?})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: lbl,
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::PushButton,
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddPushButton(id, *label))
         }
         fn AddComboBox(&self, id: u32) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddComboBox(id))
+            trace(&format!("Customize::AddComboBox({id})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: String::new(),
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::ComboBox {
+                    items: Vec::new(),
+                    selected: None,
+                },
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddComboBox(id))
         }
         fn AddRadioButtonList(&self, id: u32) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddRadioButtonList(id))
+            trace(&format!("Customize::AddRadioButtonList({id})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: String::new(),
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::RadioButtonList {
+                    items: Vec::new(),
+                    selected: None,
+                },
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddRadioButtonList(id))
         }
         fn AddCheckButton(&self, id: u32, label: &PCWSTR, checked: WBOOL) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| {
-                c.AddCheckButton(id, *label, checked.as_bool())
+            let lbl = wstr(label);
+            let chk = checked.as_bool();
+            trace(&format!("Customize::AddCheckButton({id}, {lbl:?}, {chk})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: lbl,
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::CheckButton { checked: chk },
+            });
+            custom!(self, false, |c: IFileDialogCustomize| {
+                c.AddCheckButton(id, *label, chk)
             })
         }
         fn AddEditBox(&self, id: u32, text: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddEditBox(id, *text))
+            let txt = wstr(text);
+            trace(&format!("Customize::AddEditBox({id}, {txt:?})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: String::new(),
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::EditBox { text: txt },
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddEditBox(id, *text))
         }
         fn AddSeparator(&self, id: u32) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddSeparator(id))
+            trace(&format!("Customize::AddSeparator({id})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: String::new(),
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::Separator,
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddSeparator(id))
         }
         fn AddText(&self, id: u32, text: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddText(id, *text))
+            let txt = wstr(text);
+            trace(&format!("Customize::AddText({id}, {txt:?})"));
+            self.st.borrow_mut().add_control(CustomControl {
+                id,
+                label: txt,
+                enabled: true,
+                visible: true,
+                kind: CustomControlKind::Text,
+            });
+            custom!(self, false, |c: IFileDialogCustomize| c.AddText(id, *text))
         }
         fn SetControlLabel(&self, id: u32, label: &PCWSTR) -> Result<()> {
+            let lbl = wstr(label);
+            trace(&format!("Customize::SetControlLabel({id}, {lbl:?})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id) {
+                c.label = lbl;
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.SetControlLabel(id, *label))
         }
         fn GetControlState(&self, id: u32) -> Result<CDCONTROLSTATEF> {
+            trace(&format!("Customize::GetControlState({id})"));
+            {   let st = self.st.borrow();
+                if st.is_live()
+                    && let Some(c) = st.find_control(id)
+                {
+                    return Ok(state_flags(c.enabled, c.visible));
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.GetControlState(id))
         }
         fn SetControlState(&self, id: u32, state: CDCONTROLSTATEF) -> Result<()> {
+            trace(&format!("Customize::SetControlState({id}, {:?})", state.0));
+            let (enabled, visible) = from_state_flags(state);
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id) {
+                c.enabled = enabled;
+                c.visible = visible;
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.SetControlState(id, state))
         }
         fn GetEditBoxText(&self, id: u32) -> Result<*mut u16> {
+            trace(&format!("Customize::GetEditBoxText({id})"));
+            {   let st = self.st.borrow();
+                if st.is_live()
+                    && let Some(c) = st.find_control(id)
+                    && let CustomControlKind::EditBox { text } = &c.kind
+                {
+                    return co_string(text).map(|p| p.0);
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.GetEditBoxText(id))
         }
         fn SetEditBoxText(&self, id: u32, text: &PCWSTR) -> Result<()> {
+            let txt = wstr(text);
+            trace(&format!("Customize::SetEditBoxText({id}, {txt:?})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let CustomControlKind::EditBox { text: ref mut cur } = c.kind
+            {
+                *cur = txt;
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.SetEditBoxText(id, *text))
         }
         fn GetCheckButtonState(&self, id: u32) -> Result<WBOOL> {
+            trace(&format!("Customize::GetCheckButtonState({id})"));
+            {   let st = self.st.borrow();
+                if st.is_live()
+                    && let Some(c) = st.find_control(id)
+                    && let CustomControlKind::CheckButton { checked } = c.kind
+                {
+                    return Ok(WBOOL::from(checked));
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| c.GetCheckButtonState(id))
         }
         fn SetCheckButtonState(&self, id: u32, checked: WBOOL) -> Result<()> {
+            let chk = checked.as_bool();
+            trace(&format!("Customize::SetCheckButtonState({id}, {chk})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let CustomControlKind::CheckButton { checked: ref mut cur } = c.kind
+            {
+                *cur = chk;
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
-                c.SetCheckButtonState(id, checked.as_bool())
+                c.SetCheckButtonState(id, chk)
             })
         }
         fn AddControlItem(&self, id: u32, item: u32, label: &PCWSTR) -> Result<()> {
+            let lbl = wstr(label);
+            trace(&format!("Customize::AddControlItem({id}, {item}, {lbl:?})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let Some(items) = items_mut(c)
+            {
+                items.push(CustomItem {
+                    id: item,
+                    label: lbl,
+                    enabled: true,
+                    visible: true,
+                });
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.AddControlItem(id, item, *label)
             })
         }
         fn RemoveControlItem(&self, id: u32, item: u32) -> Result<()> {
+            trace(&format!("Customize::RemoveControlItem({id}, {item})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let Some(items) = items_mut(c)
+            {
+                items.retain(|it| it.id != item);
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.RemoveControlItem(id, item)
             })
         }
         fn RemoveAllControlItems(&self, id: u32) -> Result<()> {
+            trace(&format!("Customize::RemoveAllControlItems({id})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id) {
+                if let Some(items) = items_mut(c) {
+                    items.clear();
+                }
+                match &mut c.kind {
+                    CustomControlKind::ComboBox { selected, .. }
+                    | CustomControlKind::RadioButtonList { selected, .. } => {
+                        *selected = None;
+                    }
+                    _ => {}
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.RemoveAllControlItems(id)
             })
         }
         fn GetControlItemState(&self, id: u32, item: u32) -> Result<CDCONTROLSTATEF> {
+            trace(&format!("Customize::GetControlItemState({id}, {item})"));
+            {   let st = self.st.borrow();
+                if st.is_live()
+                    && let Some(c) = st.find_control(id)
+                    && let Some(items) = items_ref(c)
+                    && let Some(it) = items.iter().find(|it| it.id == item)
+                {
+                    return Ok(state_flags(it.enabled, it.visible));
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.GetControlItemState(id, item)
             })
@@ -1233,32 +1639,93 @@ mod com {
             item: u32,
             state: CDCONTROLSTATEF,
         ) -> Result<()> {
+            trace(&format!(
+                "Customize::SetControlItemState({id}, {item}, {:?})",
+                state.0
+            ));
+            let (enabled, visible) = from_state_flags(state);
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let Some(items) = items_mut(c)
+                && let Some(it) = items.iter_mut().find(|it| it.id == item)
+            {
+                it.enabled = enabled;
+                it.visible = visible;
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.SetControlItemState(id, item, state)
             })
         }
         fn GetSelectedControlItem(&self, id: u32) -> Result<u32> {
+            trace(&format!("Customize::GetSelectedControlItem({id})"));
+            {   let st = self.st.borrow();
+                if st.is_live()
+                    && let Some(c) = st.find_control(id)
+                {
+                    match &c.kind {
+                        CustomControlKind::ComboBox { selected: Some(s), .. }
+                        | CustomControlKind::RadioButtonList { selected: Some(s), .. } => {
+                            return Ok(*s);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.GetSelectedControlItem(id)
             })
         }
         fn SetSelectedControlItem(&self, id: u32, item: u32) -> Result<()> {
+            trace(&format!("Customize::SetSelectedControlItem({id}, {item})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id) {
+                match &mut c.kind {
+                    CustomControlKind::ComboBox { selected, .. }
+                    | CustomControlKind::RadioButtonList { selected, .. } => {
+                        *selected = Some(item);
+                    }
+                    _ => {}
+                }
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.SetSelectedControlItem(id, item)
             })
         }
         fn StartVisualGroup(&self, id: u32, label: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| {
+            let lbl = wstr(label);
+            trace(&format!("Customize::StartVisualGroup({id}, {lbl:?})"));
+            {   let mut st = self.st.borrow_mut();
+                st.add_control(CustomControl {
+                    id,
+                    label: lbl,
+                    enabled: true,
+                    visible: true,
+                    kind: CustomControlKind::VisualGroup {
+                        children: Vec::new(),
+                    },
+                });
+                st.open_group_id = Some(id);
+            }
+            custom!(self, false, |c: IFileDialogCustomize| {
                 c.StartVisualGroup(id, *label)
             })
         }
         fn EndVisualGroup(&self) -> Result<()> {
+            trace("Customize::EndVisualGroup");
+            self.st.borrow_mut().open_group_id = None;
             custom!(self, false, |c: IFileDialogCustomize| c.EndVisualGroup())
         }
         fn MakeProminent(&self, id: u32) -> Result<()> {
+            trace(&format!("Customize::MakeProminent({id})"));
             custom!(self, false, |c: IFileDialogCustomize| c.MakeProminent(id))
         }
         fn SetControlItemText(&self, id: u32, item: u32, label: &PCWSTR) -> Result<()> {
+            let lbl = wstr(label);
+            trace(&format!("Customize::SetControlItemText({id}, {item}, {lbl:?})"));
+            if let Some(c) = self.st.borrow_mut().find_control_mut(id)
+                && let Some(items) = items_mut(c)
+                && let Some(it) = items.iter_mut().find(|it| it.id == item)
+            {
+                it.label = lbl;
+            }
             custom!(self, false, |c: IFileDialogCustomize| {
                 c.SetControlItemText(id, item, *label)
             })

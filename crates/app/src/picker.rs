@@ -10,14 +10,19 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, mpsc::SyncSender};
 
 use fe_core::{FileEntry, VirtualLocation};
-use fileshelf_dialog::proto::{Filter, Mode, Request, Response, first_ext, matches, read_msg, write_msg};
+use fileshelf_dialog::proto::{
+    CustomControl, CustomControlKind, Filter, HostMsg, Mode, PickerMsg, Request, Response,
+    first_ext, matches, read_msg, write_msg,
+};
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable as _, WindowExt,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::{DialogClose, DialogFooter},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -33,7 +38,7 @@ pub const PICK_PREFIX: &str = "\u{1}pick:";
 const MORE_TABS: usize = 8;
 
 enum ReplyChannel {
-    Pipe(File),
+    Pipe(Arc<Mutex<Option<File>>>),
     InProcess(SyncSender<fe_win::dialog_catch::DialogReply>),
 }
 
@@ -44,6 +49,8 @@ pub struct PickSession {
     pub name_input: Entity<InputState>,
     /// 1-based active filter index, matching COM's `SetFileTypeIndex`.
     pub filter_ix: Cell<u32>,
+    /// Live snapshot of the app's `IFileDialogCustomize` controls.
+    pub controls: RefCell<Vec<CustomControl>>,
     /// Last selection copied into `name_input`.
     last_selection: RefCell<Vec<PathBuf>>,
     /// True once the user explicitly interacted with the list or edited the name box.
@@ -102,14 +109,24 @@ impl PickSession {
         self.closing.get()
     }
 
+    fn pipe_arc(&self) -> Option<Arc<Mutex<Option<File>>>> {
+        match self.reply.borrow().as_ref() {
+            Some(ReplyChannel::Pipe(arc)) => Some(arc.clone()),
+            _ => None,
+        }
+    }
+
     /// Fallback reply writer used by `Drop` if the window was torn down without `close_with_response`.
     pub fn answer(&self, resp: Response) {
         match self.reply.borrow_mut().take() {
-            Some(ReplyChannel::Pipe(mut f)) => {
+            Some(ReplyChannel::Pipe(arc)) => {
                 if self.req.owner != 0 {
                     let _ = fe_win::window::hand_foreground(self.req.owner);
                 }
-                if let Err(e) = write_msg(&mut f, &resp) {
+                if let Ok(mut guard) = arc.lock()
+                    && let Some(mut f) = guard.take()
+                    && let Err(e) = write_msg(&mut f, &PickerMsg::Done(resp))
+                {
                     log::warn!("picker answer write failed: {e}");
                     if self.req.owner != 0 {
                         fe_win::window::enable(self.req.owner);
@@ -280,7 +297,8 @@ pub fn begin(pipe: String, dry_run: bool, cx: &mut App) {
     });
     cx.spawn(async move |cx| match task.await {
         Ok((f, req)) => {
-            let _ = cx.update(|cx| open_picker_window(ReplyChannel::Pipe(f), req, true, dry_run, cx));
+            let pipe = Arc::new(Mutex::new(Some(f)));
+            let _ = cx.update(|cx| open_picker_window(ReplyChannel::Pipe(pipe), req, true, dry_run, cx));
         }
         Err(e) => log::warn!("picker pipe read failed: {e}"),
     })
@@ -323,6 +341,7 @@ pub fn begin_caught(
         app: caught.app,
         folder_label: String::new(),
         overwrite_prompt: false,
+        controls: Vec::new(),
     };
     open_picker_window(ReplyChannel::InProcess(reply_tx), req, false, dry_run, cx);
 }
@@ -424,8 +443,10 @@ fn open_picker_window(
                     .placeholder(placeholder)
                     .default_value(initial_name)
             });
+            let initial_controls = req.controls.clone();
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                controls: RefCell::new(initial_controls),
                 req,
                 reply: RefCell::new(reply),
                 name_input: name_input.clone(),
@@ -787,14 +808,17 @@ fn close_with_response(
     let owner = session.req.owner;
     let win_handle = window.window_handle();
     match session.reply.borrow_mut().take() {
-        Some(ReplyChannel::Pipe(mut f)) => {
+        Some(ReplyChannel::Pipe(arc)) => {
             let top_owner = fe_win::window::prepare_foreground_handoff(owner, true);
             cx.spawn(async move |cx| {
                 cx.background_spawn(async move {
                     if top_owner != 0 {
                         fe_win::window::complete_foreground_handoff(top_owner, false);
                     }
-                    if let Err(e) = write_msg(&mut f, &resp) {
+                    if let Ok(mut guard) = arc.lock()
+                        && let Some(mut f) = guard.take()
+                        && let Err(e) = write_msg(&mut f, &PickerMsg::Done(resp))
+                    {
                         log::warn!("picker answer write failed: {e}");
                     }
                 })
@@ -948,6 +972,350 @@ pub fn remember_picker_size(window: &Window, cx: &mut App) {
     });
 }
 
+/// Strips Win32 `&` mnemonic markers (preserving `&&` as `&`) and collapses extra spaces.
+fn clean_mnemonic(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            if chars.peek() == Some(&'&') {
+                out.push('&');
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn set_local_check(list: &mut [CustomControl], id: u32, val: bool) {
+    for c in list {
+        if c.id == id
+            && let CustomControlKind::CheckButton { checked } = &mut c.kind
+        {
+            *checked = val;
+            return;
+        }
+        if let CustomControlKind::VisualGroup { children } = &mut c.kind {
+            set_local_check(children, id, val);
+        }
+    }
+}
+
+fn set_local_selected(list: &mut [CustomControl], id: u32, item: u32) {
+    for c in list {
+        if c.id == id {
+            match &mut c.kind {
+                CustomControlKind::ComboBox { selected, .. }
+                | CustomControlKind::RadioButtonList { selected, .. } => {
+                    *selected = Some(item);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let CustomControlKind::VisualGroup { children } = &mut c.kind {
+            set_local_selected(children, id, item);
+        }
+    }
+}
+
+fn has_visible_controls(list: &[CustomControl]) -> bool {
+    list.iter().any(|c| {
+        if !c.visible {
+            return false;
+        }
+        match &c.kind {
+            CustomControlKind::VisualGroup { children } => has_visible_controls(children),
+            CustomControlKind::Separator => false,
+            _ => true,
+        }
+    })
+}
+
+/// Sends a live `PickerMsg` over the duplex pipe and applies the app's `HostMsg` update.
+fn send_live_event(
+    session: &Rc<PickSession>,
+    shell_weak: WeakEntity<ExplorerShell>,
+    win_handle: AnyWindowHandle,
+    msg: PickerMsg,
+    cx: &mut App,
+) {
+    if session.is_closing() {
+        return;
+    }
+    let Some(pipe) = session.pipe_arc() else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let reply = cx
+            .background_spawn(async move {
+                let mut guard = pipe.lock().ok()?;
+                let f = guard.as_mut()?;
+                write_msg(f, &msg).ok()?;
+                read_msg::<HostMsg>(f).ok()
+            })
+            .await;
+        let Some(host) = reply else {
+            return;
+        };
+        let _ = cx.update(|cx| match host {
+            HostMsg::Update {
+                controls,
+                file_name,
+                filter_index,
+            } => {
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    let _ = shell_weak.update(cx, |shell, cx| {
+                        if let Some(p) = shell.picker.as_ref() {
+                            *p.controls.borrow_mut() = controls;
+                            if let Some(ix) = filter_index {
+                                p.filter_ix.set(ix.max(1));
+                            }
+                            if let Some(name) = file_name {
+                                p.name_input.update(cx, |input, cx| {
+                                    if input.value().as_ref() != name.as_str() {
+                                        input.set_value(name, window, cx);
+                                    }
+                                });
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            HostMsg::Close => {
+                let _ = shell_weak.update(cx, |shell, _| {
+                    if let Some(p) = shell.picker.as_ref() {
+                        p.closing.set(true);
+                        let _ = p.reply.borrow_mut().take();
+                    }
+                });
+                let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+    })
+    .detach();
+}
+
+fn render_custom_control(
+    ctrl: &CustomControl,
+    shell_weak: &WeakEntity<ExplorerShell>,
+    win_handle: AnyWindowHandle,
+    border: Hsla,
+    muted: Hsla,
+) -> Option<AnyElement> {
+    if !ctrl.visible {
+        return None;
+    }
+    let id = ctrl.id;
+    match &ctrl.kind {
+        CustomControlKind::VisualGroup { children } => {
+            if !has_visible_controls(children) {
+                return None;
+            }
+            let mut group = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.0))
+                .gap_y(px(4.0));
+            let lbl = clean_mnemonic(&ctrl.label);
+            if !lbl.is_empty() {
+                group = group.child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(muted)
+                        .whitespace_nowrap()
+                        .child(lbl),
+                );
+            }
+            for child in children {
+                if let Some(el) = render_custom_control(child, shell_weak, win_handle, border, muted) {
+                    group = group.child(el);
+                }
+            }
+            Some(group.into_any_element())
+        }
+        CustomControlKind::CheckButton { checked } => {
+            let sw = shell_weak.clone();
+            let lbl = clean_mnemonic(&ctrl.label);
+            Some(
+                Checkbox::new(("fe-pick-chk", id as usize))
+                    .label(lbl)
+                    .checked(*checked)
+                    .disabled(!ctrl.enabled)
+                    .on_click(move |val: &bool, _, cx| {
+                        let checked = *val;
+                        let sw_inner = sw.clone();
+                        let _ = sw.update(cx, |shell, cx| {
+                            if let Some(p) = shell.picker.clone() {
+                                set_local_check(&mut p.controls.borrow_mut(), id, checked);
+                                send_live_event(
+                                    &p,
+                                    sw_inner,
+                                    win_handle,
+                                    PickerMsg::CheckToggled { id, checked },
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .into_any_element(),
+            )
+        }
+        CustomControlKind::ComboBox { items, selected }
+        | CustomControlKind::RadioButtonList { items, selected } => {
+            let visible_items: Vec<_> = items.iter().filter(|it| it.visible).cloned().collect();
+            let sel_label = selected
+                .and_then(|sid| visible_items.iter().find(|it| it.id == sid))
+                .or_else(|| visible_items.first())
+                .map(|it| clean_mnemonic(&it.label))
+                .unwrap_or_else(|| clean_mnemonic(&ctrl.label));
+            let active_item = *selected;
+            let sw = shell_weak.clone();
+            Some(
+                Button::new(("fe-pick-cb", id as usize))
+                    .small()
+                    .outline()
+                    .disabled(!ctrl.enabled)
+                    .label(sel_label)
+                    .icon(Icon::new(AssetIcon::ChevronDown).size(px(12.0)))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for it in &visible_items {
+                            let item_id = it.id;
+                            let sw_item = sw.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(clean_mnemonic(&it.label))
+                                    .checked(active_item == Some(item_id))
+                                    .disabled(!it.enabled)
+                                    .on_click(move |_, _, cx| {
+                                        let sw_inner = sw_item.clone();
+                                        let _ = sw_item.update(cx, |shell, cx| {
+                                            if let Some(p) = shell.picker.clone() {
+                                                set_local_selected(
+                                                    &mut p.controls.borrow_mut(),
+                                                    id,
+                                                    item_id,
+                                                );
+                                                send_live_event(
+                                                    &p,
+                                                    sw_inner,
+                                                    win_handle,
+                                                    PickerMsg::ItemSelected { id, item: item_id },
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            )
+        }
+        CustomControlKind::Menu { items } => {
+            let visible_items: Vec<_> = items.iter().filter(|it| it.visible).cloned().collect();
+            let sw = shell_weak.clone();
+            Some(
+                Button::new(("fe-pick-menu", id as usize))
+                    .small()
+                    .outline()
+                    .disabled(!ctrl.enabled)
+                    .label(clean_mnemonic(&ctrl.label))
+                    .icon(Icon::new(AssetIcon::ChevronDown).size(px(12.0)))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for it in &visible_items {
+                            let item_id = it.id;
+                            let sw_item = sw.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(clean_mnemonic(&it.label))
+                                    .disabled(!it.enabled)
+                                    .on_click(move |_, _, cx| {
+                                        let sw_inner = sw_item.clone();
+                                        let _ = sw_item.update(cx, |shell, cx| {
+                                            if let Some(p) = shell.picker.clone() {
+                                                send_live_event(
+                                                    &p,
+                                                    sw_inner,
+                                                    win_handle,
+                                                    PickerMsg::ItemSelected { id, item: item_id },
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            )
+        }
+        CustomControlKind::PushButton => {
+            let sw = shell_weak.clone();
+            Some(
+                Button::new(("fe-pick-btn", id as usize))
+                    .small()
+                    .outline()
+                    .disabled(!ctrl.enabled)
+                    .label(clean_mnemonic(&ctrl.label))
+                    .on_click(move |_, _, cx| {
+                        let sw_inner = sw.clone();
+                        let _ = sw.update(cx, |shell, cx| {
+                            if let Some(p) = shell.picker.clone() {
+                                send_live_event(
+                                    &p,
+                                    sw_inner,
+                                    win_handle,
+                                    PickerMsg::ButtonClicked { id },
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .into_any_element(),
+            )
+        }
+        CustomControlKind::Text => {
+            let lbl = clean_mnemonic(&ctrl.label);
+            if lbl.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .child(lbl)
+                    .into_any_element(),
+            )
+        }
+        CustomControlKind::Separator => {
+            Some(div().w(px(1.0)).h(px(14.0)).bg(border).into_any_element())
+        }
+        CustomControlKind::EditBox { text } => {
+            if text.is_empty() {
+                return None;
+            }
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(text.clone())
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
 /// Renders the bottom Open / Save picker bar.
 pub fn render_picker_bar(
     shell: &ExplorerShell,
@@ -993,6 +1361,7 @@ pub fn render_picker_bar(
     let filters = s.req.filters.clone();
     let active_filter_ix = s.filter_ix.get();
     let shell_weak = cx.weak_entity();
+    let win_handle = window.window_handle();
 
     let mut row1 = div()
         .flex()
@@ -1016,6 +1385,7 @@ pub fn render_picker_bar(
         );
 
     if has_filters {
+        let sw_filter = shell_weak.clone();
         row1 = row1.child(
             Button::new("fe-pick-filter")
                 .small()
@@ -1030,14 +1400,26 @@ pub fn render_picker_bar(
                         } else {
                             format!("{} ({})", f.name, f.spec)
                         };
-                        let sw = shell_weak.clone();
+                        let sw = sw_filter.clone();
                         menu = menu.item(
                             PopupMenuItem::new(label)
                                 .checked(one_based == active_filter_ix)
                                 .on_click(move |_, _, cx| {
+                                    let sw_inner = sw.clone();
                                     let _ = sw.update(cx, |shell, cx| {
-                                        if let Some(p) = shell.picker.as_ref() {
+                                        if let Some(p) = shell.picker.clone() {
                                             p.filter_ix.set(one_based);
+                                            if !p.controls.borrow().is_empty() {
+                                                send_live_event(
+                                                    &p,
+                                                    sw_inner,
+                                                    win_handle,
+                                                    PickerMsg::TypeChanged {
+                                                        filter_index: one_based,
+                                                    },
+                                                    cx,
+                                                );
+                                            }
                                             cx.notify();
                                         }
                                     });
@@ -1131,25 +1513,49 @@ pub fn render_picker_bar(
                 ),
         );
 
-    let _ = window;
-    Some(
-        div()
-            .id("fe-picker-bar")
-            .flex_shrink_0()
-            .w_full()
+    let controls_snapshot = s.controls.borrow().clone();
+    let custom_row = if has_visible_controls(&controls_snapshot) {
+        let mut strip = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .bg(bg)
-            .text_color(fg)
-            .border_t_1()
-            .border_color(border)
-            .child(row1)
-            .child(row2)
-            .into_any_element(),
-    )
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(14.0))
+            .gap_y(px(6.0))
+            .w_full()
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(border);
+        for ctrl in &controls_snapshot {
+            if let Some(el) = render_custom_control(ctrl, &shell_weak, win_handle, border, muted) {
+                strip = strip.child(el);
+            }
+        }
+        Some(strip)
+    } else {
+        None
+    };
+
+    let mut bar = div()
+        .id("fe-picker-bar")
+        .flex_shrink_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .bg(bg)
+        .text_color(fg)
+        .border_t_1()
+        .border_color(border)
+        .child(row1);
+    if let Some(strip) = custom_row {
+        bar = bar.child(strip);
+    }
+    Some(bar.child(row2).into_any_element())
 }
 
 #[cfg(test)]
