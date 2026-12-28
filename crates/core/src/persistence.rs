@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HomeLayout, SidebarMode, SplitDirection, StatusBarStyle};
+use crate::{FolderViewSettings, HomeLayout, SidebarMode, SplitDirection, StatusBarStyle};
 
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 pub const SESSION_SCHEMA_VERSION: u32 = 1;
@@ -181,6 +181,15 @@ pub struct SavedPane {
     pub tabs: Vec<PathBuf>,
     #[serde(default)]
     pub active_tab_index: usize,
+    /// Optional per-tab session view overrides parallel to `tabs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_views: Vec<Option<FolderViewSettings>>,
+    /// Optional per-tab expanded Tree Details folders parallel to `tabs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_expanded_dirs: Vec<Vec<PathBuf>>,
+    /// Optional per-tab open Columns view subfolder chains parallel to `tabs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_column_chains: Vec<Vec<PathBuf>>,
 }
 
 /// Serializable mirror of `SplitNode` (without transient runtime IDs).
@@ -317,6 +326,19 @@ mod tests {
             .expect("split v");
         ws.set_active_pane(p3);
 
+        let mut custom_view = FolderViewSettings::default();
+        custom_view.view_mode = crate::ViewMode::Columns;
+        custom_view.sort_field = crate::SortField::Modified;
+        custom_view.show_hidden = true;
+        {
+            let p1_tabs = ws.pane_mut(p1).unwrap().tabs_mut();
+            p1_tabs[0].expand_dir(PathBuf::from(r"C:\Alpha\Sub1"));
+            p1_tabs[0].expand_dir(PathBuf::from(r"C:\Alpha\Sub1\Deep"));
+            p1_tabs[1].set_session_global_view(Some(custom_view));
+            p1_tabs[1].set_column_selection(0, Some(PathBuf::from(r"C:\Beta\One")));
+            p1_tabs[1].set_column_selection(1, Some(PathBuf::from(r"C:\Beta\One\Two")));
+        }
+
         let (root, active_idx) = ws.export_split_snapshot();
         let session = SessionState {
             version: SESSION_SCHEMA_VERSION,
@@ -348,7 +370,20 @@ mod tests {
         assert_eq!(restored.pane_count(), 3);
         let restored_ids = restored.pane_ids();
         assert_eq!(restored.active_pane_id(), restored_ids[2]);
-        assert_eq!(restored.pane(restored_ids[0]).unwrap().tabs().len(), 2);
+        let p1_restored = restored.pane(restored_ids[0]).unwrap();
+        assert_eq!(p1_restored.tabs().len(), 2);
+        assert_eq!(p1_restored.tabs()[0].session_global_view(), None);
+        assert!(p1_restored.tabs()[0].expanded_dirs().contains(Path::new(r"C:\Alpha\Sub1")));
+        assert!(p1_restored.tabs()[0].expanded_dirs().contains(Path::new(r"C:\Alpha\Sub1\Deep")));
+        assert_eq!(p1_restored.tabs()[1].session_global_view(), Some(custom_view));
+        assert_eq!(p1_restored.tabs()[1].view_mode(), crate::ViewMode::Columns);
+        assert_eq!(
+            p1_restored.tabs()[1].column_chain(),
+            &[
+                PathBuf::from(r"C:\Beta\One"),
+                PathBuf::from(r"C:\Beta\One\Two"),
+            ]
+        );
         assert_eq!(restored.pane(restored_ids[1]).unwrap().tabs().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

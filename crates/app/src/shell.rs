@@ -1294,6 +1294,7 @@ impl ExplorerShell {
         if expanded {
             self.ensure_subdir_loaded(pane_id, dir, cx);
         }
+        crate::settings::schedule_session_save(cx);
         cx.notify();
     }
 
@@ -1352,6 +1353,7 @@ impl ExplorerShell {
                     tab.collapse_dir(target);
                 }
             }
+            crate::settings::schedule_session_save(cx);
             cx.notify();
         } else if targets.len() == 1 {
             let target = targets.into_iter().next().unwrap();
@@ -1359,6 +1361,7 @@ impl ExplorerShell {
                 pane.active_tab_mut().expand_dir(target.clone());
             }
             self.ensure_subdir_loaded(pane_id, target, cx);
+            crate::settings::schedule_session_save(cx);
             cx.notify();
         } else {
             self.expand_tree_subtrees(pane_id, targets, 1, cx);
@@ -1379,6 +1382,7 @@ impl ExplorerShell {
                 tab.collapse_dir_subtree(dir);
             }
         }
+        crate::settings::schedule_session_save(cx);
         cx.notify();
     }
 
@@ -1467,11 +1471,15 @@ impl ExplorerShell {
                 if !still_same_root {
                     return;
                 }
+                let any_expanded = !expanded.is_empty();
                 for (dir, entries) in expanded {
                     shell.subdir_cache.insert(dir.clone(), entries);
                     if let Some(pane) = shell.workspace.pane_mut(pane_id) {
                         pane.active_tab_mut().expand_dir(dir);
                     }
+                }
+                if any_expanded {
+                    crate::settings::schedule_session_save(cx);
                 }
                 cx.notify();
             });
@@ -1556,6 +1564,7 @@ impl ExplorerShell {
         window.focus(&self.focus_handle, cx);
         if is_dir {
             self.ensure_subdir_loaded(pane_id, path.clone(), cx);
+            crate::settings::schedule_session_save(cx);
         }
         if was_only_selected && self.inline_rename.is_none() {
             self.schedule_slow_rename(pane_id, path, window, cx);
@@ -1929,6 +1938,7 @@ impl ExplorerShell {
         // temporary session_global_view override, mirror the new icon sizes/spacings onto it
         // so live slider drags reflect immediately without wiping the tab's temporary view mode/sort.
         if let FolderViewUpdateScope::Global(global) = scope {
+            let mut updated_session_views = false;
             for pid in self.workspace.pane_ids() {
                 if let Some(pane) = self.workspace.pane_mut(pid) {
                     for tab in pane.tabs_mut() {
@@ -1939,12 +1949,16 @@ impl ExplorerShell {
                             sess.icons_spacing = global.icons_spacing;
                             sess.small_icons_spacing = global.small_icons_spacing;
                             tab.set_session_global_view(Some(sess));
+                            updated_session_views = true;
                             if crate::settings::is_using_global_view(tab.path(), cx) {
                                 tab.apply_view_settings(sess);
                             }
                         }
                     }
                 }
+            }
+            if persist && updated_session_views {
+                crate::settings::schedule_session_save(cx);
             }
         }
         self.apply_view_settings_update(&path, scope, cx);
@@ -1990,6 +2004,7 @@ impl ExplorerShell {
                     sort_entries(entries, next.sort_field, next.sort_order);
                 }
             }
+            crate::settings::schedule_session_save(cx);
             cx.notify();
             return Some(FolderViewUpdateScope::Global(next));
         }
@@ -2072,6 +2087,7 @@ impl ExplorerShell {
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             pane.active_tab_mut().set_session_global_view(None);
         }
+        crate::settings::schedule_session_save(cx);
         let scope = FolderViewUpdateScope::Global(saved);
         self.apply_view_settings_update(&path, scope, cx);
         crate::windows::sync_other_windows_views(cx.entity_id(), &path, scope, cx);
@@ -2714,6 +2730,7 @@ impl ExplorerShell {
                             }
                             self.ensure_subdir_loaded(pane_id, cur.clone(), cx);
                             self.scroll_miller_to_right(pane_id, window);
+                            crate::settings::schedule_session_save(cx);
                             cx.notify();
                         }
                         let next_col = active_col + 1;
@@ -2918,6 +2935,7 @@ impl ExplorerShell {
                             tab.collapse_dir(path);
                         }
                     }
+                    crate::settings::schedule_session_save(cx);
                     cx.notify();
                     return;
                 }

@@ -589,6 +589,12 @@ impl PaneTab {
         self.active_column = column_index.min(self.column_chain.len());
     }
 
+    pub fn restore_open_subdirs(&mut self, expanded_dirs: Vec<PathBuf>, column_chain: Vec<PathBuf>) {
+        self.expanded_dirs = expanded_dirs.into_iter().collect();
+        self.active_column = column_chain.len().saturating_sub(1);
+        self.column_chain = column_chain;
+    }
+
     pub fn prune_subdir(&mut self, dir: &Path) {
         self.expanded_dirs.remove(dir);
         if let Some(ix) = self.column_chain.iter().position(|p| p == dir) {
@@ -974,13 +980,56 @@ impl WorkspaceState {
                 SplitNode::Leaf(id) => {
                     let saved = panes
                         .get(id)
-                        .map(|pane| SavedPane {
-                            tabs: pane.tabs().iter().map(|t| t.path().to_path_buf()).collect(),
-                            active_tab_index: pane.active_tab_index(),
+                        .map(|pane| {
+                            let tab_views: Vec<Option<FolderViewSettings>> = pane
+                                .tabs()
+                                .iter()
+                                .map(|t| t.session_global_view())
+                                .collect();
+                            let tab_views = if tab_views.iter().any(Option::is_some) {
+                                tab_views
+                            } else {
+                                Vec::new()
+                            };
+                            let tab_expanded_dirs: Vec<Vec<PathBuf>> = pane
+                                .tabs()
+                                .iter()
+                                .map(|t| {
+                                    let mut dirs: Vec<PathBuf> =
+                                        t.expanded_dirs().iter().cloned().collect();
+                                    dirs.sort();
+                                    dirs
+                                })
+                                .collect();
+                            let tab_expanded_dirs = if tab_expanded_dirs.iter().any(|v| !v.is_empty()) {
+                                tab_expanded_dirs
+                            } else {
+                                Vec::new()
+                            };
+                            let tab_column_chains: Vec<Vec<PathBuf>> = pane
+                                .tabs()
+                                .iter()
+                                .map(|t| t.column_chain().to_vec())
+                                .collect();
+                            let tab_column_chains = if tab_column_chains.iter().any(|v| !v.is_empty()) {
+                                tab_column_chains
+                            } else {
+                                Vec::new()
+                            };
+                            SavedPane {
+                                tabs: pane.tabs().iter().map(|t| t.path().to_path_buf()).collect(),
+                                active_tab_index: pane.active_tab_index(),
+                                tab_views,
+                                tab_expanded_dirs,
+                                tab_column_chains,
+                            }
                         })
                         .unwrap_or(SavedPane {
                             tabs: Vec::new(),
                             active_tab_index: 0,
+                            tab_views: Vec::new(),
+                            tab_expanded_dirs: Vec::new(),
+                            tab_column_chains: Vec::new(),
                         });
                     SavedSplitNode::Leaf(saved)
                 }
@@ -1034,15 +1083,43 @@ impl WorkspaceState {
                     } else {
                         saved_pane.tabs
                     };
+                    let mut views_iter = saved_pane.tab_views.into_iter();
+                    let mut expanded_iter = saved_pane.tab_expanded_dirs.into_iter();
+                    let mut chains_iter = saved_pane.tab_column_chains.into_iter();
+                    let apply_saved_tab_state = |tab: &mut PaneTab,
+                                                 view: Option<FolderViewSettings>,
+                                                 expanded: Vec<PathBuf>,
+                                                 chain: Vec<PathBuf>| {
+                        if let Some(mut v) = view {
+                            v.clamp_in_place();
+                            tab.set_session_global_view(Some(v));
+                            tab.apply_view_settings(v);
+                        }
+                        if !expanded.is_empty() || !chain.is_empty() {
+                            tab.restore_open_subdirs(expanded, chain);
+                        }
+                    };
 
                     let mut iter = paths.into_iter();
                     let first_path = iter.next().unwrap_or_else(|| fallback_dir.to_path_buf());
-                    let first_tab = PaneTab::new(*next_tab_id, first_path);
+                    let mut first_tab = PaneTab::new(*next_tab_id, first_path);
+                    apply_saved_tab_state(
+                        &mut first_tab,
+                        views_iter.next().flatten(),
+                        expanded_iter.next().unwrap_or_default(),
+                        chains_iter.next().unwrap_or_default(),
+                    );
                     *next_tab_id += 1;
 
                     let mut pane = PaneState::new(pane_id, first_tab);
                     for path in iter {
-                        let tab = PaneTab::new(*next_tab_id, path);
+                        let mut tab = PaneTab::new(*next_tab_id, path);
+                        apply_saved_tab_state(
+                            &mut tab,
+                            views_iter.next().flatten(),
+                            expanded_iter.next().unwrap_or_default(),
+                            chains_iter.next().unwrap_or_default(),
+                        );
                         *next_tab_id += 1;
                         pane.open_tab_in_background(tab);
                     }

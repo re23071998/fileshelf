@@ -551,6 +551,9 @@ fn main() {
                                 root: fe_core::SavedSplitNode::Leaf(fe_core::SavedPane {
                                     tabs: vec![home_path],
                                     active_tab_index: 0,
+                                    tab_views: Vec::new(),
+                                    tab_expanded_dirs: Vec::new(),
+                                    tab_column_chains: Vec::new(),
                                 }),
                                 active_pane_index: 0,
                             };
