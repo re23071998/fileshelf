@@ -216,7 +216,7 @@ impl ExplorerShell {
             .collect();
         let home = self.effective_home_path();
         let fallback_dir = if home.starts_with(&drive_root) {
-            fe_core::VirtualLocation::Home.path()
+            fe_core::VirtualLocation::QuickAccess.path()
         } else {
             home
         };

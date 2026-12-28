@@ -1078,10 +1078,20 @@ impl WorkspaceState {
                     let pane_id = PaneId(*next_pane_id);
                     *next_pane_id += 1;
 
-                    let paths = if saved_pane.tabs.is_empty() {
+                    let paths: Vec<PathBuf> = if saved_pane.tabs.is_empty() {
                         vec![fallback_dir.to_path_buf()]
                     } else {
-                        saved_pane.tabs
+                        saved_pane
+                            .tabs
+                            .into_iter()
+                            .map(|p| {
+                                if VirtualLocation::from_path(&p) == Some(VirtualLocation::Home) {
+                                    fallback_dir.to_path_buf()
+                                } else {
+                                    p
+                                }
+                            })
+                            .collect()
                     };
                     let mut views_iter = saved_pane.tab_views.into_iter();
                     let mut expanded_iter = saved_pane.tab_expanded_dirs.into_iter();

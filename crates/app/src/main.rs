@@ -84,24 +84,31 @@ impl LaunchCommand {
     }
 }
 
-fn map_shell_arg(raw: &str) -> Option<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+enum ShellArg {
+    DefaultHome,
+    Path(PathBuf),
+}
+
+fn map_shell_arg(raw: &str) -> Option<ShellArg> {
     let a = raw.trim().trim_matches('"').trim();
     let lower = a.to_ascii_lowercase();
     let norm = lower.strip_prefix("shell:").unwrap_or(&lower);
     match norm {
         "recyclebinfolder" | "::{645ff040-5081-101b-9f08-00aa002f954e}" => {
-            Some(fe_core::VirtualLocation::RecycleBin.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::RecycleBin.path()))
         }
+        // Default Explorer launch targets (Win11 Home, Quick Access, This PC) -> open the user's
+        // configured home location rather than the legacy Dashboard Home.
         "mycomputerfolder"
         | "home"
         | "::{20d04fe0-3aea-1069-a2d8-08002b30309d}"
-        | "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}" => Some(fe_core::VirtualLocation::Home.path()),
-        "quickaccess" | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => {
-            Some(fe_core::VirtualLocation::QuickAccess.path())
-        }
-        "favorites" => Some(fe_core::VirtualLocation::Favorites.path()),
-        "recent" => Some(fe_core::VirtualLocation::Recent.path()),
-        "frequent" => Some(fe_core::VirtualLocation::Frequent.path()),
+        | "::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"
+        | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => Some(ShellArg::DefaultHome),
+        "quickaccess" => Some(ShellArg::Path(fe_core::VirtualLocation::QuickAccess.path())),
+        "favorites" => Some(ShellArg::Path(fe_core::VirtualLocation::Favorites.path())),
+        "recent" => Some(ShellArg::Path(fe_core::VirtualLocation::Recent.path())),
+        "frequent" => Some(ShellArg::Path(fe_core::VirtualLocation::Frequent.path())),
         _ => None,
     }
 }
@@ -141,7 +148,10 @@ fn parse_cli_args(args: &[String]) -> LaunchCommand {
         }
         if !arg.starts_with("--") {
             if let Some(mapped) = map_shell_arg(arg) {
-                return LaunchCommand::OpenPath(mapped);
+                return match mapped {
+                    ShellArg::DefaultHome => LaunchCommand::Normal,
+                    ShellArg::Path(p) => LaunchCommand::OpenPath(p),
+                };
             }
             let p = if let Some(from_url) = address_bar::parse_file_url(arg) {
                 from_url
@@ -659,31 +669,53 @@ mod tests {
     fn maps_all_supported_shell_and_clsid_args() {
         assert_eq!(
             map_shell_arg("shell:RecycleBinFolder"),
-            Some(fe_core::VirtualLocation::RecycleBin.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::RecycleBin.path()))
         );
         assert_eq!(
             map_shell_arg("::{645FF040-5081-101B-9F08-00AA002F954E}"),
-            Some(fe_core::VirtualLocation::RecycleBin.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::RecycleBin.path()))
+        );
+        assert_eq!(map_shell_arg("shell:Home"), Some(ShellArg::DefaultHome));
+        assert_eq!(
+            map_shell_arg("shell:MyComputerFolder"),
+            Some(ShellArg::DefaultHome)
         );
         assert_eq!(
-            map_shell_arg("shell:Home"),
-            Some(fe_core::VirtualLocation::Home.path())
+            map_shell_arg("::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}"),
+            Some(ShellArg::DefaultHome)
         );
+        assert_eq!(
+            map_shell_arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            Some(ShellArg::DefaultHome)
+        );
+        assert_eq!(
+            map_shell_arg("::{679F85CB-0220-4080-B29B-5540CC05AAB6}"),
+            Some(ShellArg::DefaultHome)
+        );
+        assert!(matches!(
+            parse_cli_args(&[
+                "fileshelf.exe".into(),
+                "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}".into()
+            ]),
+            LaunchCommand::Normal
+        ));
         assert_eq!(
             map_shell_arg("shell:QuickAccess"),
-            Some(fe_core::VirtualLocation::QuickAccess.path())
+            Some(ShellArg::Path(
+                fe_core::VirtualLocation::QuickAccess.path()
+            ))
         );
         assert_eq!(
             map_shell_arg("shell:Favorites"),
-            Some(fe_core::VirtualLocation::Favorites.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::Favorites.path()))
         );
         assert_eq!(
             map_shell_arg("shell:Recent"),
-            Some(fe_core::VirtualLocation::Recent.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::Recent.path()))
         );
         assert_eq!(
             map_shell_arg("shell:Frequent"),
-            Some(fe_core::VirtualLocation::Frequent.path())
+            Some(ShellArg::Path(fe_core::VirtualLocation::Frequent.path()))
         );
         assert_eq!(map_shell_arg("shell:Fonts"), None);
     }

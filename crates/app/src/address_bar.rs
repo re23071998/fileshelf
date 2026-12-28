@@ -491,6 +491,11 @@ impl ExplorerShell {
                 cx.notify();
             }
             AddressCommand::Navigate(target) => {
+                let target = if VirtualLocation::from_path(&target) == Some(VirtualLocation::Home) {
+                    self.effective_home_path()
+                } else {
+                    target
+                };
                 self.navigate_pane(pane_id, target, window, cx);
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
