@@ -744,6 +744,7 @@ impl ExplorerShell {
     pub(crate) fn reload_pane_and_watch(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         self.install_watch(pane_id);
         self.reload_pane(pane_id, cx);
+        self.refresh_open_subdirs(pane_id, cx);
         if self.picker.is_none()
             && self.window_hwnd != 0
             && pane_id == self.workspace.active_pane_id()
@@ -1119,9 +1120,10 @@ impl ExplorerShell {
         let mut active_subdirs: HashSet<PathBuf> = HashSet::new();
         for pane_id in self.workspace.pane_ids() {
             if let Some(pane) = self.workspace.pane(pane_id) {
-                let tab = pane.active_tab();
-                active_subdirs.extend(tab.expanded_dirs().iter().cloned());
-                active_subdirs.extend(tab.column_chain().iter().cloned());
+                for tab in pane.tabs() {
+                    active_subdirs.extend(tab.expanded_dirs().iter().cloned());
+                    active_subdirs.extend(tab.column_chain().iter().cloned());
+                }
             }
         }
         self.subdir_cache.retain(|p, _| active_subdirs.contains(p));
@@ -1130,7 +1132,6 @@ impl ExplorerShell {
 
         for pane_id in self.workspace.pane_ids() {
             self.reload_pane_and_watch(pane_id, cx);
-            self.refresh_open_subdirs(pane_id, cx);
         }
     }
 
@@ -1221,7 +1222,7 @@ impl ExplorerShell {
         let show_dotfiles = pane.active_tab().show_dotfiles();
 
         self.subdir_loading.insert(dir.clone());
-        if !force {
+        if !force || !self.subdir_cache.contains_key(&dir) {
             cx.notify();
         }
 
@@ -1261,7 +1262,9 @@ impl ExplorerShell {
                             shell.subdir_cache.remove(&dir_for_task);
                             for pid in shell.workspace.pane_ids() {
                                 if let Some(pane) = shell.workspace.pane_mut(pid) {
-                                    pane.active_tab_mut().prune_subdir(&dir_for_task);
+                                    for tab in pane.tabs_mut() {
+                                        tab.prune_subdir(&dir_for_task);
+                                    }
                                 }
                             }
                         } else {
