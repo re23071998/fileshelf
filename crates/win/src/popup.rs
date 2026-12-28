@@ -8,17 +8,17 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClientRect,
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MINMAXINFO, PostMessageW,
-    SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGING, WNDPROC, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-    WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    MINMAXINFO, PostMessageW, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETMINMAXINFO,
+    WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGING, WNDPROC,
+    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// `rf-gpui`'s internal message (`WM_USER + 11`) that asks the window to re-read client bounds
@@ -232,4 +232,39 @@ pub fn scale_at_screen(x: i32, y: i32) -> f32 {
         }
     }
     1.0
+}
+
+/// Live client area of a visible, non-minimized window in physical screen coordinates
+/// `(left, top, right, bottom)`.
+///
+/// Unlike GPUI's `window.window_bounds().get_bounds()` (which returns the *restored* bounds when
+/// a window is maximized), this always reflects the actual on-screen client rect matching GPUI's
+/// window-local coordinates.
+pub fn client_rect_screen(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let mut cr = RECT::default();
+        GetClientRect(h, &mut cr).ok()?;
+        let mut tl = POINT {
+            x: cr.left,
+            y: cr.top,
+        };
+        let mut br = POINT {
+            x: cr.right,
+            y: cr.bottom,
+        };
+        if !ClientToScreen(h, &mut tl).as_bool() || !ClientToScreen(h, &mut br).as_bool() {
+            return None;
+        }
+        if br.x <= tl.x || br.y <= tl.y {
+            return None;
+        }
+        Some((tl.x, tl.y, br.x, br.y))
+    }
 }

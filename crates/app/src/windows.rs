@@ -118,12 +118,38 @@ pub(crate) fn open_folders(cx: &App) -> Vec<PathBuf> {
     out
 }
 
-/// Find another open `ExplorerShell` window whose screen bounds contain `screen_pos`.
+/// Live on-screen client rect in physical screen pixels `(left, top, right, bottom)` plus the
+/// window's GPUI scale factor. Uses Win32 `GetClientRect` + `ClientToScreen` so maximized and
+/// multi-DPI windows report their real on-screen client geometry rather than restored
+/// `WindowBounds`.
+fn window_client_rect_and_scale(
+    handle: AnyWindowHandle,
+    shell: &Entity<ExplorerShell>,
+    cx: &mut App,
+) -> Option<((i32, i32, i32, i32), f32)> {
+    let cached_hwnd = shell.read(cx).window_hwnd;
+    let (hwnd, scale) = handle
+        .update(cx, |_, window, _| {
+            let h = if cached_hwnd != 0 {
+                cached_hwnd
+            } else {
+                crate::picker::hwnd_of(window)
+            };
+            (h, window.scale_factor())
+        })
+        .ok()?;
+    let rect = fe_win::client_rect_screen(hwnd)?;
+    Some((rect, scale.max(0.5)))
+}
+
+/// Find another open `ExplorerShell` window whose live client area contains physical screen point
+/// `screen_px`.
 pub(crate) fn find_window_at(
-    screen_pos: Point<Pixels>,
+    screen_px: (i32, i32),
     exclude: WindowId,
     cx: &mut App,
-) -> Option<(AnyWindowHandle, Entity<ExplorerShell>, Bounds<Pixels>)> {
+) -> Option<(AnyWindowHandle, Entity<ExplorerShell>)> {
+    let (sx, sy) = screen_px;
     let candidates: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
         .try_global::<WindowRegistry>()
         .map(|reg| {
@@ -137,10 +163,13 @@ pub(crate) fn find_window_at(
         .unwrap_or_default();
 
     for (handle, shell) in candidates {
-        if let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds().get_bounds()) {
-            if bounds.contains(&screen_pos) {
-                return Some((handle, shell, bounds));
-            }
+        let Some(((left, top, right, bottom), _)) =
+            window_client_rect_and_scale(handle, &shell, cx)
+        else {
+            continue;
+        };
+        if sx >= left && sx < right && sy >= top && sy < bottom {
+            return Some((handle, shell));
         }
     }
     None
@@ -172,14 +201,15 @@ fn compute_tab_slot(
     tab_count
 }
 
-/// Find an open `ExplorerShell` window whose **tab bar** contains `screen_pos`, along with the
-/// exact insertion slot (`0..=tab_count`). Pass `exclude: Some(win_id)` to skip a window (e.g.
-/// when called from inside that window's entity update).
+/// Find an open `ExplorerShell` window whose **tab bar** contains physical screen point
+/// `screen_px`, along with the exact insertion slot (`0..=tab_count`). Pass `exclude: Some(win_id)`
+/// to skip a window (e.g. when called from inside that window's entity update).
 pub(crate) fn find_tab_drop_slot_at(
-    screen_pos: Point<Pixels>,
+    screen_px: (i32, i32),
     exclude: Option<WindowId>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<ExplorerShell>, fe_core::PaneId, usize)> {
+    let (sx, sy) = screen_px;
     let candidates: Vec<(AnyWindowHandle, Entity<ExplorerShell>)> = cx
         .try_global::<WindowRegistry>()
         .map(|reg| {
@@ -193,16 +223,17 @@ pub(crate) fn find_tab_drop_slot_at(
         .unwrap_or_default();
 
     for (handle, shell) in candidates {
-        let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds().get_bounds())
+        let Some(((left, top, right, bottom), scale)) =
+            window_client_rect_and_scale(handle, &shell, cx)
         else {
             continue;
         };
-        if !bounds.contains(&screen_pos) {
+        if sx < left || sx >= right || sy < top || sy >= bottom {
             continue;
         }
         let local = point(
-            screen_pos.x - bounds.origin.x,
-            screen_pos.y - bounds.origin.y,
+            px((sx - left) as f32 / scale),
+            px((sy - top) as f32 / scale),
         );
         let hit = {
             let s = shell.read(cx);

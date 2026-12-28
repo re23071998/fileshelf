@@ -304,7 +304,6 @@ pub(crate) fn start_tab_drag_popup(
                 break;
             };
             let scale = fe_win::scale_at_screen(cx_px, cy_px);
-            let screen_logical = point(px(cx_px as f32 / scale), px(cy_px as f32 / scale));
 
             let active = cx.update(|cx| {
                 let ok = cx
@@ -312,7 +311,7 @@ pub(crate) fn start_tab_drag_popup(
                     .is_some_and(|h| h.generation == generation)
                     && cx.has_active_drag();
                 if ok {
-                    let hit = crate::windows::find_tab_drop_slot_at(screen_logical, None, cx)
+                    let hit = crate::windows::find_tab_drop_slot_at((cx_px, cy_px), None, cx)
                         .map(|(h, _, pid, slot)| (h.window_id(), pid, slot));
                     crate::windows::set_tab_drop_indicator(hit, None, cx);
                 }
@@ -1200,67 +1199,87 @@ impl ExplorerShell {
             return;
         }
 
-        let src_bounds = window.window_bounds().get_bounds();
-        let screen_pos = fe_win::cursor_screen_pos()
-            .map(|(x, y)| {
-                let s = fe_win::scale_at_screen(x, y);
-                point(px(x as f32 / s), px(y as f32 / s))
-            })
-            .unwrap_or_else(|| {
-                point(
-                    src_bounds.origin.x + position.x,
-                    src_bounds.origin.y + position.y,
-                )
-            });
-
-        // 1. Released over another explorer window's tab bar -> move tab to the exact slot.
-        if let Some((dst_handle, dst_shell, target_pane, target_slot)) =
-            crate::windows::find_tab_drop_slot_at(screen_pos, Some(src_window_id), cx)
-        {
-            let tab_path = self
-                .workspace
-                .pane(pane_id)
-                .and_then(|p| p.tabs().iter().find(|t| t.id() == tab_id))
-                .map(|t| t.path().to_path_buf());
-
-            if let Some(path) = tab_path {
-                dst_shell.update(cx, |shell, cx| {
-                    shell.workspace.open_new_tab(target_pane, path);
-                    if let Some(pane) = shell.workspace.pane(target_pane) {
-                        let last = pane.tabs().len().saturating_sub(1);
-                        if target_slot < last {
-                            shell.workspace.reorder_tab(target_pane, last, target_slot);
-                        }
-                    }
-                    shell.reload_pane_and_watch(target_pane, cx);
-                    shell.schedule_preview_upgrade(cx);
-                    cx.notify();
-                });
-                crate::windows::activate_window(dst_handle, cx);
-
-                if self.workspace.extract_tab(pane_id, tab_id).is_some() {
-                    if self.workspace.pane(pane_id).is_some() {
-                        self.reload_pane_and_watch(pane_id, cx);
-                    }
-                    self.schedule_preview_upgrade(cx);
-                    cx.notify();
-                } else {
-                    window.remove_window();
-                }
-            }
+        let dx = f32::from(position.x - start_pos.x);
+        let dy = f32::from(position.y - start_pos.y);
+        if dx.hypot(dy) <= 4.0 {
             return;
         }
 
-        // 2. Released over another explorer window's non-tab-bar area -> do not drop into it.
-        if crate::windows::find_window_at(screen_pos, src_window_id, cx).is_some() {
-            return;
+        let src_hwnd = if self.window_hwnd != 0 {
+            self.window_hwnd
+        } else {
+            hwnd_of(window)
+        };
+        let src_client_rect = fe_win::client_rect_screen(src_hwnd);
+        let screen_px = fe_win::cursor_screen_pos().or_else(|| {
+            let (left, top, _, _) = src_client_rect?;
+            let scale = window.scale_factor().max(0.5);
+            Some((
+                left + (f32::from(position.x) * scale).round() as i32,
+                top + (f32::from(position.y) * scale).round() as i32,
+            ))
+        });
+
+        if let Some(screen_px) = screen_px {
+            // 1. Released over another explorer window's tab bar -> move tab to the exact slot.
+            if let Some((dst_handle, dst_shell, target_pane, target_slot)) =
+                crate::windows::find_tab_drop_slot_at(screen_px, Some(src_window_id), cx)
+            {
+                let tab_path = self
+                    .workspace
+                    .pane(pane_id)
+                    .and_then(|p| p.tabs().iter().find(|t| t.id() == tab_id))
+                    .map(|t| t.path().to_path_buf());
+
+                if let Some(path) = tab_path {
+                    dst_shell.update(cx, |shell, cx| {
+                        shell.workspace.open_new_tab(target_pane, path);
+                        if let Some(pane) = shell.workspace.pane(target_pane) {
+                            let last = pane.tabs().len().saturating_sub(1);
+                            if target_slot < last {
+                                shell.workspace.reorder_tab(target_pane, last, target_slot);
+                            }
+                        }
+                        shell.reload_pane_and_watch(target_pane, cx);
+                        shell.schedule_preview_upgrade(cx);
+                        cx.notify();
+                    });
+                    crate::windows::activate_window(dst_handle, cx);
+
+                    if self.workspace.extract_tab(pane_id, tab_id).is_some() {
+                        if self.workspace.pane(pane_id).is_some() {
+                            self.reload_pane_and_watch(pane_id, cx);
+                        }
+                        self.schedule_preview_upgrade(cx);
+                        cx.notify();
+                    } else {
+                        window.remove_window();
+                    }
+                }
+                return;
+            }
+
+            // 2. Released over another explorer window's non-tab-bar area -> do not drop into it.
+            if crate::windows::find_window_at(screen_px, src_window_id, cx).is_some() {
+                return;
+            }
         }
 
         // 3. Released in the same window below the tab strip (dy > 36px) OR completely outside
         // all explorer windows -> tear off into a new explorer window.
-        let dy = f32::from(position.y - start_pos.y).abs();
-        let outside_source = !src_bounds.contains(&screen_pos);
-        if dy > 36.0 || outside_source {
+        let outside_source = match (screen_px, src_client_rect) {
+            (Some((sx, sy)), Some((left, top, right, bottom))) => {
+                sx < left || sx >= right || sy < top || sy >= bottom
+            }
+            _ => {
+                let bounds = window.bounds();
+                position.x < px(0.0)
+                    || position.y < px(0.0)
+                    || position.x >= bounds.size.width
+                    || position.y >= bounds.size.height
+            }
+        };
+        if dy.abs() > 36.0 || outside_source {
             if let Some(tab) = self.workspace.extract_tab(pane_id, tab_id) {
                 let path = tab.path().to_path_buf();
                 if self.workspace.pane(pane_id).is_some() {

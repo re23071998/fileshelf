@@ -50,7 +50,8 @@ pub use listing::{
 pub use localized::{folder_label, label_if_known, warm as warm_folder_labels};
 pub use openwith::OpenWithApp;
 pub use popup::{
-    cursor_screen_pos, hide_drag_popup, make_drag_popup, move_drag_popup, scale_at_screen,
+    client_rect_screen, cursor_screen_pos, hide_drag_popup, make_drag_popup, move_drag_popup,
+    scale_at_screen,
 };
 pub use props::Editable as EditableProps;
 pub use recycle::RecycleItem;
