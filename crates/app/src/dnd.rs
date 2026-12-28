@@ -1196,7 +1196,7 @@ impl ExplorerShell {
         let Some((pane_id, tab_id, start_pos, dropped)) = self.dragging_tab.take() else {
             return;
         };
-        if dropped {
+        if dropped || self.picker.is_some() {
             return;
         }
 

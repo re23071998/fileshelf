@@ -123,17 +123,60 @@ pub fn prepare_foreground_handoff(owner: isize, enable_owner: bool) -> isize {
     }
 }
 
-/// Completes the foreground handoff to `top_owner` from a background thread **before** destroying
-/// the picker window, so the picker is already inactive when `DestroyWindow` runs and Windows
-/// never drops `top_owner` underneath another window in Z-order.
-///
-/// When `wait_until_enabled` is true (e.g. a caught `#32770` dialog closing asynchronously),
-/// polls briefly until `top_owner` is re-enabled before activating it.
-pub fn complete_foreground_handoff(top_owner: isize, wait_until_enabled: bool) {
-    use std::time::{Duration, Instant};
+/// Finds the next visible, enabled top-level window behind `exclude_hwnd` belonging to another
+/// process, so closing an unowned picker never activates another Fileshelf window.
+pub fn next_other_process_window(exclude_hwnd: isize) -> isize {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, IsWindow, SetForegroundWindow,
+        GW_HWNDNEXT, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    };
+    if exclude_hwnd == 0 {
+        return 0;
+    }
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let mut cur = HWND(exclude_hwnd as *mut _);
+        for _ in 0..256 {
+            let Ok(next) = GetWindow(cur, GW_HWNDNEXT) else {
+                break;
+            };
+            if next.is_invalid() {
+                break;
+            }
+            cur = next;
+            if !IsWindowVisible(cur).as_bool()
+                || !IsWindowEnabled(cur).as_bool()
+                || IsIconic(cur).as_bool()
+            {
+                continue;
+            }
+            if GetWindow(cur, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(cur, Some(&mut pid));
+            if pid != 0 && pid != my_pid {
+                return cur.0 as isize;
+            }
+        }
+    }
+    0
+}
+
+/// Completes the foreground handoff to `top_owner` from a background thread **before** destroying
+/// the picker window, so the picker is already inactive when `DestroyWindow` runs and Windows
+/// never activates another Fileshelf window or drops `top_owner` behind it in Z-order.
+///
+/// When `wait_until_enabled` is true (e.g. a modal app or caught `#32770` dialog closing
+/// asynchronously), polls briefly until `top_owner` is re-enabled before activating it.
+pub fn complete_foreground_handoff(top_owner: isize, wait_until_enabled: bool) {
+    use std::time::{Duration, Instant};
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+        SetForegroundWindow,
     };
     if top_owner == 0 {
         return;
@@ -159,10 +202,23 @@ pub fn complete_foreground_handoff(top_owner: isize, wait_until_enabled: bool) {
         if GetForegroundWindow() == h {
             return;
         }
-        let deadline = Instant::now() + Duration::from_millis(60);
+        let mine = GetCurrentThreadId();
+        let deadline = Instant::now() + Duration::from_millis(120);
         while Instant::now() < deadline && IsWindow(Some(h)).as_bool() {
+            let front = GetForegroundWindow();
+            let fg_thread = if front.is_invalid() {
+                0
+            } else {
+                GetWindowThreadProcessId(front, None)
+            };
+            let attached = fg_thread != 0
+                && fg_thread != mine
+                && AttachThreadInput(mine, fg_thread, true).as_bool();
             let _ = BringWindowToTop(h);
             let _ = SetForegroundWindow(h);
+            if attached {
+                let _ = AttachThreadInput(mine, fg_thread, false);
+            }
             if GetForegroundWindow() == h {
                 break;
             }

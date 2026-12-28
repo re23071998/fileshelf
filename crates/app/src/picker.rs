@@ -802,35 +802,44 @@ fn close_with_response(
         return;
     }
     let picker_hwnd = hwnd_of(window);
-    if picker_hwnd != 0 && fe_win::window::owner_of(picker_hwnd) != 0 {
-        fe_win::window::set_owner(picker_hwnd, 0);
-    }
     let owner = session.req.owner;
     let win_handle = window.window_handle();
+    let detach_owner = move || {
+        if picker_hwnd != 0 && fe_win::window::owner_of(picker_hwnd) != 0 {
+            fe_win::window::set_owner(picker_hwnd, 0);
+        }
+    };
     match session.reply.borrow_mut().take() {
         Some(ReplyChannel::Pipe(arc)) => {
-            let top_owner = fe_win::window::prepare_foreground_handoff(owner, true);
+            let mut top_owner = fe_win::window::prepare_foreground_handoff(owner, true);
+            if top_owner == 0 {
+                top_owner = fe_win::window::next_other_process_window(picker_hwnd);
+            }
             cx.spawn(async move |cx| {
                 cx.background_spawn(async move {
-                    if top_owner != 0 {
-                        fe_win::window::complete_foreground_handoff(top_owner, false);
-                    }
                     if let Ok(mut guard) = arc.lock()
                         && let Some(mut f) = guard.take()
                         && let Err(e) = write_msg(&mut f, &PickerMsg::Done(resp))
                     {
                         log::warn!("picker answer write failed: {e}");
                     }
+                    if top_owner != 0 {
+                        fe_win::window::complete_foreground_handoff(top_owner, true);
+                    }
                 })
                 .await;
                 let _ = cx.update(|cx| {
+                    detach_owner();
                     let _ = win_handle.update(cx, |_, window, _| window.remove_window());
                 });
             })
             .detach();
         }
         Some(ReplyChannel::InProcess(tx)) => {
-            let top_owner = fe_win::window::prepare_foreground_handoff(owner, false);
+            let mut top_owner = fe_win::window::prepare_foreground_handoff(owner, false);
+            if top_owner == 0 {
+                top_owner = fe_win::window::next_other_process_window(picker_hwnd);
+            }
             let wait_for_owner = !resp.windows && top_owner != 0;
             let reply = if resp.windows {
                 fe_win::dialog_catch::DialogReply::Windows
@@ -852,12 +861,14 @@ fn close_with_response(
                 })
                 .await;
                 let _ = cx.update(|cx| {
+                    detach_owner();
                     let _ = win_handle.update(cx, |_, window, _| window.remove_window());
                 });
             })
             .detach();
         }
         None => {
+            detach_owner();
             window.remove_window();
         }
     }
