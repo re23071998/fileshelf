@@ -2759,7 +2759,7 @@ pub fn open_credits_dialog(window: &mut Window, cx: &mut App) {
                     ),
             )
             .child(div().py_2().child(card))
-            .footer(DialogFooter::new().child(back_btn).child(close_btn))
+            .footer(DialogFooter::new().child(close_btn).child(back_btn))
     });
 }
 

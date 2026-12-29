@@ -23,7 +23,7 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{DialogClose, DialogFooter},
+    dialog::DialogFooter,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
@@ -514,12 +514,23 @@ pub fn sync_selection(
     }
 
     let text = match s.req.mode {
-        Mode::Folder => sel
-            .first()
-            .filter(|p| p.is_dir())
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        Mode::Folder => {
+            let dirs: Vec<String> = sel
+                .iter()
+                .filter(|p| p.is_dir())
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            if dirs.is_empty() {
+                String::new()
+            } else if !s.req.multi || dirs.len() == 1 {
+                dirs[0].clone()
+            } else {
+                dirs.into_iter()
+                    .map(|d| format!("\"{d}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
         Mode::Open | Mode::Save => {
             let files: Vec<String> = sel
                 .iter()
@@ -531,7 +542,7 @@ pub fn sync_selection(
                     return;
                 }
                 String::new()
-            } else if files.len() == 1 {
+            } else if !s.req.multi || s.req.mode == Mode::Save || files.len() == 1 {
                 files[0].clone()
             } else {
                 files
@@ -635,16 +646,29 @@ pub fn accept(
 
     match s.req.mode {
         Mode::Folder => {
+            let selected_dirs: Vec<PathBuf> = selected.into_iter().filter(|p| p.is_dir()).collect();
+            if s.req.multi && selected_dirs.len() > 1 {
+                finish(shell, selected_dirs, window, cx);
+                return;
+            }
             if !typed.is_empty() {
                 if let Some(base) = current_fs_dir.as_deref() {
-                    let cand = resolve_path(base, &typed);
-                    if cand.is_dir() {
-                        finish(shell, vec![cand], window, cx);
+                    let names = parse_typed_names(&typed);
+                    let mut dirs: Vec<PathBuf> = names
+                        .into_iter()
+                        .map(|n| resolve_path(base, &n))
+                        .filter(|p| p.is_dir())
+                        .collect();
+                    if !dirs.is_empty() {
+                        if !s.req.multi {
+                            dirs.truncate(1);
+                        }
+                        finish(shell, dirs, window, cx);
                         return;
                     }
                 }
             }
-            if let Some(dir) = selected.iter().find(|p| p.is_dir()).cloned() {
+            if let Some(dir) = selected_dirs.into_iter().next() {
                 finish(shell, vec![dir], window, cx);
                 return;
             }
@@ -768,17 +792,26 @@ pub fn accept(
                             DialogFooter::new()
                                 .child(
                                     Button::new("fe-ow-replace")
-                                        .label("Replace")
                                         .primary()
+                                        .label("Replace")
                                         .on_click(move |_, window, cx| {
                                             window.close_dialog(cx);
+                                            window.refresh();
                                             let p = path.clone();
                                             let _ = sw.update(cx, |shell, cx| {
                                                 finish(shell, vec![p], window, cx);
                                             });
                                         }),
                                 )
-                                .child(DialogClose::new().child(Button::new("fe-ow-cancel").label("Cancel"))),
+                                .child(
+                                    Button::new("fe-ow-cancel")
+                                        .outline()
+                                        .label("Cancel")
+                                        .on_click(|_, window, cx| {
+                                            window.close_dialog(cx);
+                                            window.refresh();
+                                        }),
+                                ),
                         )
                 });
                 return;
@@ -1343,7 +1376,17 @@ pub fn render_picker_bar(
 
     let selected = shell.selected_paths_in_active_pane();
     let folder_selected = selected.len() == 1 && selected[0].is_dir();
-    let ok_text = ok_label(&s.req, folder_selected);
+    let mut ok_text = ok_label(&s.req, folder_selected);
+    if s.req.multi && s.req.mode != Mode::Save {
+        let multi_count = match s.req.mode {
+            Mode::Folder => selected.iter().filter(|p| p.is_dir()).count(),
+            Mode::Open => selected.iter().filter(|p| !p.is_dir()).count(),
+            Mode::Save => 0,
+        };
+        if multi_count > 1 {
+            ok_text = format!("{ok_text} ({multi_count})").into();
+        }
+    }
     let name_label = if s.req.mode == Mode::Folder {
         "Folder:"
     } else {

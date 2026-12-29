@@ -372,7 +372,15 @@ impl ExplorerShell {
                 .child(body_for_render)
                 .footer(
                     DialogFooter::new()
-                        .justify_between()
+                        .child(
+                            Button::new("customize-view-done")
+                                .primary()
+                                .label("Done")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                    window.refresh();
+                                }),
+                        )
                         .child(
                             Button::new("customize-view-reset")
                                 .outline()
@@ -381,15 +389,6 @@ impl ExplorerShell {
                                     body_for_reset.update(cx, |body, cx| {
                                         body.reset_defaults(window, cx);
                                     });
-                                }),
-                        )
-                        .child(
-                            Button::new("customize-view-done")
-                                .primary()
-                                .label("Done")
-                                .on_click(|_, window, cx| {
-                                    window.close_dialog(cx);
-                                    window.refresh();
                                 }),
                         ),
                 )

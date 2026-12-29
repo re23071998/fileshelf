@@ -417,6 +417,7 @@ impl ExplorerShell {
                                 .on_click(move |_, window, cx| {
                                     let pw = input_ok.read(cx).value().to_string();
                                     window.close_dialog(cx);
+                                    window.refresh();
                                     if pw.is_empty() {
                                         return;
                                     }
@@ -432,6 +433,7 @@ impl ExplorerShell {
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
+                                    window.refresh();
                                 }),
                         ),
                 )
@@ -489,6 +491,7 @@ impl ExplorerShell {
                                 .on_click(move |_, window, cx| {
                                     let raw = input_ok.read(cx).value().trim().to_string();
                                     window.close_dialog(cx);
+                                    window.refresh();
                                     if raw.is_empty() {
                                         return;
                                     }
@@ -509,6 +512,7 @@ impl ExplorerShell {
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
+                                    window.refresh();
                                 }),
                         ),
                 )
@@ -920,6 +924,7 @@ impl ExplorerShell {
                                     let fmt = *fmt_ok.read(cx);
                                     let lvl = *lvl_ok.read(cx);
                                     window.close_dialog(cx);
+                                    window.refresh();
                                     shell_ok.update(cx, |shell, cx| {
                                         shell.compress_items(
                                             items_ok.clone(),
@@ -943,6 +948,7 @@ impl ExplorerShell {
                                 .label("Cancel")
                                 .on_click(|_, window, cx| {
                                     window.close_dialog(cx);
+                                    window.refresh();
                                 }),
                         ),
                 )

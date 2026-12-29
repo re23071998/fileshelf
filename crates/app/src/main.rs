@@ -435,6 +435,7 @@ fn main() {
         .with_assets(FeAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_cursor_hide_mode(CursorHideMode::Never);
             windows::init_registry(cx);
             settings::init_settings(cx);
             let initial_mode = if fe_win::window::system_prefers_dark() {

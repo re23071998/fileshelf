@@ -692,6 +692,9 @@ impl ExplorerShell {
 
     /// Update the active marquee rectangle as the pointer moves and live-select intersecting items.
     pub(crate) fn update_marquee(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.allows_multi_select() {
+            return;
+        }
         if cx.has_active_drag() {
             if self.marquee.take().is_some() {
                 cx.notify();

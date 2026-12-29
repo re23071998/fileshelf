@@ -10,7 +10,7 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogClose, DialogFooter},
+    dialog::DialogFooter,
     h_flex,
     input::{Input, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -278,15 +278,14 @@ impl ExplorerShell {
                 )
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().child(
-                            Button::new("home-add-folder-cancel").outline().label("Cancel"),
-                        ))
-                        .child(DialogClose::new().child(
+                        .child(
                             Button::new("home-add-folder-confirm")
                                 .primary()
                                 .label("Add")
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     let raw = input_add.read(cx).value().trim().to_string();
+                                    window.close_dialog(cx);
+                                    window.refresh();
                                     let path = PathBuf::from(&raw);
                                     if path.is_dir() {
                                         let _ = shell_add.update(cx, |s, cx| {
@@ -294,7 +293,16 @@ impl ExplorerShell {
                                         });
                                     }
                                 }),
-                        )),
+                        )
+                        .child(
+                            Button::new("home-add-folder-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                    window.refresh();
+                                }),
+                        ),
                 )
         });
     }

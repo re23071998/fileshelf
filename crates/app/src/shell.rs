@@ -1137,14 +1137,24 @@ impl ExplorerShell {
 
     /// Select newly pasted or dropped items in any pane currently showing `dest_dir`
     /// (matching Windows File Explorer's default post-paste/drop behavior).
+    pub(crate) fn allows_multi_select(&self) -> bool {
+        match self.picker.as_ref() {
+            None => true,
+            Some(p) => p.req.multi && p.req.mode != fileshelf_dialog::proto::Mode::Save,
+        }
+    }
+
     pub(crate) fn select_paths_in_dir(
         &mut self,
         dest_dir: &Path,
-        paths: Vec<PathBuf>,
+        mut paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
             return;
+        }
+        if !self.allows_multi_select() {
+            paths.truncate(1);
         }
         let primary = paths.first().cloned();
         let set: HashSet<PathBuf> = paths.into_iter().collect();
@@ -1501,12 +1511,20 @@ impl ExplorerShell {
         self.workspace.set_active_pane(pane_id);
         let before = self.snapshot_selection(pane_id);
 
+        let allows_multi = self.allows_multi_select();
+
         // Ctrl+click toggles selection without collapsing open columns.
         if modifiers.control || modifiers.platform {
             if let Some(pane) = self.workspace.pane_mut(pane_id) {
                 let tab = pane.active_tab_mut();
                 tab.set_active_column(column_index);
-                tab.toggle_select(path);
+                if allows_multi {
+                    tab.toggle_select(path);
+                } else if tab.selected_paths().len() == 1 && tab.selected_paths().contains(&path) {
+                    tab.set_selected_path(None);
+                } else {
+                    tab.set_selected_path(Some(path));
+                }
             }
             self.record_selection_undo(pane_id, before);
             self.schedule_preview_upgrade(cx);
@@ -1516,7 +1534,7 @@ impl ExplorerShell {
         }
 
         // Shift+click range-selects within this column without collapsing open columns.
-        if modifiers.shift {
+        if modifiers.shift && allows_multi {
             let ordered = self.column_entry_paths(pane_id, column_index);
             if let Some(pane) = self.workspace.pane_mut(pane_id) {
                 let tab = pane.active_tab_mut();
@@ -2422,7 +2440,8 @@ impl ExplorerShell {
             && before
                 .as_ref()
                 .is_some_and(|(_, paths, _)| paths.len() == 1 && paths[0] == path);
-        let ordered = if modifiers.shift {
+        let allows_multi = self.allows_multi_select();
+        let ordered = if modifiers.shift && allows_multi {
             self.visible_entry_paths(pane_id)
         } else {
             Vec::new()
@@ -2430,8 +2449,14 @@ impl ExplorerShell {
         if let Some(pane) = self.workspace.pane_mut(pane_id) {
             let tab = pane.active_tab_mut();
             if modifiers.control || modifiers.platform {
-                tab.toggle_select(path.clone());
-            } else if modifiers.shift {
+                if allows_multi {
+                    tab.toggle_select(path.clone());
+                } else if tab.selected_paths().len() == 1 && tab.selected_paths().contains(&path) {
+                    tab.set_selected_path(None);
+                } else {
+                    tab.set_selected_path(Some(path.clone()));
+                }
+            } else if modifiers.shift && allows_multi {
                 tab.select_range(&ordered, &path);
             } else {
                 tab.set_selected_path(Some(path.clone()));
@@ -2683,6 +2708,11 @@ impl ExplorerShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let nav_mode = if nav_mode == SelectionNavMode::Extend && !self.allows_multi_select() {
+            SelectionNavMode::Replace
+        } else {
+            nav_mode
+        };
         let pane_id = self.workspace.active_pane_id();
         let before = if nav_mode != SelectionNavMode::FocusOnly {
             self.snapshot_selection(pane_id)
@@ -3157,10 +3187,22 @@ impl ExplorerShell {
     pub(crate) fn toggle_focused_selection(&mut self, cx: &mut Context<Self>) {
         let pane_id = self.workspace.active_pane_id();
         let before = self.snapshot_selection(pane_id);
-        let changed = self
-            .workspace
-            .pane_mut(pane_id)
-            .is_some_and(|p| p.active_tab_mut().toggle_focused_selection());
+        let allows_multi = self.allows_multi_select();
+        let changed = self.workspace.pane_mut(pane_id).is_some_and(|p| {
+            let tab = p.active_tab_mut();
+            if allows_multi {
+                tab.toggle_focused_selection()
+            } else if let Some(focused) = tab.focused_path().map(Path::to_path_buf) {
+                if tab.selected_paths().len() == 1 && tab.selected_paths().contains(&focused) {
+                    tab.set_selected_path(None);
+                } else {
+                    tab.set_selected_path(Some(focused));
+                }
+                true
+            } else {
+                false
+            }
+        });
         if changed {
             self.record_selection_undo(pane_id, before);
             self.schedule_preview_upgrade(cx);
@@ -3169,6 +3211,12 @@ impl ExplorerShell {
     }
 
     pub(crate) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.as_ref().is_some_and(|p| p.req.multi)
+            && self.selected_paths_in_active_pane().len() > 1
+        {
+            crate::picker::accept(self, window, cx);
+            return;
+        }
         let pane_id = self.workspace.active_pane_id();
         let entry = {
             let tab = self.workspace.active_pane().active_tab();
@@ -3881,9 +3929,15 @@ impl ExplorerShell {
                         )),
                 )
                 .footer(
-                    DialogFooter::new().child(DialogClose::new().child(
-                        Button::new("cmd-close").outline().label("Close"),
-                    )),
+                    DialogFooter::new().child(
+                        Button::new("cmd-close")
+                            .primary()
+                            .label("Close")
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                                window.refresh();
+                            }),
+                    ),
                 )
         });
     }
@@ -4608,6 +4662,9 @@ impl Render for ExplorerShell {
                     || this.address_bar.is_some()
                 {
                     cx.propagate();
+                    return;
+                }
+                if !this.allows_multi_select() {
                     return;
                 }
                 let pane_id = this.workspace.active_pane_id();

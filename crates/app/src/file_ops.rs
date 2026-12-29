@@ -77,6 +77,9 @@ impl ExplorerShell {
     }
 
     pub(crate) fn invert_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.allows_multi_select() {
+            return;
+        }
         let pane_id = self.workspace.active_pane_id();
         let before = self.snapshot_selection(pane_id);
         let visible = if self.workspace.active_pane().active_tab().view_mode()
@@ -1199,7 +1202,10 @@ impl ExplorerShell {
                             .await;
                         let _ = cx.update(|window, cx| match res {
                             Ok(_) => {
-                                shell_entity.update(cx, |shell, cx| shell.reload_all_panes(cx));
+                                shell_entity.update(cx, |shell, cx| {
+                                    shell.reload_all_panes(cx);
+                                    window.focus(&shell.focus_handle, cx);
+                                });
                             }
                             Err(err) => {
                                 open_error_dialog(
@@ -1244,6 +1250,7 @@ impl ExplorerShell {
                                         shell.select_paths_in_dir(&dir, top_level, cx);
                                     }
                                     shell.reload_all_panes(cx);
+                                    window.focus(&shell.focus_handle, cx);
                                 });
                             }
                             Err(err) => {
@@ -1270,6 +1277,7 @@ impl ExplorerShell {
                                 shell.undo_stack.push(UndoOp::NewItem { path: created.clone() });
                                 shell.select_paths_in_dir(&dir, vec![created], cx);
                                 shell.reload_all_panes(cx);
+                                window.focus(&shell.focus_handle, cx);
                             });
                         }
                         Err(err) => {

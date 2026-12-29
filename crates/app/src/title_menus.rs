@@ -317,7 +317,7 @@ pub(crate) fn populate_file_menu(
                         use gpui_kit::component::{
                             WindowExt,
                             button::{Button, ButtonVariants as _},
-                            dialog::{DialogClose, DialogFooter},
+                            dialog::DialogFooter,
                         };
                         if fm_on {
                             if let Err(e) =
@@ -353,19 +353,25 @@ pub(crate) fn populate_file_menu(
                                     .footer(
                                         DialogFooter::new()
                                             .child(
-                                                DialogClose::new()
-                                                    .child(Button::new("fe-fm-keep").label("Keep existing")),
-                                            )
-                                            .child(
                                                 Button::new("fe-fm-take")
-                                                    .label("Take over folders")
                                                     .primary()
+                                                    .label("Take over folders")
                                                     .on_click(move |_, window, cx| {
                                                         let _ = fe_win::default_fm::take_over_folders(
                                                             &exe_c,
                                                             fe_win::default_fm::CLASSES,
                                                         );
                                                         window.close_dialog(cx);
+                                                        window.refresh();
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("fe-fm-keep")
+                                                    .outline()
+                                                    .label("Keep existing")
+                                                    .on_click(|_, window, cx| {
+                                                        window.close_dialog(cx);
+                                                        window.refresh();
                                                     }),
                                             ),
                                     )
@@ -387,8 +393,8 @@ pub(crate) fn populate_file_menu(
                     .on_click(move |_, window, cx| {
                         use gpui_kit::component::{
                             WindowExt,
-                            button::Button,
-                            dialog::{DialogClose, DialogFooter},
+                            button::{Button, ButtonVariants as _},
+                            dialog::DialogFooter,
                         };
                         if dlg_on {
                             if let Err(e) =
@@ -420,8 +426,13 @@ pub(crate) fn populate_file_menu(
                                     )))
                                     .footer(
                                         DialogFooter::new().child(
-                                            DialogClose::new()
-                                                .child(Button::new("fe-dlg-ok").label("OK")),
+                                            Button::new("fe-dlg-ok")
+                                                .primary()
+                                                .label("OK")
+                                                .on_click(|_, window, cx| {
+                                                    window.close_dialog(cx);
+                                                    window.refresh();
+                                                }),
                                         ),
                                     )
                             });
@@ -460,7 +471,7 @@ pub(crate) fn populate_edit_menu(
     shell: WeakEntity<ExplorerShell>,
     cx: &App,
 ) -> PopupMenu {
-    let (undo_label, redo_label, sel_count, can_paste, is_home) = shell
+    let (undo_label, redo_label, sel_count, can_paste, is_home, allows_multi) = shell
         .upgrade()
         .map(|ent| {
             let s = ent.read(cx);
@@ -482,9 +493,10 @@ pub(crate) fn populate_edit_menu(
             } else {
                 fe_win::clipboard::can_paste()
             };
-            (undo, redo, sel_count, can_paste, is_home)
+            let allows_multi = s.allows_multi_select();
+            (undo, redo, sel_count, can_paste, is_home, allows_multi)
         })
-        .unwrap_or((None, None, 0, false, false));
+        .unwrap_or((None, None, 0, false, false, true));
 
     let has_sel = sel_count > 0;
     let undo_text = match undo_label {
@@ -540,7 +552,7 @@ pub(crate) fn populate_edit_menu(
             "Select all",
             AssetIcon::SquareCheck,
             Some(Box::new(SelectAll)),
-            is_home,
+            is_home || !allows_multi,
         ))
         .item(item_with_icon(
             "Select none",
@@ -552,7 +564,7 @@ pub(crate) fn populate_edit_menu(
             "Invert selection",
             AssetIcon::ArrowLeftRight,
             Some(Box::new(InvertSelection)),
-            is_home,
+            is_home || !allows_multi,
         ))
         .separator()
         .item(item_with_icon(
